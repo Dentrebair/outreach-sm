@@ -1,0 +1,35 @@
+# Fixture sources (fictional companies) derived from s05_scheduling.yaml
+- url: https://precisionpress.example/capabilities
+  title: Capabilities
+  published_at: 2026-04-01
+  text: 'We run six offset and digital presses, two cutters and a binding line, two
+    shifts a day. Jobs range from 500 to 200,000
+
+    impressions, each with its own paper stock, ink set-up and delivery deadline.
+
+    '
+  keywords:
+  - Precision Press Works
+- url: https://www.naukri.com/job-listings-production-planner-precision-press
+  title: Production Planner - Precision Press Works
+  published_at: 2026-10-20
+  text: 'Build the daily press schedule in Excel for 40-70 open jobs, sequencing jobs
+    to reduce ink and paper changeovers while
+
+    meeting customer deadlines. Re-plan several times a day when rush jobs arrive
+    or a press goes down.
+
+    '
+  keywords:
+  - Precision Press Works
+- url: https://www.google.com/maps/reviews/precisionpress-example
+  title: Precision Press reviews
+  published_at: 2026-08-30
+  text: 'Quality is great but our brochures were promised Friday and came Tuesday;
+    they said a rush job for a bigger client was
+
+    squeezed in ahead of ours.
+
+    '
+  keywords:
+  - Precision Press Works

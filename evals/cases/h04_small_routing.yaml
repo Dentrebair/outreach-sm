@@ -1,0 +1,18 @@
+id: h04_small_routing
+dataset: heldout
+description: A small routing task. Low automatable workload; an algorithm might help, but automation scope is unlikely to exceed 50%.
+company: {name: Green Basket Organics, website: "https://greenbasket.example", country: IN, industry: grocery delivery}
+campaign: {industry: grocery delivery, target_opportunity: delivery operations, evidence_recency_days: 365}
+sources:
+  - url: https://greenbasket.example/delivery
+    title: Delivery
+    published_at: 2026-06-10
+    text: |
+      We deliver organic vegetables to about 60 homes each morning with three vans. Our founder plans the routes each evening.
+  - url: https://www.instagram.example/greenbasket/post-routes
+    title: Behind the scenes
+    published_at: 2026-09-01
+    text: |
+      Planning tomorrow's routes takes about 20 minutes with a map and a cup of chai. Most of our day is packing and talking to farmers.
+expect:
+  decisions: [REJECT, ALGORITHM_ONLY, REVIEW_REQUIRED]

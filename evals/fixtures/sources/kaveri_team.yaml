@@ -1,0 +1,10 @@
+# Development fixture (fictional company and people) so a local dry run can reach drafting.
+- url: https://kaverisnacks.example/team
+  title: Our team - Kaveri Snack Foods
+  published_at: 2026-08-15
+  source_type: company_site
+  keywords: [Kaveri Snack Foods, team, leadership]
+  text: |
+    Kaveri Snack Foods leadership.
+    Suresh Gowda, Founder and Managing Director.
+    Lakshmi Iyer, Head of Operations. Lakshmi runs purchasing, production planning and dispatch.

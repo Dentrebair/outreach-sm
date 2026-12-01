@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Dentrebair{% endblock %} · Dentrebair</title><link rel="stylesheet" href="/static/app.css">{% block head %}{% endblock %}</head>
+<body>
+<header>
+  <span class="brand">Dentrebair</span>
+  <a href="/">Campaigns</a><a href="/outreach?status=APPROVAL_REQUIRED">Approvals</a><a href="/contacts">Contacts</a>
+  <a href="/mailboxes">Mailboxes &amp; controls</a><a href="/learning">Learning &amp; evaluation</a>
+  <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces ↗</a>
+  <span class="status">mode {{ env_mode }} · live sending {{ "ON" if live else "OFF (dry run)" }}</span>
+</header>
+<main>
+{% if emergency %}<div class="banner bad">Emergency stop is active: no messages will be sent and campaigns will not run.</div>{% endif %}
+{% block content %}{% endblock %}
+</main></body></html>

@@ -1,0 +1,211 @@
+"""ReachHunt Developer API client and email-enrichment provider.
+
+Built from the official OpenAPI spec (https://docs.reachhunt.ai/openapi.json, v1.0.0, read 2026-11-30):
+  * Base URL https://api.reachhunt.ai/api/v1, `Authorization: Bearer <API key>`.
+  * Envelope {status, data, error}; refusals can be HTTP 200 with status=false; 401, 402 (plan), 429 (account
+    limit), 500.
+  * GET  /accounts                                  connected accounts (id, platform, status, throttledUntil)
+  * GET  /leads, POST /leads {name, platform}       lead lists
+  * POST /leads/{id}/import {sourceType: plain_text, content, accountId}
+                                                    "one user ID or username per line"; runs in the background
+  * GET  /leads/{id}/prospects?page&limit&search    leads (page pagination, limit <= 100)
+  * POST /leads/{id}/prospects {platformIds, accountId}   add leads by network ID
+  * DELETE /leads/{id}/prospects {ids}              remove leads
+Not in the spec but present on live lead records (observed 2026-11-30): foundEmail, emailStatus
+("valid" seen), emailCheckedAt, linkedinEmail. The API has no call that starts an email lookup: the
+operator runs "Enrich email" in the ReachHunt app.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable
+from urllib.parse import unquote, urlparse
+
+import httpx
+
+from dentrebair.integrations.enrichment.adapter import (CollectedLead, EmailStatus, EnrichmentBatch, EnrichmentProvider,
+                                                        EnrichmentResult, RequestReceipt)
+from dentrebair.orchestrator.tools import RetryableToolError
+
+BASE_URL = "https://api.reachhunt.ai/api/v1"
+ENRICH_LIST_NAME = "Dentrebair – email enrichment"
+DM_LIST_NAME = "Dentrebair – approved for DM"
+
+
+class ReachHuntError(Exception):
+    def __init__(self, status: int | None, message: str):
+        self.status = status
+        super().__init__(f"ReachHunt {status}: {message}")
+
+
+def linkedin_handle(url: str | None) -> str | None:
+    """Public profile name from a linkedin.com/in/<handle> URL."""
+    if not url:
+        return None
+    parts = [p for p in urlparse(url).path.split("/") if p]
+    if len(parts) >= 2 and parts[0] == "in":
+        return unquote(parts[1]).strip().lower() or None
+    return None
+
+
+def map_email_status(raw: str | None) -> EmailStatus:
+    v = (raw or "").strip().lower().replace("-", "_")
+    if v == "valid":
+        return EmailStatus.VALID
+    if v in ("invalid", "bounced", "undeliverable"):
+        return EmailStatus.INVALID
+    if v in ("catch_all", "catchall", "accept_all", "risky"):
+        return EmailStatus.ACCEPT_ALL
+    return EmailStatus.UNKNOWN
+
+
+class ReachHuntClient:
+    def __init__(self, api_key: str, timeout_s: float = 30.0, transport: httpx.BaseTransport | None = None):
+        self._http = httpx.Client(base_url=BASE_URL, timeout=timeout_s, transport=transport,
+                                  headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
+
+    def _call(self, method: str, path: str, **kw) -> Any:
+        try:
+            resp = self._http.request(method, path, **kw)
+        except httpx.HTTPError as exc:
+            raise RetryableToolError(f"ReachHunt transport error: {exc}")
+        try:
+            body = resp.json()
+        except ValueError:
+            body = {}
+        if resp.status_code in (429, 500, 502, 503, 504):
+            raise RetryableToolError(f"ReachHunt {resp.status_code}: {body.get('error') or resp.text[:200]}")
+        if resp.status_code != 200 or not body.get("status"):
+            raise ReachHuntError(resp.status_code, str(body.get("error") or resp.text[:300]))
+        return body.get("data")
+
+    def accounts(self) -> list[dict]:
+        data = self._call("GET", "/accounts")
+        return data.get("items", []) if isinstance(data, dict) else (data or [])
+
+    def lead_lists(self) -> list[dict]:
+        out, page = [], 1
+        while True:
+            data = self._call("GET", "/leads", params={"page": page, "limit": 100})
+            out += data.get("items", [])
+            if page >= int(data.get("totalPages") or 1):
+                return out
+            page += 1
+
+    def create_lead_list(self, name: str) -> dict:
+        return self._call("POST", "/leads", json={"name": name, "platform": "linkedin"})["lead"]
+
+    def import_usernames(self, list_id: str, usernames: list[str], account_id: str | None) -> dict:
+        body: dict[str, Any] = {"sourceType": "plain_text", "content": "\n".join(usernames), "platform": "linkedin"}
+        if account_id:
+            body["accountId"] = account_id
+        return self._call("POST", f"/leads/{list_id}/import", json=body)
+
+    def leads(self, list_id: str) -> list[dict]:
+        out, page = [], 1
+        while True:
+            data = self._call("GET", f"/leads/{list_id}/prospects", params={"page": page, "limit": 100})
+            out += data.get("items", [])
+            if page >= int(data.get("totalPages") or 1):
+                return out
+            page += 1
+
+    def add_leads(self, list_id: str, platform_ids: list[str], account_id: str | None) -> Any:
+        body: dict[str, Any] = {"platformIds": platform_ids}
+        if account_id:
+            body["accountId"] = account_id
+        return self._call("POST", f"/leads/{list_id}/prospects", json=body)
+
+    def remove_leads(self, list_id: str, lead_ids: list[str]) -> int:
+        return int(self._call("DELETE", f"/leads/{list_id}/prospects", json={"ids": lead_ids}).get("deleted", 0))
+
+
+class ReachHuntLists:
+    """Resolves the two lead lists: configured ID, then remembered ID, then by name, else created."""
+
+    def __init__(self, client: ReachHuntClient, configured: dict[str, str | None], load: Callable[[], dict], save: Callable[[dict], None]):
+        self.client, self.configured, self._load, self._save = client, configured, load, save
+
+    def peek(self, kind: str) -> str | None:
+        """Like get(), but never creates a list."""
+        if self.configured.get(kind):
+            return str(self.configured[kind])
+        remembered = (self._load() or {}).get(kind)
+        if remembered:
+            return remembered
+        name = ENRICH_LIST_NAME if kind == "enrich" else DM_LIST_NAME
+        found = next((ll for ll in self.client.lead_lists() if ll.get("name") == name), None)
+        return str(found["id"]) if found else None
+
+    def get(self, kind: str) -> str:
+        if self.configured.get(kind):
+            return str(self.configured[kind])
+        remembered = self._load() or {}
+        if remembered.get(kind):
+            return remembered[kind]
+        name = ENRICH_LIST_NAME if kind == "enrich" else DM_LIST_NAME
+        existing = next((ll for ll in self.client.lead_lists() if ll.get("name") == name and ll.get("platform") == "linkedin"), None)
+        list_id = str((existing or self.client.create_lead_list(name))["id"])
+        self._save({**remembered, kind: list_id})
+        return list_id
+
+
+class ReachHuntEnrichment(EnrichmentProvider):
+    name = "reachhunt"
+    is_live = True
+    asynchronous = True
+
+    def __init__(self, client: ReachHuntClient, lists: ReachHuntLists, account_id: str | None = None):
+        self.client, self.lists, self._account_id = client, lists, (account_id or None)
+
+    def account_id(self) -> str | None:
+        if self._account_id is None:
+            acct = next((a for a in self.client.accounts() if a.get("platform") == "linkedin" and a.get("status") == "connected"), None)
+            self._account_id = acct["id"] if acct else None
+        return self._account_id
+
+    def request(self, batch: EnrichmentBatch) -> RequestReceipt:
+        skipped: dict[str, str] = {}
+        wanted: list[str] = []
+        for r in batch.requests:
+            h = linkedin_handle(r.linkedin_url)
+            if h:
+                wanted.append(h)
+            else:
+                skipped[r.full_name] = "no LinkedIn profile URL to look up"
+        list_id = self.lists.get("enrich")
+        present = {(ld.get("handle") or "").lower() for ld in self.client.leads(list_id)}
+        new = [h for h in dict.fromkeys(wanted) if h not in present]
+        if new:
+            self.client.import_usernames(list_id, new, self.account_id())
+        return RequestReceipt(queued=new, already_queued=[h for h in wanted if h in present], skipped=skipped)
+
+    def collect(self) -> list[CollectedLead]:
+        out: list[CollectedLead] = []
+        for ld in self.client.leads(self.lists.get("enrich")):
+            checked_at = ld.get("emailCheckedAt")
+            email = ld.get("foundEmail") or ld.get("linkedinEmail")
+            result = None
+            if checked_at or email:
+                when = datetime.fromisoformat(checked_at.replace("Z", "+00:00")) if checked_at else datetime.now(timezone.utc)
+                status = map_email_status(ld.get("emailStatus")) if email else EmailStatus.NOT_VERIFIED
+                result = EnrichmentResult(email=email.lower() if email else None, status=status, provider=self.name,
+                                          provider_ref=str(ld["id"]),
+                                          failure_reason=None if status == EmailStatus.VALID else f"ReachHunt emailStatus={ld.get('emailStatus')!r}",
+                                          checked_at=when)
+            handle = (ld.get("handle") or linkedin_handle(ld.get("profileUrl")) or "") or None
+            out.append(CollectedLead(handle=handle.lower() if handle else None, profile_url=ld.get("profileUrl"), lead_id=str(ld["id"]),
+                                     platform_id=ld.get("platformId"), checked=bool(checked_at), result=result))
+        return out
+
+    # ---- DM audience (used by the execution service only)
+    def add_to_dm_list(self, platform_ids: list[str]) -> None:
+        if platform_ids:
+            self.client.add_leads(self.lists.get("dm"), platform_ids, self.account_id())
+
+    def remove_everywhere(self, lead_ids: list[str]) -> int:
+        n = 0
+        for kind in ("enrich", "dm"):
+            if lead_ids:
+                n += self.client.remove_leads(self.lists.get(kind), lead_ids)
+        return n

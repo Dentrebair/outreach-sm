@@ -1,0 +1,31 @@
+# Fixture sources (fictional companies) derived from h01_whatsapp_orders.yaml
+- url: https://mehtabakery.example/how-to-order
+  title: How to order
+  published_at: 2026-05-15
+  text: 'Send your order on WhatsApp to our order line before 6 pm for next-day delivery.
+    Our team confirms each order by call.
+
+    '
+  keywords:
+  - Mehta Bakery Supplies
+- url: https://www.naukri.com/job-listings-order-entry-mehta-bakery
+  title: Order Entry Operator (2 positions)
+  published_at: 2026-10-25
+  text: 'Read customer orders from WhatsApp and voice notes, type them into Busy accounting
+    software, call customers to confirm
+
+    quantities and substitutions, and prepare loading lists for the delivery vans.
+    Festive season workload is high.
+
+    '
+  keywords:
+  - Mehta Bakery Supplies
+- url: https://www.google.com/maps/reviews/mehtabakery-example
+  title: Mehta Bakery Supplies reviews
+  published_at: 2026-11-08
+  text: 'Wrong quantity of flour delivered again; they had typed 15 bags instead of
+    50. Good prices but order mistakes are frequent.
+
+    '
+  keywords:
+  - Mehta Bakery Supplies

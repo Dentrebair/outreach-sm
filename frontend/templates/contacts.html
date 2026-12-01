@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Contacts{% endblock %}
+{% block content %}<h1>Contacts</h1>
+{% if reachhunt %}<div class="card"><b>{{ waiting }}</b> prospect(s) waiting for email enrichment. In ReachHunt, open the list
+<i>Dentrebair – email enrichment</i>, select the new leads and run <b>Enrich email</b>, then sync. People are added to
+<i>Dentrebair – approved for DM</i> only after you approve their outreach here (and only with live sending on).
+<form class="inline" method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="/contacts">
+<button name="action" value="reachhunt_sync" class="secondary">Sync with ReachHunt now</button></form></div>{% endif %}
+<table><tr><th>Name</th><th>Role</th><th>Company</th><th>Seniority</th><th>LinkedIn</th><th>Activity 7/30/90</th><th>Email</th><th>Verification</th><th>Enrichment</th><th>DM list</th><th>Employment</th></tr>
+{% for c in rows %}<tr><td>{{ c.full_name }}</td><td>{{ c.role }}</td><td>{{ c.company }}</td><td>{{ c.seniority }}</td>
+<td>{% if c.linkedin_url %}<a href="{{ c.linkedin_url }}" target="_blank" rel="noopener noreferrer">profile</a>{% endif %}</td>
+<td>{{ c.activity.d7 }}/{{ c.activity.d30 }}/{{ c.activity.d90 }}</td><td>{{ c.email or '' }}</td>
+<td>{% if c.verification_status %}<span class="badge {{ 'b-ok' if c.verification_status == 'VALID' and not c.is_mock else 'b-warn' if c.is_mock else 'b-bad' }}">{{ c.verification_status }}{{ ' mock' if c.is_mock }}</span> <span class="muted">{{ c.provider }} {{ c.verified_at.strftime('%Y-%m-%d') if c.verified_at }}</span>{% endif %}</td>
+<td>{{ c.enrichment_status }}</td><td>{{ 'added ' ~ c.dm_list_added_at.strftime('%m-%d') if c.dm_list_added_at else ('removed' if c.reachhunt_removed_at else '') }}</td>
+<td>{{ c.employment_status }}</td></tr>{% else %}<tr><td colspan="11" class="muted">No contacts yet.</td></tr>{% endfor %}</table>
+{% endblock %}

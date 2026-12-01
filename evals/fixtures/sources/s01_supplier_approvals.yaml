@@ -1,0 +1,37 @@
+# Fixture sources (fictional companies) derived from s01_supplier_approvals.yaml
+- url: https://kaverisnacks.example/
+  title: Kaveri Snack Foods
+  published_at: 2026-07-01
+  text: 'Kaveri Snack Foods makes namkeen and baked snacks for 600 retailers in Karnataka
+    and Tamil Nadu.
+
+    Retailers place orders with our sales officers by phone or WhatsApp, and our order
+    desk enters them into Tally.
+
+    '
+  keywords:
+  - Kaveri Snack Foods
+- url: https://www.trustpilot.com/review/kaverisnacks.example
+  title: Kaveri Snack Foods reviews
+  published_at: 2026-10-14
+  text: 'Our Diwali order arrived two weeks late. The sales officer said they were
+    waiting for packaging film from their supplier.
+
+    Second time this year. They told me every purchase needs the director''s sign-off
+    and he was travelling.
+
+    '
+  keywords:
+  - Kaveri Snack Foods
+- url: https://www.naukri.com/job-listings-purchase-coordinator-kaveri-snack-foods
+  title: Purchase Coordinator - Kaveri Snack Foods
+  published_at: 2026-11-02
+  text: 'Responsibilities: call vendors daily to confirm availability of raw materials
+    and packaging; maintain stock sheets in Excel;
+
+    raise purchase requisitions and send them to the director for approval by email;
+    follow up on pending approvals and deliveries.
+
+    '
+  keywords:
+  - Kaveri Snack Foods

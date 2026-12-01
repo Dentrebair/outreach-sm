@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block title %}Outreach{% endblock %}
+{% block content %}<h1>Outreach</h1>
+<p>{% for s in ['APPROVAL_REQUIRED','NEEDS_OPERATOR','APPROVED','QUEUED','SENT','REJECTED','CANCELLED'] %}<a class="badge" href="?status={{ s }}">{{ s }}</a> {% endfor %}<a href="?">all</a></p>
+<table><tr><th>Company</th><th>Recipient</th><th>Sender</th><th>Subject</th><th>Status</th><th>Evaluation</th><th>Updated</th></tr>
+{% for m in rows %}<tr><td>{{ m.company }}</td><td>{{ m.full_name }}<br><span class="muted">{{ m.recipient }}</span></td><td>{{ m.sender }}</td>
+<td><a href="/messages/{{ m.id }}">{{ m.subject }}</a></td><td>{{ m.status }}</td><td>{{ 'pass' if m.evaluation_passed else 'fail/none' }}</td><td>{{ m.updated_at.strftime('%m-%d %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">Nothing here.</td></tr>{% endfor %}</table>
+{% endblock %}

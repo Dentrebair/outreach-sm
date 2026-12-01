@@ -1,0 +1,187 @@
+# Non-secret configuration. Secrets live in the environment (.env).
+# Keys listed under `protected_keys` cannot be changed by the learning loop.
+
+protected_keys:
+  - qualification.automation_threshold
+  - qualification.gates
+  - evidence
+  - contacts.eligible_verification_statuses
+  - contacts.max_verification_age_days
+  - sending
+  - permissions
+  - jurisdictions
+
+models:
+  # Tier -> ordered candidates. The first is used; later entries are escalation/fallback.
+  # Defaults are starting points; replace with benchmark winners (`dentrebair bench`).
+  light: ["anthropic/claude-haiku-5.5", "deepseek/deepseek-v4.1-flash"]
+  reasoning: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]
+  # The evaluator deliberately uses a different model family from the drafter.
+  evaluator: ["openai/gpt-5.6-terra", "google/gemini-4-carbon"]      # both accept image input (infographic review)
+  # Image generation (POST /api/v1/images); both support 21:9 at 1K and bill $0.00003 per output token.
+  # Nano Banana 2.1 is the operator's choice (2026-12-01). OpenRouter holds a minimum balance before image
+  # generation; if the primary is refused (402) or fails, Flash-Lite is tried so the email still gets an image.
+  image: ["google/gemini-nano-banana-2.1", "google/gemini-3.1-flash-lite-image"]
+  provider_preferences:
+    require_parameters: true
+    data_collection: deny
+  max_validation_retries: 1      # retries on the same model before escalating
+  request_timeout_seconds: 120
+
+workers:
+  # worker -> tier, max output tokens
+  discovery_query_planner:   {tier: light, max_tokens: 1500}
+  discovery_candidate_extractor: {tier: light, max_tokens: 4000}
+  discovery_identity_verifier: {tier: light, max_tokens: 1500}
+  research_planner:          {tier: light, max_tokens: 1500}
+  evidence_extractor:        {tier: light, max_tokens: 4000}
+  investigator:              {tier: reasoning, max_tokens: 6000}
+  process_reconstructor:     {tier: reasoning, max_tokens: 8000}
+  solution_designer:         {tier: reasoning, max_tokens: 8000}
+  contact_identifier:        {tier: light, max_tokens: 3000}
+  outreach_drafter:          {tier: reasoning, max_tokens: 1500}
+  outreach_evaluator:        {tier: evaluator, max_tokens: 2500}
+  infographic_brief:         {tier: reasoning, max_tokens: 2000}
+  infographic_evaluator:     {tier: evaluator, max_tokens: 2000}
+  reply_classifier:          {tier: light, max_tokens: 600}
+  failure_analyst:           {tier: reasoning, max_tokens: 3000}
+
+budgets:
+  per_prospect:
+    search_queries: 30                 # investigation (~20) + contact research (~7, incl. indexed LinkedIn profiles/posts); cached repeats are free
+    sources: 18
+    model_calls: 60                   # count guard; the USD cap (MAX_RESEARCH_COST_PER_PROSPECT) is the real limit
+    tokens: 400000
+    duration_seconds: 900
+    followup_iterations: 2
+  discovery:
+    search_queries: 30
+    model_calls: 40
+  retries: 2
+  parallel_discovery_workers: 4
+  # Pre-call cost reservation uses OpenRouter's published pricing; this is used if pricing is unknown.
+  fallback_cost_per_1k_tokens: 0.02
+  search_cost_per_query: 0.005
+
+research:
+  max_source_chars: 20000
+  max_fetch_bytes: 2000000
+  fetch_timeout_seconds: 20
+  user_agent: "DentrebairResearchBot/0.1 (+business research; respects robots.txt)"
+  respect_robots_txt: true
+  # Never fetched directly (platform terms / access restrictions). Search snippets only.
+  blocked_fetch_domains: ["linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com"]
+  max_challenges_to_reconstruct: 2
+  search_cache_days: 7
+
+evidence:
+  default_recency_days: 365
+  # Excerpts must appear verbatim (whitespace/case-normalised) in the retrieved source.
+  require_verified_excerpt: true
+  unverified_confidence_cap: 0.3
+
+qualification:
+  automation_threshold: 50          # strict >; also overridable from env, never below 50
+  min_activities: 3
+  gates:
+    - relevant_company
+    - meaningful_challenge
+    - sufficient_evidence
+    - understandable_process
+    - feasible_solution
+    - incremental_value
+    - automation_scope
+    - meaningful_outcome
+  algorithm_rubric:
+    # Each criterion scored 0-3 by the solution designer. A score above
+    # `max_score_without_evidence` requires at least one verified evidence reference.
+    criteria:
+      decision_complexity:     {weight: 1.0, min: 2}
+      frequency_scale:         {weight: 1.0, min: 2}
+      data_availability:       {weight: 1.0, min: 1}
+      measurable_objective:    {weight: 1.0, min: 2}
+      identifiable_constraints: {weight: 1.0, min: 1}
+      benefit_over_simpler:    {weight: 1.5, min: 2}
+    qualifying_total: 11.0
+    max_score_without_evidence: 1
+  redundancy_already_automated_fraction: 0.8   # activity treated as already automated above this
+  priority_weights: {scope: 0.5, evidence: 0.3, urgency: 0.2}
+
+contacts:
+  max_contacts_per_company: 4
+  max_enrichments_per_company: 2
+  # LinkedIn data comes only from the web search index (no LinkedIn API, linkedin.com never fetched).
+  max_activity_lookups: 2              # contacts per company whose indexed posts are searched (1 query each)
+  activity_relevance_min_terms: 2      # challenge keywords a post snippet must share to count as "relevant"
+  eligible_verification_statuses: ["VALID"]
+  max_verification_age_days: 30
+  allow_role_accounts: false
+  min_days_between_company_contacts: 30
+
+outreach:
+  min_words: 80
+  max_words: 130
+  max_revisions: 2
+  subject_max_chars: 80
+  banned_phrases:
+    - "hope this finds you well"
+    - "revolutionize"
+    - "revolutionise"
+    - "game-changer"
+    - "game changer"
+    - "cutting-edge"
+    - "cutting edge"
+    - "synergy"
+    - "10x"
+    - "guarantee"
+    - "leverage ai"
+    - "unlock the power"
+    - "i came across your profile"
+  evaluator_thresholds:
+    critical_min: 4      # factual_accuracy, evidence_relevance, problem_solution_alignment, existing_automation_awareness
+    other_min: 3
+  infographic:
+    enabled: true                 # every outreach email carries a workflow infographic (operator decision 2026-11-30)
+    aspect_ratio: "21:9"          # closest supported ratio to the 2.5:1 email strip
+    resolution: "1K"
+    max_width: 1200               # px after compression
+    max_bytes: 250000             # JPEG, typically ~120 KB
+    max_attempts: 2               # generations per email before handing to the operator
+    max_images_per_prospect: 4
+    cost_estimate_usd: 0.08       # charged per generation against the prospect budget
+    min_readability: 4
+    min_match: 4
+
+sending:
+  hard_max_per_mailbox: 20
+  hard_max_global: 60
+  bounce_rate_pause_threshold: 0.05   # pause mailbox when hard-bounce rate over window exceeds this
+  bounce_window_sends: 40
+  consecutive_failures_pause: 3
+  reconcile_grace_minutes: 10         # Hostinger: "dispatched within a few seconds, then saved to the sent folder"
+  max_send_attempts: 3
+  controls_attestation_max_age_days: 7
+  mailboxes:
+    - {key: info, address: info@dentrebair.in, env_id: HOSTINGER_INFO_MAILBOX_ID, display_name: "Dentrebair"}
+    - {key: deepak, address: deepak@dentrebair.in, env_id: HOSTINGER_DEEPAK_MAILBOX_ID, display_name: "Deepak, Dentrebair"}
+    - {key: outcome, address: outcome@dentrebair.in, env_id: HOSTINGER_OUTCOME_MAILBOX_ID, display_name: "Dentrebair Outcomes"}
+
+# Communication policy per recipient country (ISO 3166-1 alpha-2).
+#   allow   - B2B cold email permitted subject to identification + opt-out
+#   review  - operator must explicitly acknowledge at approval; AUTO_SEND blocked
+#   block   - never send
+# This is a conservative operating default, not legal advice. Have it reviewed.
+jurisdictions:
+  default: review
+  countries:
+    IN: allow
+    US: allow
+    GB: allow
+    AU: review
+    CA: review
+    DE: block
+    AT: review
+    FR: review
+    NL: review
+    AE: allow
+    SG: allow

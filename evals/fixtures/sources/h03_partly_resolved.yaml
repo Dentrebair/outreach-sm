@@ -1,0 +1,30 @@
+# Fixture sources (fictional companies) derived from h03_partly_resolved.yaml
+- url: https://www.healthbiz.example/carewell-no-shows-2022
+  title: Clinic chain battles missed appointments
+  published_at: 2022-07-11
+  text: 'CareWell Clinics reported that one in five appointments were missed, with
+    front-desk staff calling patients manually.
+
+    '
+  keywords:
+  - CareWell Clinics
+- url: https://carewell.example/news/sms-reminders
+  title: Automatic SMS and WhatsApp reminders for every appointment
+  published_at: 2025-12-01
+  text: 'All CareWell clinics now send automatic reminders. Missed appointments have
+    fallen sharply since the launch.
+
+    '
+  keywords:
+  - CareWell Clinics
+- url: https://www.google.com/maps/reviews/carewell-example
+  title: CareWell reviews
+  published_at: 2026-10-30
+  text: 'Doctor was good but I was billed twice for the same blood test and it took
+    three calls to the front desk to get it reversed.
+
+    The insurance claim form was also filled wrongly by the billing counter.
+
+    '
+  keywords:
+  - CareWell Clinics

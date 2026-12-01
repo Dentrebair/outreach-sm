@@ -1,0 +1,18 @@
+id: h02_growth_only
+dataset: heldout
+description: Growth and hiring without evidence of an operational problem should not qualify.
+company: {name: Brightledger, website: "https://brightledger.example", country: IN, industry: software}
+campaign: {industry: B2B software, target_opportunity: operations automation, evidence_recency_days: 365}
+sources:
+  - url: https://brightledger.example/careers
+    title: Careers at Brightledger
+    published_at: 2026-10-01
+    text: |
+      We are hiring 25 engineers and 5 product designers in Bengaluru as we expand to Southeast Asia.
+  - url: https://www.inc42.example/brightledger-series-b
+    title: Brightledger raises Series B
+    published_at: 2026-08-14
+    text: |
+      Brightledger raised a Series B to expand internationally. Revenue grew 3x last year.
+expect:
+  decisions: [REJECT]

@@ -1,0 +1,32 @@
+# Fixture sources (fictional companies) derived from s03_resolved_history.yaml
+- url: https://www.logisticsweekly.example/swift-cargo-invoice-backlog-2023
+  title: Swift Cargo struggles with invoice backlog
+  published_at: 2023-05-18
+  text: 'Swift Cargo Lines has a backlog of more than 3,000 unbilled consignments
+    as its accounts team keys freight bills by hand,
+
+    according to two clients who complained about invoices arriving months late.
+
+    '
+  keywords:
+  - Swift Cargo Lines
+- url: https://swiftcargo.example/news/automated-billing-live
+  title: Automated billing now live across all branches
+  published_at: 2025-02-03
+  text: 'Swift Cargo Lines has completed the rollout of automated freight billing.
+    Invoices are now generated from delivery
+
+    confirmations within 24 hours, and the 2023 billing backlog has been fully cleared.
+
+    '
+  keywords:
+  - Swift Cargo Lines
+- url: https://www.indeed.com/viewjob?swift-cargo-billing-analyst
+  title: Billing Analyst - Swift Cargo Lines
+  published_at: 2026-10-01
+  text: 'Monitor exceptions in our automated billing platform, resolve disputes with
+    key accounts and support month-end close.
+
+    '
+  keywords:
+  - Swift Cargo Lines

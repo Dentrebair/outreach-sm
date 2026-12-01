@@ -1,0 +1,19 @@
+# Fixture sources (fictional companies) derived from h02_growth_only.yaml
+- url: https://brightledger.example/careers
+  title: Careers at Brightledger
+  published_at: 2026-10-01
+  text: 'We are hiring 25 engineers and 5 product designers in Bengaluru as we expand
+    to Southeast Asia.
+
+    '
+  keywords:
+  - Brightledger
+- url: https://www.inc42.example/brightledger-series-b
+  title: Brightledger raises Series B
+  published_at: 2026-08-14
+  text: 'Brightledger raised a Series B to expand internationally. Revenue grew 3x
+    last year.
+
+    '
+  keywords:
+  - Brightledger

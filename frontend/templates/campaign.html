@@ -1,0 +1,33 @@
+{% extends "base.html" %}{% block title %}{{ c.name }}{% endblock %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
+{% block content %}
+<h1>{{ c.name }} <span class="badge">{{ c.status }}</span> <span class="badge">{{ c.mode }}</span></h1>
+{% if running %}<div class="banner warn">Researching{% if current %}: <b>{{ current.name }}</b> ({{ current.state | lower | replace('_', ' ') }}){% endif %}. {{ waiting }} more waiting. This page refreshes every 10 seconds.</div>
+{% elif c.status == 'RUNNING' and run and run.summary and run.summary.halted %}<div class="banner bad">Stopped: {{ run.summary.halted }}</div>
+{% elif run and run.error %}<div class="banner bad">The run failed: {{ run.error }}</div>
+{% elif run and not running %}<div class="card">Last run finished: {{ run.summary.processed if run.summary else 0 }} compan{{ 'y' if run.summary and run.summary.processed == 1 else 'ies' }} processed. {{ waiting }} waiting.</div>{% endif %}
+{% if not has_llm %}<div class="banner bad">No model key configured (OPENROUTER_API_KEY), so research cannot run.</div>{% endif %}
+<div class="grid">
+<div class="card"><b>Controls</b><br>
+{% for s in ['RUNNING','PAUSED','STOPPED'] %}<form class="inline" method="post" action="/campaigns/{{ c.id }}/status"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ s }}"><button class="{{ 'secondary' if s != 'RUNNING' else '' }}">{{ {'RUNNING':'Start / resume','PAUSED':'Pause','STOPPED':'Stop'}[s] }}</button></form> {% endfor %}
+<p class="muted">Start researches the waiting companies one at a time. Pause or stop takes effect after the current company.</p></div>
+<div class="card"><b>Spend</b>: ${{ '%.2f' % spend }} of ${{ c.params.max_campaign_cost }}<br><b>Daily send limit</b>: {{ c.daily_send_limit }}
+<br><a href="/campaigns/{{ c.id }}/export">Download Excel workbook</a> · <a href="/learning?campaign={{ c.id }}">metrics</a></div>
+<div class="card"><b>Upload companies and contacts (.xlsx or .csv)</b>
+<form method="post" action="/campaigns/{{ c.id }}/import" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="file" name="file" accept=".xlsx,.csv" required>
+<label style="font-weight:400"><input type="checkbox" name="start_now" value="true" checked> Start researching right away</label>
+<button>Upload</button></form>
+<span class="muted">Companies already in this campaign are not added twice. Emails in the file are kept but must be verified before sending.
+<a href="/import-template.xlsx">Template</a></span>
+{% if last_import %}<p class="muted">Last upload: {{ last_import.details.companies_added }} new compan{{ 'y' if last_import.details.companies_added == 1 else 'ies' }},
+{{ last_import.details.contacts_added }} contact(s), {{ last_import.details.already_in_campaign }} already here, {{ last_import.details.duplicate_elsewhere }} researched recently elsewhere{% if last_import.details.already_contacted %}, <b>{{ last_import.details.already_contacted }} skipped as already contacted</b> (Outreach Status){% endif %}{% if last_import.details.unmatched_contacts %}, {{ last_import.details.unmatched_contacts }} second contact(s) with no matching company{% endif %}{% if last_import.details.invalid_emails %}, {{ last_import.details.invalid_emails }} invalid email(s) skipped{% endif %}.</p>{% endif %}</div>
+</div>
+<h2>Parameters</h2><pre>{{ c.params | tojson(indent=2) }}</pre>
+<h2>Pipeline</h2>
+<p>{% for r in counts %}<a href="?state={{ r.state }}" class="badge">{{ r.state }} {{ r.n }}</a> {% endfor %} {% if filter_state %}<a href="?">clear filter</a>{% endif %}</p>
+<table><tr><th>Company</th><th>Website</th><th>State</th><th>Priority</th><th>Reason</th><th>Updated</th></tr>
+{% for p in prospects %}<tr><td><a href="/prospects/{{ p.id }}">{{ p.company_name }}</a></td><td>{{ p.website or '' }}</td><td>{{ p.state }}</td>
+<td>{{ '%.3f' % p.priority if p.priority is not none else '' }}</td><td>{{ (p.status_reason or '')[:220] }}</td><td>{{ p.updated_at.strftime('%m-%d %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No prospects.</td></tr>{% endfor %}</table>
+{% endblock %}

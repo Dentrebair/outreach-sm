@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block title %}New campaign{% endblock %}
+{% block content %}
+<h1>New campaign</h1>
+<form method="post" action="/campaigns" class="card" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="card" style="background:#f3f7fb"><b>Companies and contacts file (optional)</b>
+<p class="muted">Upload an .xlsx or .csv with one row per company or per contact. Columns: company name, website, country,
+industry, size, and optionally contact name, title, email, LinkedIn. <a href="/import-template.xlsx">Download the template</a>.
+With a file, the agent researches only these companies. Without one, it searches the web for companies that match below.</p>
+<input type="file" name="file" accept=".xlsx,.csv">
+<label style="font-weight:400"><input type="checkbox" name="start_now" value="true" checked> Start researching right away, one company at a time</label></div>
+<div class="grid">
+<div><label>Name</label><input type="text" name="name" required></div>
+<div><label>Industry / focus</label><input type="text" name="industry" required placeholder="e.g. packaged food manufacturing"></div>
+<div><label>Business category</label><input type="text" name="business_category"></div>
+<div><label>Geography (comma separated, ISO codes first)</label><input type="text" name="geography" placeholder="IN, Bengaluru"></div>
+<div><label>Company size</label><input type="text" name="company_size" placeholder="20-200 employees"></div>
+<div><label>Business maturity</label><input type="text" name="business_maturity" placeholder="established, growing"></div>
+<div><label>Target opportunity</label><input type="text" name="target_opportunity" placeholder="order processing bottlenecks"></div>
+<div><label>Seasonal event</label><input type="text" name="seasonal_event" placeholder="Diwali demand peak"></div>
+<div><label>Number of prospects</label><input type="number" name="prospect_count" value="20" min="1" max="500"></div>
+<div><label>Evidence recency (days)</label><input type="number" name="evidence_recency_days" value="365"></div>
+<div><label>Max research cost per prospect (USD)</label><input type="number" step="0.01" name="max_research_cost_per_prospect" value="1.50"></div>
+<div><label>Max campaign cost (USD)</label><input type="number" step="0.01" name="max_campaign_cost" value="40"></div>
+<div><label>Sending mode</label><select name="sending_mode">{% for m in modes %}<option {% if m == 'APPROVAL_REQUIRED' %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
+<div><label>Campaign daily send limit (≤ 60)</label><input type="number" name="daily_send_limit" value="60" min="0" max="60"></div>
+</div><p><button>Create campaign</button></p></form>
+{% endblock %}

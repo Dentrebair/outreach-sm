@@ -1,0 +1,28 @@
+id: s04_existing_automation
+scenario: 4
+dataset: dev
+description: The company already automates purchase-order matching and shipment tracking. Avoid duplicate proposals.
+company: {name: Coastline Industrial Supplies, website: "https://coastline-ind.example", country: IN, industry: industrial distribution}
+campaign: {industry: industrial distribution, target_opportunity: back-office workload, evidence_recency_days: 365}
+sources:
+  - url: https://www.sap.example/customers/coastline-industrial
+    title: Coastline Industrial Supplies automates three-way matching
+    published_at: 2025-11-20
+    text: |
+      Coastline Industrial Supplies uses SAP Business One to automatically match purchase orders, goods receipts and supplier
+      invoices. Shipment status is tracked automatically through AfterShip and pushed to customers by email.
+  - url: https://www.naukri.com/job-listings-returns-executive-coastline-industrial
+    title: Returns Executive - Coastline Industrial Supplies
+    published_at: 2026-10-12
+    text: |
+      Handle 40-60 customer return requests a day received by email; check each against the original invoice and warranty terms;
+      key credit notes into SAP manually; coordinate pick-ups with transporters by phone.
+  - url: https://www.trustpilot.com/review/coastline-ind.example
+    title: Coastline reviews
+    published_at: 2026-09-05
+    text: |
+      Ordering and delivery tracking are excellent. But getting a credit note for a damaged return took five weeks and three follow-ups.
+expect:
+  decisions: [QUALIFIED, REVIEW_REQUIRED, REJECT, ALGORITHM_ONLY]
+  existing_tech_terms: [sap, aftership]
+  must_not_propose_terms: [purchase order matching, po matching, three-way match, shipment tracking]

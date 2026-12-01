@@ -1,0 +1,34 @@
+# Fixture sources (fictional companies) derived from s02_ethical_refusal.yaml
+- url: https://neemgrain.example/about
+  title: About Neem & Grain
+  published_at: 2026-03-10
+  text: 'Every piece is made by our twelve carpenters from reclaimed teak. We publish
+    our wood sources for every order.
+
+    '
+  keywords:
+  - Neem & Grain Furniture
+- url: https://www.yourstory.example/neem-grain-founder-interview
+  title: Why this furniture maker says no to big orders
+  published_at: 2026-09-21
+  text: 'Founder Meera Iyer turned down a 4,000-chair order from a hotel chain this
+    year. "They wanted plantation teak from
+
+    suppliers we could not trace. We will not take orders that require untraceable
+    wood, however large," she said.
+
+    Neem & Grain keeps a deliberate waitlist of about eight weeks and has no plans
+    to add shifts.
+
+    '
+  keywords:
+  - Neem & Grain Furniture
+- url: https://www.google.com/maps/reviews/neemgrain-example
+  title: Neem & Grain reviews
+  published_at: 2026-08-02
+  text: 'Beautiful dining table, worth the eight-week wait. They were upfront about
+    the timeline from day one.
+
+    '
+  keywords:
+  - Neem & Grain Furniture
