@@ -93,5 +93,5 @@ def check_draft(draft: EmailDraft, *, allowed_urls: set[str], valid_refs: set[st
 def build_footer(sender_company: str, postal_address: str, mailbox_address: str) -> str:
     addr = f"\n{postal_address}" if postal_address else ""
     return (f"--\n{sender_company}{addr}\n"
-            f"You are receiving this one-off note because of publicly available information about your business. "
-            f"If you would prefer not to hear from us, reply \"unsubscribe\" and we will not contact you again.")
+            f"You're receiving this one-off note because of publicly available information about your business.\n"
+            f"Prefer not to hear from us? Reply \"unsubscribe\" and we won't contact you again.")

@@ -86,7 +86,8 @@ def render(body: str, signature: str, footer: str, *, image_cid: str | None = No
         html_parts.append(sig_html)
         text_parts.append(sig_text)
     if footer.strip():
-        html_parts.append('<p style="color:#5f6b7a;font-size:12px">' + "<br>".join(html.escape(ln) for ln in footer.strip().splitlines()) + "</p>")
+        html_parts.append('<p style="color:#6b7684;font-size:11px;line-height:1.45;margin-top:18px">'
+                          + "<br>".join(html.escape(ln) for ln in footer.strip().splitlines()) + "</p>")
         text_parts.append(footer.strip())
     doc = ('<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#1c2530">'
            + "".join(html_parts) + "</body></html>")

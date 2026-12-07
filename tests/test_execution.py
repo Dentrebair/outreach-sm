@@ -233,6 +233,7 @@ def test_opt_out_detection_ignores_quoted_footer():
     assert is_opt_out("Please remove me from your list")
     assert is_opt_out("STOP emailing me")
     assert not is_opt_out("Sounds interesting, let's talk Tuesday.\n\nOn Mon wrote:\n> reply \"unsubscribe\" and we will not contact you")
+    assert not is_opt_out("Call me Tuesday.\n\nOn Mon wrote:\n> Prefer not to hear from us? Reply \"unsubscribe\" and we won't contact you again.")
 
 
 def test_pending_messages_cancelled_on_suppression(live):
