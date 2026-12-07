@@ -16,7 +16,8 @@ from dentrebair.agents.discovery.stage import discover
 from dentrebair.agents.investigation.stage import investigate, prospect_budget
 from dentrebair.agents.llm import WorkerFailed
 from dentrebair.agents.outreach.stage import draft_outreach
-from dentrebair.agents.qualification.stage import DECISION_RANK, design_and_qualify, persist_qualification
+from dentrebair.agents.playbooks import get_version
+from dentrebair.agents.qualification.stage import best_design, design_scopes, persist_qualification
 from dentrebair.orchestrator.budget import BudgetExceeded
 from dentrebair.orchestrator.state import S, recover_stale_leases, transition
 from dentrebair.schemas.campaign import CampaignParams
@@ -169,16 +170,21 @@ class Orchestrator:
         rnd = self.rt.repo.latest_artifact(pid, "research_round")["payload"]
         report = InvestigationReport.model_validate(self.rt.repo.get_artifact(rnd["investigation_id"])["payload"])
         self.rt.repo.invalidate_opportunities(pid, "superseded by new qualification round")
-        best, best_priority, reasons = Decision.REJECT, None, []
-        for proc_id in rnd["process_ids"]:
-            pm = ProcessModel.model_validate(self.rt.repo.get_artifact(proc_id)["payload"])
-            sol, result = design_and_qualify(self.rt, p, params, report, pm, budget)
-            persist_qualification(self.rt, p, pm, proc_id, sol, result)
-            reasons.append(f"{pm.challenge_ref}: {result.decision.value} - {'; '.join(result.reasons)[:400]}")
-            if DECISION_RANK[result.decision] > DECISION_RANK[best]:
-                best, best_priority = result.decision, result.priority
-        self.rt.repo.set_priority(pid, best_priority)
-        return DECISION_STATE[best], " | ".join(reasons)
+        playbook = get_version(self.rt.db, p.get("playbook_version_id"))
+        proc_ids = list(rnd["process_ids"])
+        processes = [ProcessModel.model_validate(self.rt.repo.get_artifact(i)["payload"]) for i in proc_ids]
+        designs, notes = design_scopes(self.rt, p, params, report, processes, budget, playbook)
+        reasons = []
+        for d in designs:
+            persist_qualification(self.rt, p, d.pm, proc_ids[d.process_index], d.solution, d.result, variant=d.variant,
+                                  playbook_version_id=playbook.id if playbook else None)
+            tag = d.pm.challenge_ref + ("" if d.variant == "primary" else f" ({d.variant})")
+            reasons.append(f"{tag}: {d.result.decision.value} - {'; '.join(d.result.reasons)[:400]}")
+        best = best_design(designs)
+        self.rt.repo.set_priority(pid, best.result.priority if best else None)
+        if playbook:
+            reasons.insert(0, f"playbook {playbook.label}")
+        return DECISION_STATE[best.result.decision if best else Decision.REJECT], " | ".join(reasons + notes)
 
     def _contacts(self, p: dict, params: CampaignParams, budget) -> tuple[S, str]:
         opp = self.rt.repo.best_qualified_opportunity(str(p["id"]))

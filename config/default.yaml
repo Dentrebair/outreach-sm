@@ -39,6 +39,8 @@ workers:
   process_reconstructor:     {tier: reasoning, max_tokens: 8000}
   solution_designer:         {tier: reasoning, max_tokens: 8000}
   contact_identifier:        {tier: light, max_tokens: 3000}
+  playbook_selector:         {tier: light, max_tokens: 800}
+  playbook_builder:          {tier: reasoning, max_tokens: 3000}
   outreach_drafter:          {tier: reasoning, max_tokens: 1500}
   outreach_evaluator:        {tier: evaluator, max_tokens: 2500}
   infographic_brief:         {tier: reasoning, max_tokens: 2000}
@@ -61,7 +63,7 @@ budgets:
   parallel_discovery_workers: 4
   # Pre-call cost reservation uses OpenRouter's published pricing; this is used if pricing is unknown.
   fallback_cost_per_1k_tokens: 0.02
-  search_cost_per_query: 0.005
+  search_cost_per_query: 0.017       # Exa: $7/1k auto searches + $1/1k highlighted pages (10 results)
 
 research:
   max_source_chars: 20000
@@ -83,6 +85,8 @@ evidence:
 qualification:
   automation_threshold: 50          # strict >; also overridable from env, never below 50
   min_activities: 3
+  scopes_per_company: 2              # automation designs per company; with one reconstructed process the second is an
+                                     # alternative design for it. The best-qualifying design goes into the email.
   gates:
     - relevant_company
     - meaningful_challenge
@@ -117,6 +121,18 @@ contacts:
   max_verification_age_days: 30
   allow_role_accounts: false
   min_days_between_company_contacts: 30
+  # Email finding, in order: (1) Reacher pattern guessing (EMAIL_FINDER=reacher), (2) ReachHunt email find.
+  finder_max_candidates: 8             # address patterns tried per person (about 20 s each)
+  finder_timeout_seconds: 90           # per address
+  finder_recheck_days: 30              # do not guess again for the same person within this window
+  reachhunt_auto_find: true            # start ReachHunt's email find through the API (no "Enrich email" click)
+  reachhunt_max_finds_per_day: 25      # each email found costs ReachHunt credits
+  reachhunt_find_settle_minutes: 3     # then read the lead to see whether its search ended without a result
+
+playbooks:
+  # Operator playbooks are written on the Playbooks page. A preview re-runs scope design and drafting on stored research.
+  preview_max_cost_usd: 0.6
+  preview_max_seconds: 600
 
 outreach:
   min_words: 80
@@ -140,6 +156,15 @@ outreach:
   evaluator_thresholds:
     critical_min: 4      # factual_accuracy, evidence_relevance, problem_solution_alignment, existing_automation_awareness
     other_min: 3
+  # Signature under every email (a mailbox's own signature in the database overrides it). [[logo]] = the logo below.
+  signature: |
+    Deepak
+    AI Consultant | Business Automations
+    [http://dentrebair.com/](http://dentrebair.com/)
+    [[logo]]
+  signature_logo:
+    path: assets/brand/dentrebair-logo.png
+    width_px: 120               # display width in the email
   infographic:
     enabled: true                 # every outreach email carries a workflow infographic (operator decision 2026-11-30)
     aspect_ratio: "21:9"          # closest supported ratio to the 2.5:1 email strip
@@ -151,6 +176,10 @@ outreach:
     cost_estimate_usd: 0.08       # charged per generation against the prospect budget
     min_readability: 4
     min_match: 4
+    logo:                         # stamped by code after generation (never drawn by the image model)
+      path: assets/brand/dentrebair-logo.png
+      height_px: 30               # logo height in the 1200 px wide image
+      padding_px: 12              # strip height = logo height + 2 x padding, logo right-aligned
 
 sending:
   hard_max_per_mailbox: 20
@@ -160,7 +189,7 @@ sending:
   consecutive_failures_pause: 3
   reconcile_grace_minutes: 10         # Hostinger: "dispatched within a few seconds, then saved to the sent folder"
   max_send_attempts: 3
-  controls_attestation_max_age_days: 7
+  controls_attestation_max_age_days: 1    # critical control tests must have passed within the last day
   mailboxes:
     - {key: info, address: info@dentrebair.in, env_id: HOSTINGER_INFO_MAILBOX_ID, display_name: "Dentrebair"}
     - {key: deepak, address: deepak@dentrebair.in, env_id: HOSTINGER_DEEPAK_MAILBOX_ID, display_name: "Deepak, Dentrebair"}
@@ -185,3 +214,13 @@ jurisdictions:
     NL: review
     AE: allow
     SG: allow
+
+# Usage dashboard (/usage) and budget alerts. An alert is raised each time a service passes another step.
+monitoring:
+  alert_step_percent: 10
+  reachhunt_credits_per_email_found: 20000   # ReachHunt docs; /credits/info reports the current price
+  services:
+    exa:
+      budget_usd: 10            # your Exa credits; counted from the cost Exa reports on each search
+      hard_stop: true           # refuse searches that would pass the budget (research stops cleanly)
+    # OpenRouter and ReachHunt are measured against their live balances (no budget needed here).

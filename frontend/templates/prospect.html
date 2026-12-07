@@ -23,8 +23,12 @@
 {% if inv.open_questions %}<h3>Open questions</h3><ul>{% for q in inv.open_questions %}<li>{{ q.question }} {% if q.decision_relevant %}<span class="badge b-warn">decision-relevant</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% endif %}
 
+{% if choice %}<h2>Playbook</h2><div class="card">{% if playbook %}<b><a href="/playbooks/{{ playbook.playbook_id }}">{{ playbook.label }}</a></b>{% else %}<b>Base prompts</b> (no playbook){% endif %}
+{% if choice.reason %}<br>{{ choice.reason }}{% endif %}{% if choice.challenge_order %}<br><span class="muted">Challenges in order of fit: {{ choice.challenge_order|join(', ') }}</span>{% endif %}
+<br><span class="muted">Offered: {% for o in choice.options %}{{ o.label }}{{ ', ' if not loop.last }}{% endfor %}</span></div>{% endif %}
+
 {% for x in opps %}{% set o = x.o %}
-<h2>Opportunity {{ o.challenge_ref }} <span class="badge {{ 'b-ok' if o.decision == 'QUALIFIED' else 'b-warn' if o.decision in ('REVIEW_REQUIRED','ALGORITHM_ONLY') else 'b-bad' }}">{{ o.decision }}</span>{% if o.invalidated %} <span class="badge">invalidated</span>{% endif %}</h2>
+<h2>Opportunity {{ o.challenge_ref }}{% if o.design_variant and o.design_variant != 'primary' %} ({{ o.design_variant }} design){% endif %} <span class="badge {{ 'b-ok' if o.decision == 'QUALIFIED' else 'b-warn' if o.decision in ('REVIEW_REQUIRED','ALGORITHM_ONLY') else 'b-bad' }}">{{ o.decision }}</span>{% if o.invalidated %} <span class="badge">invalidated</span>{% endif %}</h2>
 <div class="card"><b>{{ o.challenge }}</b><br>Automation scope: central <b>{{ o.scope_central }}%</b>, conservative <b>{{ o.scope_conservative }}%</b>, optimistic {{ o.scope_optimistic }}% (threshold &gt; {{ threshold }}%)
 <ul>{% for r in o.decision_reasons %}<li>{{ r }}</li>{% endfor %}</ul></div>
 <h3>Mandatory gates</h3><table><tr><th>Gate</th><th>Result</th><th>Reason</th></tr>

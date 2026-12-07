@@ -116,7 +116,7 @@ def run_case(rt: Runtime, case: dict, variant: dict[str, Any]) -> dict:
     try:
         with correlation(campaign_id=cid, prospect_id=pid, stage="benchmark"), span("benchmark.case", "CHAIN", case_id=case["id"]):
             budget = prospect_budget(crt, prospect, params)
-            report, processes, _ = investigate(crt, prospect, params, budget)
+            report, processes, _ = investigate(crt, prospect, params, budget, use_playbooks=False)
             for pm in processes:
                 sol, result = design_and_qualify(crt, prospect, params, report, pm, budget)
                 decisions.append(result.decision)

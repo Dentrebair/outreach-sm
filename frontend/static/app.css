@@ -24,3 +24,6 @@ button.secondary { background:#fff; color:var(--accent) } button.danger { backgr
 pre { white-space:pre-wrap; background:#f3f5f8; padding:10px; border-radius:4px; margin:0 }
 .quote { border-left:3px solid var(--line); padding-left:8px; color:var(--muted) }
 a { color:var(--accent) }
+.meter { height:8px; background:#e8edf3; border-radius:4px; overflow:hidden; margin:6px 0 2px } .meter > span { display:block; height:100%; background:var(--ok) }
+.meter.warn > span { background:var(--warn) } .meter.bad > span { background:var(--bad) }
+td.num, th.num { text-align:right; font-variant-numeric:tabular-nums } .big { font-size:20px; font-weight:700 }

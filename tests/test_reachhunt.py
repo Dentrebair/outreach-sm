@@ -120,6 +120,30 @@ class FakeReachHunt:
         self.calls.append(("remove", list_id, tuple(ids)))
         return sum(1 for i in ids if self.lists[list_id]["leads"].pop(i, None) is not None)
 
+    def _lead(self, lead_id):
+        return next(ll["leads"][lead_id] for ll in self.lists.values() if lead_id in ll["leads"])
+
+    def lead(self, lead_id):
+        """GET /leads/prospects/{id} (docs re-read 2026-12-07): the lead, with enrichingEmail."""
+        return dict(self._lead(lead_id))
+
+    def find_email_async(self, lead_id):
+        """POST /leads/prospects/{id}/email/find/async: starts a search; results land on the lead later."""
+        self.calls.append(("find", lead_id))
+        if self.out_of_credits:
+            raise ReachHuntError(200, "{'code': 'credits', 'message': 'Not enough credits'}")
+        self._lead(lead_id)["enrichingEmail"] = True
+        return {"accepted": True, "prospectId": lead_id}
+
+    def finish_search(self, handle, email=None, status="valid"):
+        """ReachHunt's search ends: with an email it is written to the lead; without one, nothing but enrichingEmail changes."""
+        lead = self._lead(f"lead-{handle}")
+        lead["enrichingEmail"] = False
+        if email:
+            lead.update(foundEmail=email, emailStatus=status, emailCheckedAt="2026-12-07T10:00:00Z")
+
+    out_of_credits = False
+
     def operator_enriches(self, handle, email, status="valid"):
         """What clicking "Enrich email" in the ReachHunt app does to a lead."""
         for ll in self.lists.values():

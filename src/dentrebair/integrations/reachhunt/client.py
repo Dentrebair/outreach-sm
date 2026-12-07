@@ -11,9 +11,12 @@ Built from the official OpenAPI spec (https://docs.reachhunt.ai/openapi.json, v1
   * GET  /leads/{id}/prospects?page&limit&search    leads (page pagination, limit <= 100)
   * POST /leads/{id}/prospects {platformIds, accountId}   add leads by network ID
   * DELETE /leads/{id}/prospects {ids}              remove leads
-Not in the spec but present on live lead records (observed 2026-11-30): foundEmail, emailStatus
-("valid" seen), emailCheckedAt, linkedinEmail. The API has no call that starts an email lookup: the
-operator runs "Enrich email" in the ReachHunt app.
+Lead fields foundEmail, linkedinEmail, emailStatus (valid | catch_all | risky | invalid | unknown | null) and
+emailCheckedAt were observed live on 2026-11-30 and are documented since (re-read 2026-12-07), together with:
+  * POST /leads/prospects/{prospectId}/email/find/async   start an email find for one lead; 202 {accepted}
+                                                    refusals: 200 status=false, code invalid | credits
+  * GET  /leads/prospects/{prospectId}               one lead; enrichingEmail is true while the search runs
+Cost (docs): 20,000 credits per email found; nothing when none is found or LinkedIn already shows it.
 """
 from __future__ import annotations
 
@@ -75,7 +78,7 @@ class ReachHuntClient:
             body = {}
         if resp.status_code in (429, 500, 502, 503, 504):
             raise RetryableToolError(f"ReachHunt {resp.status_code}: {body.get('error') or resp.text[:200]}")
-        if resp.status_code != 200 or not body.get("status"):
+        if resp.status_code not in (200, 202) or not body.get("status"):
             raise ReachHuntError(resp.status_code, str(body.get("error") or resp.text[:300]))
         return body.get("data")
 
@@ -109,6 +112,12 @@ class ReachHuntClient:
             if page >= int(data.get("totalPages") or 1):
                 return out
             page += 1
+
+    def lead(self, lead_id: str) -> dict:
+        return self._call("GET", f"/leads/prospects/{lead_id}")
+
+    def find_email_async(self, lead_id: str) -> dict:
+        return self._call("POST", f"/leads/prospects/{lead_id}/email/find/async")
 
     def add_leads(self, list_id: str, platform_ids: list[str], account_id: str | None) -> Any:
         body: dict[str, Any] = {"platformIds": platform_ids}
@@ -181,22 +190,40 @@ class ReachHuntEnrichment(EnrichmentProvider):
         return RequestReceipt(queued=new, already_queued=[h for h in wanted if h in present], skipped=skipped)
 
     def collect(self) -> list[CollectedLead]:
-        out: list[CollectedLead] = []
-        for ld in self.client.leads(self.lists.get("enrich")):
-            checked_at = ld.get("emailCheckedAt")
-            email = ld.get("foundEmail") or ld.get("linkedinEmail")
-            result = None
-            if checked_at or email:
-                when = datetime.fromisoformat(checked_at.replace("Z", "+00:00")) if checked_at else datetime.now(timezone.utc)
-                status = map_email_status(ld.get("emailStatus")) if email else EmailStatus.NOT_VERIFIED
-                result = EnrichmentResult(email=email.lower() if email else None, status=status, provider=self.name,
-                                          provider_ref=str(ld["id"]),
-                                          failure_reason=None if status == EmailStatus.VALID else f"ReachHunt emailStatus={ld.get('emailStatus')!r}",
-                                          checked_at=when)
-            handle = (ld.get("handle") or linkedin_handle(ld.get("profileUrl")) or "") or None
-            out.append(CollectedLead(handle=handle.lower() if handle else None, profile_url=ld.get("profileUrl"), lead_id=str(ld["id"]),
-                                     platform_id=ld.get("platformId"), checked=bool(checked_at), result=result))
-        return out
+        return [self._collected(ld) for ld in self.client.leads(self.lists.get("enrich"))]
+
+    def lead(self, lead_id: str) -> CollectedLead:
+        data = self.client.lead(lead_id)
+        return self._collected(data.get("lead", data) if isinstance(data, dict) else {})
+
+    def start_email_find(self, lead_ids: list[str]) -> int:
+        """Start ReachHunt's email find for each lead. Stops at the first credits refusal and reports it."""
+        started = 0
+        for lead_id in lead_ids:
+            try:
+                self.client.find_email_async(lead_id)
+                started += 1
+            except ReachHuntError as exc:
+                if "credit" in str(exc).lower():
+                    raise ReachHuntError(exc.status, f"out of ReachHunt credits after starting {started} email find(s): {exc}")
+                # invalid: lead not found / not a LinkedIn lead; the sync marks it NOT_FOUND when it reads the lead
+        return started
+
+    def _collected(self, ld: dict) -> CollectedLead:
+        checked_at = ld.get("emailCheckedAt")
+        email = ld.get("foundEmail") or ld.get("linkedinEmail")
+        result = None
+        if checked_at or email:
+            when = datetime.fromisoformat(checked_at.replace("Z", "+00:00")) if checked_at else datetime.now(timezone.utc)
+            status = map_email_status(ld.get("emailStatus")) if email else EmailStatus.NOT_VERIFIED
+            result = EnrichmentResult(email=email.lower() if email else None, status=status, provider=self.name,
+                                      provider_ref=str(ld.get("id")),
+                                      failure_reason=None if status == EmailStatus.VALID else f"ReachHunt emailStatus={ld.get('emailStatus')!r}",
+                                      checked_at=when, found_by="finder" if ld.get("foundEmail") else "linkedin")
+        handle = (ld.get("handle") or linkedin_handle(ld.get("profileUrl")) or "") or None
+        return CollectedLead(handle=handle.lower() if handle else None, profile_url=ld.get("profileUrl"), lead_id=str(ld.get("id")),
+                             platform_id=ld.get("platformId"), checked=bool(checked_at), result=result,
+                             enriching=bool(ld.get("enrichingEmail")))
 
     # ---- DM audience (used by the execution service only)
     def add_to_dm_list(self, platform_ids: list[str]) -> None:

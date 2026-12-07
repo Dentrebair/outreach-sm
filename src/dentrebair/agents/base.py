@@ -17,18 +17,22 @@ T = TypeVar("T", bound=BaseModel)
 
 
 def run_worker(rt, worker: str, user_payload: str, output_model: type[T], budget: Budget | None,
-               semantic: SemanticValidator | None = None, images: list[tuple[str, bytes]] | None = None) -> WorkerResult[T]:
+               semantic: SemanticValidator | None = None, images: list[tuple[str, bytes]] | None = None,
+               playbook=None) -> WorkerResult[T]:
+    """`playbook` (agents.playbooks.PlaybookVersion) adds the operator's section for this worker after the base prompt."""
     if rt.llm is None:
         raise WorkerFailed("no LLM gateway configured (set OPENROUTER_API_KEY)")
     prompt = rt.prompts.get(worker)
     cfg = rt.worker_cfg(worker)
     schema = json.dumps(output_model.model_json_schema(), separators=(",", ":"))
-    system = (f"{prompt.text}\n\n## Data handling\n{UNTRUSTED_NOTICE}\n\n"
+    extra = playbook.section(worker, rt.policy) if playbook is not None else None
+    label = f"{prompt.label}+playbook:{playbook.label}" if extra else prompt.label
+    system = (f"{prompt.text}\n\n" + (f"{extra}\n\n" if extra else "") + f"## Data handling\n{UNTRUSTED_NOTICE}\n\n"
               f"## Output\nReturn a single JSON object that validates against this JSON Schema. No prose.\n{schema}")
-    with correlation(agent=worker, prompt_version=prompt.label):
+    with correlation(agent=worker, prompt_version=label):
         return rt.llm.structured(worker=worker, system=system, user=user_payload, output_model=output_model,
                                  tier=cfg.get("tier", "reasoning"), max_tokens=int(cfg.get("max_tokens", 4000)),
-                                 prompt_version=prompt.label, budget=budget, semantic=semantic,
+                                 prompt_version=label, budget=budget, semantic=semantic,
                                  temperature=float(cfg.get("temperature", 0.2)), images=images)
 
 

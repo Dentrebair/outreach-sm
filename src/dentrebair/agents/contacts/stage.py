@@ -111,15 +111,22 @@ def research_contacts(rt, prospect: dict, opportunity: dict, budget: Budget) -> 
 
 
 def _finish(rt, tools, budget: Budget, stored: list, company_domain: str | None, name: str, label: str) -> tuple[int, int, int, str]:
-    """Email lookup/verification for the chosen contacts."""
+    """Email lookup/verification for the chosen contacts: pattern guessing verified by Reacher first, then the provider."""
     enrich_cap = int(rt.policy.get("contacts.max_enrichments_per_company", 2))
     allowed = set(rt.policy.get("contacts.eligible_verification_statuses") or ["VALID"])
     candidates = [(cid, c, li) for cid, c, li in stored[:enrich_cap] if not is_suppressed(rt.db, contact_id=cid, linkedin_url=li)]
     eligible = pending = 0
+    note = ""
+    if rt.email_finder is not None:
+        for cid, c, li in candidates:
+            _find_by_pattern(rt, tools, budget, cid, c.full_name, company_domain, name, li)
+        found = [x for x in candidates if _has_eligible_email(rt, x[0])]
+        eligible = len(found)
+        candidates = [x for x in candidates if x not in found]     # only the rest go on to the provider
     if rt.enrichment.asynchronous:
-        eligible, pending, note = _request_async_enrichment(rt, tools, budget, candidates, company_domain, name)
+        e, pending, note = _request_async_enrichment(rt, tools, budget, candidates, company_domain, name)
+        eligible += e
     else:
-        note = ""
         for cid, c, li in candidates:
             if not company_domain:
                 break
@@ -137,10 +144,41 @@ def _finish(rt, tools, budget: Budget, stored: list, company_domain: str | None,
                 ok = (res.status.value in allowed and not is_suppressed(rt.db, email=res.email)
                       and (rt.policy.get("contacts.allow_role_accounts", False) or not is_role_account(res.email)))
                 eligible += int(ok)
-        if rt.enrichment.name == "disabled":
+        if rt.enrichment.name == "disabled" and candidates:
             note = " (no email enrichment provider configured)"
     reason = f"{len(stored)} contact(s) {label}, {eligible} with eligible email, {pending} awaiting email enrichment{note}"
     return len(stored), eligible, pending, reason
+
+
+def _find_by_pattern(rt, tools, budget: Budget, cid: str, full_name: str, company_domain: str | None, company: str,
+                     linkedin_url: str | None) -> None:
+    """Verify addresses already known for the contact (e.g. from the import file); if none is valid, guess and verify."""
+    if _has_eligible_email(rt, cid):
+        return
+    for row in rt.db.all("SELECT email FROM contact_emails WHERE contact_id=%s AND verification_status='NOT_VERIFIED'", (cid,)):
+        if is_suppressed(rt.db, email=row["email"]):
+            continue
+        res = tools.invoke("contacts.verify_email", {"email": row["email"]}, budget)
+        _store_finder_result(rt, cid, res, "reacher:verify_known")
+    if _has_eligible_email(rt, cid) or not company_domain:
+        return
+    recheck = int(rt.policy.get("contacts.finder_recheck_days", 30))
+    if rt.db.one("SELECT 1 FROM contacts WHERE id=%s AND email_finder_at > now() - make_interval(days => %s)", (cid, recheck)):
+        return                                    # searched recently; the outcome is in email_finder_note
+    parts = full_name.split()
+    req = EnrichmentRequest(full_name=full_name, first_name=parts[0] if parts else None, last_name=parts[-1] if len(parts) > 1 else None,
+                            company_domain=company_domain, company_name=company, linkedin_url=linkedin_url)
+    with span("stage.contacts.find_email", "TOOL"):
+        res = tools.invoke("contacts.find_email", req, budget)
+    if res.email and not is_suppressed(rt.db, email=res.email):
+        _store_finder_result(rt, cid, res, "reacher:pattern_guess")
+    rt.db.run("UPDATE contacts SET email_finder_at=now(), email_finder_note=%s, updated_at=now() WHERE id=%s",
+              ((f"found {res.email}" if res.email else res.status.value) + (f" ({res.failure_reason})" if res.failure_reason else ""), cid))
+
+
+def _store_finder_result(rt, cid: str, res, source: str) -> None:
+    rt.repo.add_contact_email(contact_id=cid, email=res.email, status=res.status.value, verified_at=res.checked_at, provider=res.provider,
+                              provider_ref=None, contact_source=source, confidence=None, failure_reason=res.failure_reason, is_mock=False)
 
 
 def _request_async_enrichment(rt, tools, budget: Budget, candidates: list, company_domain: str | None, company: str) -> tuple[int, int, str]:

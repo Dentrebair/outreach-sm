@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     reachhunt_enrich_list_id: str | None = None   # created automatically if unset
     reachhunt_dm_list_id: str | None = None       # created automatically if unset
 
+    # Email finding before ReachHunt: guess the common address patterns and verify them with Reacher (port 25).
+    email_finder: str = "disabled"                 # reacher | disabled
+    reacher_binary: str = "~/.local/opt/reacher/check_if_email_exists"
+    reacher_hello_name: str = "dentrebair.in"      # EHLO name: a domain you own
+    reacher_from_email: str = "info@dentrebair.in" # MAIL FROM used for the check (no email is sent)
+
     hostinger_mail_api_token: SecretStr | None = None
     hostinger_info_mailbox_id: str | None = None
     hostinger_deepak_mailbox_id: str | None = None

@@ -5,11 +5,13 @@
 <header>
   <span class="brand">Dentrebair</span>
   <a href="/">Campaigns</a><a href="/outreach?status=APPROVAL_REQUIRED">Approvals</a><a href="/contacts">Contacts</a>
-  <a href="/mailboxes">Mailboxes &amp; controls</a><a href="/learning">Learning &amp; evaluation</a>
+  <a href="/playbooks">Playbooks</a><a href="/mailboxes">Mailboxes &amp; controls</a><a href="/usage">Usage{% if usage_alerts %} <span class="badge b-warn">{{ usage_alerts|length }}</span>{% endif %}</a><a href="/learning">Learning &amp; evaluation</a>
   <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces ↗</a>
   <span class="status">mode {{ env_mode }} · live sending {{ "ON" if live else "OFF (dry run)" }}</span>
 </header>
 <main>
 {% if emergency %}<div class="banner bad">Emergency stop is active: no messages will be sent and campaigns will not run.</div>{% endif %}
+{% if usage_alerts %}{% set a = usage_alerts[0] %}<div class="banner warn">Usage alert: {{ a.service }} has used {{ a.percent }}% of its budget
+({{ "{:,.2f}".format(a.used|float) }} of {{ "{:,.2f}".format(a.budget|float) }} {{ a.unit }}){% if usage_alerts|length > 1 %} · {{ usage_alerts|length - 1 }} more{% endif %}. <a href="/usage">Review</a></div>{% endif %}
 {% block content %}{% endblock %}
 </main></body></html>

@@ -23,5 +23,10 @@ With a file, the agent researches only these companies. Without one, it searches
 <div><label>Max campaign cost (USD)</label><input type="number" step="0.01" name="max_campaign_cost" value="40"></div>
 <div><label>Sending mode</label><select name="sending_mode">{% for m in modes %}<option {% if m == 'APPROVAL_REQUIRED' %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
 <div><label>Campaign daily send limit (≤ 60)</label><input type="number" name="daily_send_limit" value="60" min="0" max="60"></div>
-</div><p><button>Create campaign</button></p></form>
+</div>
+{% if playbooks %}<div class="card" style="background:#f3f7fb"><b>Playbooks</b>
+<p class="muted">The agent picks the best-fitting playbook for each company. Leave all unticked to offer every active playbook,
+or tick the ones this campaign may use. <a href="/playbooks">Manage playbooks</a></p>
+{% for pb in playbooks %}<label style="font-weight:400"><input type="checkbox" name="playbooks" value="{{ pb.playbook_id }}"> {{ pb.name }} <span class="muted">— {{ pb.when_to_use[:120] }}</span></label>{% endfor %}</div>{% endif %}
+<p><button>Create campaign</button></p></form>
 {% endblock %}

@@ -15,6 +15,8 @@ from dentrebair.integrations.openrouter.client import OpenRouterClient
 from dentrebair.integrations.enrichment.adapter import DisabledEnrichment, EmailStatus, EnrichmentRequest
 from dentrebair.integrations.search.base import SearchQuery
 from dentrebair.integrations.search.brave import BraveSearch
+from dentrebair.integrations.search.exa import ExaError, ExaSearch, split_sites
+from dentrebair.orchestrator.tools import RetryableToolError
 from dentrebair.orchestrator.budget import Budget
 
 
@@ -187,6 +189,48 @@ def test_brave_request_shape():
     res = BraveSearch("k", transport=httpx.MockTransport(handler)).search(SearchQuery(query="acme", count=5, country="in"))
     assert seen["token"] == "k" and seen["params"] == {"q": "acme", "count": "5", "country": "IN"}
     assert res.results[0].snippet == "D"
+
+
+def exa(handler):
+    return ExaSearch("k", transport=httpx.MockTransport(handler))
+
+
+def test_exa_request_shape_moves_site_operators_to_include_domains():
+    seen = {}
+
+    def handler(req):
+        seen.update(method=req.method, url=str(req.url), key=req.headers["x-api-key"], body=json.loads(req.content))
+        return httpx.Response(200, json={"requestId": "r1", "costDollars": {"total": 0.017}, "results": [
+            {"id": "1", "title": "Ravi Menon - Head of Supply Chain - Acme Foods | LinkedIn", "url": "https://in.linkedin.com/in/ravi-menon-ops",
+             "publishedDate": "2026-10-01T00:00:00.000Z", "author": None, "highlights": ["Head of Supply Chain at Acme Foods.", "Bengaluru"]},
+            {"id": "2", "title": "no url"}]})
+    res = exa(handler).search(SearchQuery(query='site:linkedin.com/in "Acme Foods" founder OR CEO', count=5, country="in"))
+    assert (seen["method"], seen["url"], seen["key"]) == ("POST", "https://api.exa.ai/search", "k")
+    b = seen["body"]
+    assert b["query"] == '"Acme Foods" founder OR CEO' and b["includeDomains"] == ["linkedin.com/in"]
+    assert b["numResults"] == 5 and b["userLocation"] == "IN" and b["type"] == "auto"
+    assert b["contents"] == {"highlights": {"maxCharacters": 600}} and "startPublishedDate" not in b
+    assert len(res.results) == 1 and res.provider == "exa"
+    r = res.results[0]
+    assert r.snippet == "Head of Supply Chain at Acme Foods. … Bengaluru" and r.page_age == "2026-10-01T00:00:00.000Z"
+
+
+def test_exa_site_split_and_freshness():
+    assert split_sites("site:LinkedIn.com/posts/ \"Asha Rao\" acme") == ('"Asha Rao" acme', ["linkedin.com/posts"])
+    assert split_sites("acme -site:pinterest.com reviews") == ("acme reviews", [])
+    assert split_sites("plain query") == ("plain query", [])
+    body = ExaSearch("k").body(SearchQuery(query="acme", freshness="py"))
+    assert body["startPublishedDate"].endswith("T00:00:00.000Z")
+
+
+def test_exa_errors():
+    with pytest.raises(ExaError, match="402.*NO_MORE_CREDITS.*out of Exa credits"):
+        exa(lambda r: httpx.Response(402, json={"requestId": "r", "error": "No credits", "tag": "NO_MORE_CREDITS"})).search(SearchQuery(query="acme"))
+    with pytest.raises(ExaError, match="401"):
+        exa(lambda r: httpx.Response(401, json={"requestId": "r", "error": "bad key", "tag": "INVALID_API_KEY"})).search(SearchQuery(query="acme"))
+    for code in (429, 503):
+        with pytest.raises(RetryableToolError):
+            exa(lambda r, c=code: httpx.Response(c, json={})).search(SearchQuery(query="acme"))
 
 
 def test_disabled_enrichment_never_returns_valid():

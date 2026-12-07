@@ -22,6 +22,7 @@ class CampaignParams(BaseModel):
     daily_send_limit: int = Field(default=HARD_MAX_GLOBAL, ge=0, le=HARD_MAX_GLOBAL)
     discover_new_companies: bool = True     # False: research only the companies imported from a file
     notes: str = ""
+    playbooks: list[str] = Field(default_factory=list, description="Playbook ids this campaign may use; empty = every active playbook")
 
     @field_validator("geography", mode="before")
     @classmethod

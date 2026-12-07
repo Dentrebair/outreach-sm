@@ -29,7 +29,16 @@ Verified from OpenRouter's image-generation docs and one live call:
 - **Minimum-balance hold.** Before generating, OpenRouter reserves the model's maximum possible cost against the account balance. With $2.87 left, `google/gemini-3.1-flash-image` was refused with 402 `limit_source=openrouter_credits`, while `google/gemini-3.1-flash-lite-image` ($0.034/image, also 21:9) went through. The agent tries Flash first, then Flash-Lite. Keeping a few dollars more in the account lets the higher-quality model run.
 - The vision review sends the image as an `image_url` data-URL content part to the evaluator model (`openai/gpt-5.6-terra`, which accepts image input).
 
-## Brave Search
+## Exa (web search, `SEARCH_PROVIDER=exa`)
+
+From Exa's API docs (read 2026-12-07: docs.exa.ai/reference/search, rate limits, error codes, exa.ai/pricing):
+- `POST https://api.exa.ai/search`, header `x-api-key`. Body used: `query`, `type: "auto"`, `numResults`, `includeDomains`, `userLocation` (two-letter country), `startPublishedDate` (for freshness), `contents.highlights.maxCharacters: 600`.
+- **`site:` becomes `includeDomains`.** Exa asks for domain filters there instead of `site:` in the query, so the adapter moves every `site:` token (including `site:linkedin.com/in` and `site:linkedin.com/posts`, which Exa accepts as hostname/path prefixes). Quoted phrases stay in the query; Exa says they favour but don't guarantee a match. `OR` is not documented; Exa reads the query semantically.
+- **Mapping.** `results[].title`, `url`, `highlights[]` (joined as the snippet), `publishedDate` (as the page date). Errors `{requestId, error, tag}`: 402 = out of credits or over budget (stops with a clear message), 429/5xx retried.
+- **Cost.** $7 per 1,000 searches plus $1 per 1,000 highlighted pages, about $0.017 per 10-result search (`budgets.search_cost_per_query`). Starter rate limit 10 requests/second.
+- **Not yet verified live.** Run `dentrebair check search` (and `--query 'site:linkedin.com/in dentrebair'`) once the key is set; it prints the real field names, the first result and the reported cost.
+
+## Brave Search (alternative, `SEARCH_PROVIDER=brave`)
 
 - The docs confirm: `GET https://api.search.brave.com/res/v1/web/search`, header `X-Subscription-Token`, parameters `q`, `count`, `country` and `freshness`.
 - **Not yet verified live:** the mapping of `web.results[].{title, url, description, page_age}`. Run `dentrebair check search` once with a key; it prints the real field names.
@@ -51,6 +60,8 @@ Source: the official OpenAPI spec, `https://api.mail.hostinger.com/openapi/opena
 | Message text | `GET .../messages/{uid}/text` |
 | Raw source | `GET .../messages/{uid}/source` |
 | Quota | `GET /api/v1/mailboxes/{id}/quota` |
+
+**Verified live (2026-12-07).** A test email from info@ to deepak@ with an inline infographic: send returned 204, the copy was found in `INBOX.Sent` within seconds by the reconciliation search (uid returned), and its source is `multipart/alternative` (text + HTML) with a `multipart/related` part holding `image/jpeg`, `Content-Disposition: inline` and a `Content-Id` matching the HTML's `src="cid:…"`. One Mail API token manages all three mailboxes.
 
 **What the spec implies:**
 
@@ -78,10 +89,10 @@ Source: the official OpenAPI spec `https://docs.reachhunt.ai/openapi.json` (v1.0
 - 429 means an account limit was hit and is retried.
 - Your workspace has one connected LinkedIn account, and your credits include `emailFindCredits` and `emailVerifyCredits`.
 
-**Email lookup is asynchronous and operator-triggered.** The API documents no email endpoints, and live lead records carry `foundEmail`, `emailStatus` (`valid` observed), `emailCheckedAt` and `linkedinEmail`. The flow:
+**Email lookup is asynchronous and started by the agent.** It runs only for contacts Reacher could not verify (see below). Lead records carry `foundEmail`, `linkedinEmail`, `emailStatus` (`valid | catch_all | risky | invalid | unknown | null`) and `emailCheckedAt`; these were observed live on 2026-11-30 and are documented since (docs re-read 2026-12-07). The flow:
 1. Stage 4 queues each contact's LinkedIn handle with `POST /leads/{enrichListId}/import {sourceType: plain_text, content: "<handle per line>", accountId}` and moves the prospect to `AWAITING_ENRICHMENT`.
-2. You select the new leads in ReachHunt and run **Enrich email**.
-3. `dentrebair worker` (or `dentrebair reachhunt sync`) reads `GET /leads/{enrichListId}/prospects`, matches leads by handle and stores the email:
+2. Once the lead appears in the list, the sync starts the search with `POST /leads/prospects/{leadId}/email/find/async` (202 `{accepted}`; refusals are 200 `status:false` with code `invalid` or `credits`). It is started once per contact, at most `contacts.reachhunt_max_finds_per_day` a day. Docs: 20,000 credits per email found, nothing when none is found. Set `contacts.reachhunt_auto_find: false` to go back to clicking **Enrich email** yourself.
+3. `dentrebair worker` (or `dentrebair reachhunt sync`) reads `GET /leads/{enrichListId}/prospects`, matches leads by handle and stores the email. A search that ends without an email may leave no trace on the list, so after `reachhunt_find_settle_minutes` the sync reads `GET /leads/prospects/{leadId}`: `enrichingEmail: false` with no email means NOT_FOUND. Statuses:
    - `valid` → VALID
    - `catch_all` → ACCEPT_ALL
    - `invalid` → INVALID
@@ -97,6 +108,16 @@ Source: the official OpenAPI spec `https://docs.reachhunt.ai/openapi.json` (v1.0
 
 **Commands.** `dentrebair reachhunt check` (read-only), `status` (read-only) and `sync`.
 
+## Reacher (email finding by pattern, before ReachHunt)
+
+Source: `github.com/reacherhq/check-if-email-exists` (MIT), CLI v0.11.11 (`x86_64-apple-darwin` build, runs under Rosetta), installed at `~/.local/opt/reacher/check_if_email_exists`. Checked on 2026-12-07 with real runs against dentrebair.in; two of those responses are the test fixtures in `tests/fixtures/reacher/`.
+
+- **How it works.** It connects to the domain's MX on **port 25** and asks whether a message for the address would be accepted, without sending one. Port 25 is open from this machine (checked); many ISPs and clouds block it, and then every answer is `unknown`. A SOCKS5 proxy is the documented fix.
+- **Fields used.** `is_reachable` (`safe | risky | invalid | unknown`), `smtp.{can_connect_smtp, is_catch_all, is_deliverable, has_full_inbox, is_disabled}`, `mx.accepts_mail`, `misc.{is_role_account, is_disposable}`. Mapping: `safe` → VALID; `invalid` → INVALID; catch-all → ACCEPT_ALL; other `risky` and `unknown` → UNKNOWN. Only VALID is eligible to send.
+- **Finding.** Up to 8 patterns per person, most likely first (`first.last`, `first`, `flast`, `firstlast`, …), about 15–20 s each. The search stops at the first accepted address, and stops early on a catch-all domain or an unanswering server (guessing there proves nothing); the person then goes to ReachHunt. Emails from the import file are verified the same way instead of being guessed.
+- **Observed.** `info@dentrebair.in` → `risky` only because it is a role account (`is_deliverable: true`); a made-up address → `invalid`; finding "Deepak" at dentrebair.in → `deepak@dentrebair.in` VALID after one check.
+- **Caveats.** Some providers (notably Microsoft 365) give unreliable SMTP answers or rate-limit checks; a burst of checks from one IP can get that IP greylisted. The checks use `REACHER_HELLO_NAME` / `REACHER_FROM_EMAIL` (your domain) but never send mail, and sending goes through Hostinger from a different IP.
+
 ## LinkedIn: via the web search index only
 
 There is no LinkedIn integration. LinkedIn data reaches the agent only as search results from the configured search provider; `linkedin.com` stays on the no-fetch list, so no LinkedIn page is ever requested (`agents/contacts/indexed_profiles.py`).
@@ -104,7 +125,7 @@ There is no LinkedIn integration. LinkedIn data reaches the agent only as search
 - **Profiles.** Contact research runs `site:linkedin.com/in "<company>" ...` queries. The contact identifier may use a profile result's title or snippet ("Name - Role - Company | LinkedIn") as the verbatim role excerpt, and a profile URL is stored only if it appeared in the results. Roles found this way stay `UNVERIFIED` because index snippets can be stale; `VERIFIED` still requires the company's own site.
 - **Recent activity.** For up to `contacts.max_activity_lookups` contacts (default 2), one query `site:linkedin.com/posts "<name>" "<company>"` finds indexed posts. A post counts only if its result names every token of the person's name. A dated post within 7/30/90 days marks that window `ACTIVE`. No dated post means `UNKNOWN`, never inactive. Posts sharing at least `contacts.activity_relevance_min_terms` keywords with the challenge are marked relevant.
 - **Ranking.** Among contacts of the same seniority, one with a recent relevant post is preferred.
-- **Dates.** Taken from the search result's age field: ISO dates or relative ages such as "3 days ago". Whether Brave returns `page_age`, `age` or both for LinkedIn results should be confirmed with `dentrebair check search --query 'site:linkedin.com/posts dentrebair'`.
+- **Dates.** Taken from the search result's age field: ISO dates or relative ages such as "3 days ago". With Exa this is `publishedDate`; whether LinkedIn posts carry one should be confirmed with `dentrebair check search --query 'site:linkedin.com/posts dentrebair'`.
 - **Suppression** still matches the stored profile URL, so an opted-out person is suppressed however they are found later.
 
 ## Telemetry (licences checked)

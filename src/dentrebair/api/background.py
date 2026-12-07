@@ -48,3 +48,11 @@ class CampaignRunner:
     def status(self, campaign_id: str) -> dict | None:
         s = self._status.get(campaign_id)
         return dict(s, running=self.is_running(campaign_id)) if s else None
+
+
+def start_preview(runtime_factory, preview_id: str) -> threading.Thread:
+    """A playbook preview takes about a minute (scope design, drafting, review); the page refreshes until it is done."""
+    from dentrebair.agents import playbook_preview
+    t = threading.Thread(target=playbook_preview.run, args=(runtime_factory(), preview_id), name=f"preview-{preview_id[:8]}", daemon=True)
+    t.start()
+    return t

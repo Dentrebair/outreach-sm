@@ -8,6 +8,7 @@ being regenerated until some evaluator run happens to pass.
 from __future__ import annotations
 
 from dentrebair.agents.base import compact, evidence_records, run_worker
+from dentrebair.agents.playbooks import get_version
 from dentrebair.agents.contacts.stage import best_contact
 from dentrebair.config import automation_threshold
 from dentrebair.execution.mailboxes import assign_mailbox
@@ -30,14 +31,21 @@ OTHER = ("personalisation", "outcome_clarity", "tone_and_clarity")
 class OutreachContext:
     """Facts an email may rely on, assembled once per opportunity."""
 
-    def __init__(self, rt, prospect: dict, opportunity: dict):
+    def __init__(self, rt, prospect: dict, opportunity: dict, parts: dict | None = None):
+        """`parts` (process, solution, qualification, investigation payloads and an optional playbook) lets a preview
+        build the context from designs that were never stored as an opportunity."""
         self.rt, self.prospect, self.opportunity = rt, prospect, opportunity
         pid = str(prospect["id"])
         self.records = evidence_records(rt.repo.list_evidence(pid))
-        process = rt.repo.get_artifact(str(opportunity["process_artifact_id"]))["payload"]
-        self.solution = rt.repo.get_artifact(str(opportunity["solution_artifact_id"]))["payload"]
-        qual = rt.repo.get_artifact(str(opportunity["qualification_artifact_id"]))["payload"]
-        inv = rt.repo.latest_artifact(pid, "investigation")["payload"]
+        if parts is None:
+            process = rt.repo.get_artifact(str(opportunity["process_artifact_id"]))["payload"]
+            self.solution = rt.repo.get_artifact(str(opportunity["solution_artifact_id"]))["payload"]
+            qual = rt.repo.get_artifact(str(opportunity["qualification_artifact_id"]))["payload"]
+            inv = rt.repo.latest_artifact(pid, "investigation")["payload"]
+            self.playbook = get_version(rt.db, opportunity.get("playbook_version_id"))
+        else:
+            process, self.solution, qual, inv = parts["process"], parts["solution"], parts["qualification"], parts["investigation"]
+            self.playbook = parts.get("playbook")
         self.challenge = next((c for c in inv["challenges"] if c["ref"] == opportunity["challenge_ref"]), {})
         self.existing_tech = inv.get("existing_technology", [])
         redundant = set(qual.get("redundant_components", []))
@@ -80,7 +88,8 @@ class OutreachContext:
 
 
 def evaluate_draft(rt, ctx: OutreachContext, draft: EmailDraft, contact: dict, email_row: dict | None,
-                   budget: Budget | None) -> EvaluationVerdict:
+                   budget: Budget | None, recipient_checks: bool = True) -> EvaluationVerdict:
+    """recipient_checks=False only for previews, which have no real recipient; nothing previewed is ever sent."""
     violations = check_draft(draft, allowed_urls=ctx.allowed_urls, valid_refs=set(ctx.citable), solution_names=ctx.solution_names,
                              supported_text=ctx.supported_text, company_name=ctx.prospect["company_name"], policy=rt.policy,
                              estimate_numbers=ctx.estimate_numbers)
@@ -91,12 +100,13 @@ def evaluate_draft(rt, ctx: OutreachContext, draft: EmailDraft, contact: dict, e
     if not (opp["decision"] == "QUALIFIED" and opp["scope_conservative"] is not None and float(opp["scope_conservative"]) > t):
         violations.append(RuleViolation(rule="automation_qualification", detail="opportunity not qualified above threshold"))
     allowed = set(rt.policy.get("contacts.eligible_verification_statuses") or ["VALID"])
-    if not email_row or email_row["verification_status"] not in allowed:
-        violations.append(RuleViolation(rule="contact_verification", detail="recipient email not verified"))
-    if email_row and is_suppressed(rt.db, email=email_row["email"], contact_id=str(contact["id"])):
-        violations.append(RuleViolation(rule="communication_eligibility", detail="recipient suppressed"))
-    if rule_for(contact.get("country") or ctx.prospect.get("country"), rt.policy) == JurisdictionRule.BLOCK:
-        violations.append(RuleViolation(rule="communication_eligibility", detail="jurisdiction policy blocks contact"))
+    if recipient_checks:
+        if not email_row or email_row["verification_status"] not in allowed:
+            violations.append(RuleViolation(rule="contact_verification", detail="recipient email not verified"))
+        if email_row and is_suppressed(rt.db, email=email_row["email"], contact_id=str(contact["id"])):
+            violations.append(RuleViolation(rule="communication_eligibility", detail="recipient suppressed"))
+        if rule_for(contact.get("country") or ctx.prospect.get("country"), rt.policy) == JurisdictionRule.BLOCK:
+            violations.append(RuleViolation(rule="communication_eligibility", detail="jurisdiction policy blocks contact"))
     failed += sorted({v.rule for v in violations})
 
     llm_eval = None
@@ -109,7 +119,7 @@ def evaluate_draft(rt, ctx: OutreachContext, draft: EmailDraft, contact: dict, e
                    f"Expected outcomes: {compact(ctx.outcomes)}\n"
                    f"Approved savings estimate: {ctx.estimate.phrase if ctx.estimate else 'none'}")
         with span("stage.outreach.evaluate", "EVALUATOR"):
-            res = run_worker(rt, "outreach_evaluator", payload, OutreachEvaluation, budget)
+            res = run_worker(rt, "outreach_evaluator", payload, OutreachEvaluation, budget, playbook=ctx.playbook)
         ev, evaluator_model = res.output, res.model
         llm_eval = ev.model_dump()
         thr = rt.policy.get("outreach.evaluator_thresholds")
@@ -127,6 +137,30 @@ def evaluate_draft(rt, ctx: OutreachContext, draft: EmailDraft, contact: dict, e
                              failed_dimensions=failed, word_count=word_count(plain_body(draft.body)), evaluator_model=evaluator_model)
 
 
+def write_draft(rt, ctx: OutreachContext, contact: dict, email_row: dict | None, sender: str, budget: Budget | None,
+                recipient_checks: bool = True) -> tuple[EmailDraft, EvaluationVerdict, int]:
+    """Draft, review and revise until the draft passes or revisions run out. Returns (draft, verdict, last attempt)."""
+    brief = ctx.brief(contact, sender)
+    max_rev = int(rt.policy.get("outreach.max_revisions", 2))
+    feedback = ""
+    draft, verdict, attempt = None, None, 0
+    for attempt in range(max_rev + 1):
+        with span("stage.outreach.draft", "CHAIN", attempt=attempt):
+            draft = run_worker(rt, "outreach_drafter", brief + (f"\n\nREVISION FEEDBACK (fix all):\n{feedback}" if feedback else ""),
+                               EmailDraft, budget, playbook=ctx.playbook).output
+        verdict = evaluate_draft(rt, ctx, draft, contact, email_row, budget, recipient_checks)
+        if verdict.passed:
+            break
+        notes = [f"{v.rule}: {v.detail}" for v in verdict.deterministic_violations]
+        if verdict.llm_evaluation:
+            notes += verdict.llm_evaluation.get("revision_instructions", []) + verdict.llm_evaluation.get("factual_errors", [])
+        feedback = "\n".join(f"- {n}" for n in notes)
+        if any(v.rule in ("automation_qualification", "contact_verification", "communication_eligibility")
+               for v in verdict.deterministic_violations):
+            break   # not fixable by rewording
+    return draft, verdict, attempt
+
+
 def draft_outreach(rt, prospect: dict, opportunity: dict, budget: Budget) -> tuple[str | None, bool, str]:
     """Returns (message_id, passed_evaluation, reason)."""
     contact = best_contact(rt, str(prospect["company_id"]))
@@ -142,26 +176,9 @@ def draft_outreach(rt, prospect: dict, opportunity: dict, budget: Budget) -> tup
     ctx = OutreachContext(rt, prospect, opportunity)
     sender = mailbox["display_name"] or rt.settings.sender_company_name
     footer = build_footer(rt.settings.sender_company_name, rt.settings.sender_postal_address, mailbox["address"])
-    signature = mailbox["signature"] or f"{sender}\n{mailbox['address']}"
+    signature = mailbox["signature"] or (rt.policy.get("outreach.signature") or "").strip() or f"{sender}\n{mailbox['address']}"
 
-    brief = ctx.brief(contact, sender)
-    max_rev = int(rt.policy.get("outreach.max_revisions", 2))
-    feedback = ""
-    draft, verdict = None, None
-    for attempt in range(max_rev + 1):
-        with span("stage.outreach.draft", "CHAIN", attempt=attempt):
-            draft = run_worker(rt, "outreach_drafter", brief + (f"\n\nREVISION FEEDBACK (fix all):\n{feedback}" if feedback else ""),
-                               EmailDraft, budget).output
-        verdict = evaluate_draft(rt, ctx, draft, contact, email_row, budget)
-        if verdict.passed:
-            break
-        notes = [f"{v.rule}: {v.detail}" for v in verdict.deterministic_violations]
-        if verdict.llm_evaluation:
-            notes += verdict.llm_evaluation.get("revision_instructions", []) + verdict.llm_evaluation.get("factual_errors", [])
-        feedback = "\n".join(f"- {n}" for n in notes)
-        if any(v.rule in ("automation_qualification", "contact_verification", "communication_eligibility")
-               for v in verdict.deterministic_violations):
-            break   # not fixable by rewording
+    draft, verdict, attempt = write_draft(rt, ctx, contact, email_row, sender, budget)
 
     body = draft.body.strip()
     infographic_on = bool((rt.policy.get("outreach.infographic") or {}).get("enabled")) and rt.tools.for_principal("outreach").has("image.generate")

@@ -26,7 +26,7 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:6006/v1/traces` and `PHOENIX_U
 ```bash
 dentrebair init                       # migrations + mailbox rows
 dentrebair check openrouter           # models available with structured output; usage fields
-dentrebair check search               # Brave response fields (confirm the mapping)
+dentrebair check search               # Exa response fields (confirm the mapping)
 dentrebair mailboxes discover         # Hostinger mailbox IDs -> put into .env
 dentrebair check hostinger
 dentrebair mailboxes health
@@ -67,4 +67,4 @@ AUTO_SEND additionally requires `OUTREACH_MODE=AUTO_SEND`, campaign mode `AUTO_S
 | Back up | `pg_dump dentrebair`. PostgreSQL is authoritative; Excel exports are copies |
 | Benchmark | `dentrebair bench --models a,b --datasets dev,heldout` |
 
-Re-run `verify-controls` after every code change, and at least weekly. The attestation expires after 7 days.
+Re-run `verify-controls` after every code change. The attestation expires after 1 day; `dentrebair worker` re-runs the critical tests automatically about every 20 hours (hourly after a failure), and sending pauses while they fail.

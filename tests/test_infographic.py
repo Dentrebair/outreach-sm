@@ -10,8 +10,9 @@ import httpx
 import pytest
 from PIL import Image, ImageDraw
 
-from dentrebair.agents.outreach.infographic import brief_validator, compress, evaluation_passed
+from dentrebair.agents.outreach.infographic import BRAND_NOTE, add_logo_strip, brief_validator, compress, evaluation_passed, logo_config
 from dentrebair.execution import messages as msg
+from dentrebair.execution.brand import signature_logo
 from dentrebair.execution.render import IMAGE_MARKER, place_marker, render
 from dentrebair.execution.service import ExecutionService
 from dentrebair.integrations.openrouter.images import GeneratedImage, ImageClient
@@ -126,6 +127,29 @@ def test_compress_meets_email_limits():
     assert w == 1200 and len(jpeg) <= 250_000 and jpeg[:3] == b"\xff\xd8\xff"
 
 
+def test_logo_strip_is_added_below_the_artwork_never_over_it(policy):
+    logo = logo_config(policy)
+    assert logo and logo["path"].exists()
+    art = Image.open(io.BytesIO(png())).convert("RGB")
+    art.thumbnail((1200, 10_000))
+    out = add_logo_strip(art, logo["path"], logo["height_px"], logo["padding_px"])
+    assert out.size == (1200, art.height + 30 + 24)
+    assert out.crop((0, 0, 1200, art.height)).tobytes() == art.tobytes()                  # artwork untouched
+    strip = out.crop((0, art.height, 1200, out.height))
+    assert strip.getpixel((5, 5)) == (255, 255, 255)                                      # strip in the artwork's edge colour
+    dark = [x for x in range(1200) if min(strip.getpixel((x, 27))) < 80]
+    assert dark and min(dark) > 900 and max(dark) < 1200 - 12                            # logo ink right-aligned, inside padding
+    jpeg, w, h = compress(png(), 1200, 250_000, logo)
+    assert (w, h) == out.size and len(jpeg) <= 250_000
+
+
+def test_dark_artwork_gets_a_white_strip(policy):
+    logo = logo_config(policy)
+    dark = Image.new("RGB", (1200, 500), (20, 30, 40))
+    out = add_logo_strip(dark, logo["path"], logo["height_px"], logo["padding_px"])
+    assert out.getpixel((5, 510)) == (255, 255, 255)
+
+
 def test_evaluation_gate(policy):
     ok = ImageEvaluation.model_validate(good_review(""))
     assert evaluation_passed(ok, policy) == (True, [])
@@ -152,6 +176,9 @@ def test_email_draft_gets_reviewed_infographic(db, settings, policy):
     assert '"From Purchase Request to Stocked Shelves"' in prompt and "Render ONLY the quoted strings" in prompt
     evaluator_call = next(c for c in llm.calls if c["worker"] == "infographic_evaluator")
     assert evaluator_call["images"] and evaluator_call["images"][0][0] == "image/jpeg"     # the reviewer sees the image
+    assert BRAND_NOTE.strip() in evaluator_call["user"]                                      # ...with our logo, declared approved
+    assert asset["height"] == Image.open(io.BytesIO(bytes(asset["bytes"]))).height > 509    # logo strip included in the approved image
+    assert '"AUTOMATED"' in prompt and "do not draw a logo" in prompt
 
 
 def test_failing_image_review_goes_to_operator_then_waiver(db, settings, policy):
@@ -215,6 +242,32 @@ def test_inline_image_is_sent_exactly_as_approved(db, policy):
     assert 'src="cid:infographic"' in sent["html"] and "[Image:" in sent["text"]
     stored = rt.db.one("SELECT payload FROM outbox")["payload"]
     assert "attachments" not in stored and stored["image"]["sha256"] == asset["sha256"]     # no image bytes in the ledger
+    # signature with the logo, attached inline from the brand file
+    logo = signature_logo(rt.policy)
+    assert "Deepak<br>AI Consultant | Business Automations" in sent["html"] and 'href="http://dentrebair.com/"' in sent["html"]
+    assert f'src="cid:{logo["cid"]}"' in sent["html"] and "[[logo]]" not in sent["html"] + sent["text"]
+    assert "Deepak\nAI Consultant | Business Automations\nhttp://dentrebair.com/" in sent["text"]
+    logo_att = next(a for a in sent["attachments"] if a["cid"] == logo["cid"])
+    assert base64.b64decode(logo_att["content"]) == logo["path"].read_bytes() and stored["signature_logo"]["sha256"] == logo["sha256"]
+
+
+def test_signature_logo_swapped_after_queueing_is_refused(db, policy):
+    rt = setup(db, make_settings(), policy, img_gateway())[0]
+    ex = ExecutionService(rt)
+    logo = signature_logo(rt.policy)
+    payload = {"to": "a@b.c", "subject": "s", "text": "t", "html": "h", "signature_logo": {**{k: logo[k] for k in ("cid", "media_type", "filename")},
+                                                                                          "sha256": "0" * 64}}
+    with pytest.raises(RuntimeError, match="signature logo file changed"):
+        ex._with_attachments(payload)
+
+
+def test_signature_renders_link_and_logo_or_drops_the_marker():
+    sig = "Deepak\nAI Consultant | Business Automations\n[http://dentrebair.com/](http://dentrebair.com/)\n[[logo]]"
+    html_doc, text = render("Hello there.", sig, "--\nDentrebair\nChennai, India", logo_cid="lg@x")
+    assert '<a href="http://dentrebair.com/">http://dentrebair.com/</a>' in html_doc and 'src="cid:lg@x"' in html_doc
+    assert text.endswith("Deepak\nAI Consultant | Business Automations\nhttp://dentrebair.com/\n\n--\nDentrebair\nChennai, India")
+    html_doc, _ = render("Hello there.", sig, "")
+    assert "[[logo]]" not in html_doc and "<img" not in html_doc
 
 
 def test_hostinger_request_carries_html_and_inline_attachment():

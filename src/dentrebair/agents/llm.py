@@ -121,6 +121,7 @@ class OpenRouterGateway(LLMGateway):
         self.policy = policy
         self.fallback_cost_per_1k = fallback_cost_per_1k or float(policy.get("budgets.fallback_cost_per_1k_tokens", 0.02))
         self._pricing = None
+        self.usage = None            # UsageRecorder (usage dashboard)
 
     def _info(self, model: str):
         try:
@@ -195,6 +196,12 @@ class OpenRouterGateway(LLMGateway):
                         budget.charge("model_calls", 1, f"{worker}:{model}")
                         budget.charge("tokens", (res.prompt_tokens or 0) + (res.completion_tokens or 0), worker)
                         budget.charge("cost_usd", cost, f"{worker}:{model}")
+                    if self.usage is not None:
+                        try:
+                            self.usage.record("openrouter", worker, cost_usd=cost, units=(res.prompt_tokens or 0) + (res.completion_tokens or 0),
+                                              detail=res.model or model)
+                        except Exception:
+                            pass             # accounting never breaks the call
                     totals["cost"] += cost
                     totals["pt"] += res.prompt_tokens or 0
                     totals["ct"] += res.completion_tokens or 0

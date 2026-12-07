@@ -20,16 +20,23 @@ from dentrebair.agents.learning.loop import (ProtectedChangeError, decide_propos
                                              record_feedback)
 from dentrebair.config import ROOT, OutreachMode, automation_threshold
 from dentrebair.execution import mailboxes as mbx
+from dentrebair.execution.brand import signature_logo
 from dentrebair.execution import messages as msg
 from dentrebair.execution.service import ExecutionService
 from dentrebair.orchestrator import operator as ops
 from dentrebair.orchestrator.runtime import Runtime, build_runtime
 from dentrebair.execution.render import render as render_email
-from dentrebair.api.background import CampaignRunner
+from dentrebair.agents import playbook_preview
+from dentrebair.agents.llm import WorkerFailed
+from dentrebair.agents import playbooks as pbk
+from dentrebair.api.background import CampaignRunner, start_preview
+from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
 from dentrebair.persistence.importer import import_file, template_bytes
 from dentrebair.schemas.campaign import CampaignParams
+from dentrebair.telemetry import usage_report
 from dentrebair.telemetry.metrics import compute
+from dentrebair.telemetry.usage import open_alerts
 
 FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
@@ -80,8 +87,10 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def render(request: Request, name: str, **ctx) -> HTMLResponse:
         token = request.cookies.get("csrf") or secrets.token_urlsafe(24)
         r = runtime()
+        ctx.setdefault("words", f"{r.policy.get('outreach.min_words')}-{r.policy.get('outreach.max_words')}")
         ctx.update(request=request, csrf=token, phoenix=r.settings.phoenix_ui_url, now=datetime.now(timezone.utc),
-                   emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value)
+                   emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
+                   usage_alerts=open_alerts(r.db))
         resp = templates.TemplateResponse(request, name, ctx)
         resp.set_cookie("csrf", token, httponly=True, samesite="strict")
         return resp
@@ -103,7 +112,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.get("/campaigns/new", response_class=HTMLResponse)
     def new_campaign(request: Request, user: str = Depends(operator)):
-        return render(request, "campaign_new.html", modes=[m.value for m in OutreachMode])
+        return render(request, "campaign_new.html", modes=[m.value for m in OutreachMode], playbooks=pbk.active_versions(runtime().db))
 
     @app.post("/campaigns", dependencies=[Depends(csrf)])
     async def create_campaign(request: Request, name: str = Form(...), industry: str = Form(...), business_category: str = Form(""),
@@ -113,12 +122,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                         max_campaign_cost: float = Form(40), sending_mode: str = Form("APPROVAL_REQUIRED"), daily_send_limit: int = Form(60),
                         file: UploadFile | None = File(None), start_now: bool = Form(False), user: str = Depends(operator)):
         data = await read_upload(file) if file is not None and file.filename else None
+        allowed = [str(x) for x in (await request.form()).getlist("playbooks")]
         params = CampaignParams(industry=industry, business_category=business_category, geography=geography, company_size=company_size,
                                 business_maturity=business_maturity, target_opportunity=target_opportunity, seasonal_event=seasonal_event,
                                 prospect_count=prospect_count, evidence_recency_days=evidence_recency_days,
                                 max_research_cost_per_prospect=max_research_cost_per_prospect, max_campaign_cost=max_campaign_cost,
                                 sending_mode=sending_mode, daily_send_limit=daily_send_limit,
-                                discover_new_companies=data is None)
+                                discover_new_companies=data is None, playbooks=allowed)
         r = runtime()
         cid = r.repo.create_campaign(name, params.model_dump(mode="json"), params.sending_mode.value, params.daily_send_limit)
         r.repo.audit(user, "campaign:create", "campaign", cid)
@@ -191,7 +201,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             opps.append({"o": o, "process": r.repo.get_artifact(str(o["process_artifact_id"]))["payload"] if o["process_artifact_id"] else {},
                          "solution": r.repo.get_artifact(str(o["solution_artifact_id"]))["payload"] if o["solution_artifact_id"] else {},
                          "qual": r.repo.get_artifact(str(o["qualification_artifact_id"]))["payload"] if o["qualification_artifact_id"] else {}})
+        choice = r.repo.latest_artifact(pid, "playbook_choice")
         return render(request, "prospect.html", p=p, evidence=r.repo.list_evidence(pid), inv=inv["payload"] if inv else None, opps=opps,
+                      choice=choice["payload"] if choice else None, playbook=pbk.get_version(r.db, p.get("playbook_version_id")),
                       contacts=r.repo.contacts_for_company(str(p["company_id"])),
                       messages=r.db.all("SELECT m.* FROM messages m JOIN opportunities o ON o.id=m.opportunity_id WHERE o.prospect_id=%s "
                                         "ORDER BY m.created_at", (pid,)),
@@ -257,9 +269,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ex = ExecutionService(r)
         checks = ex.checks(mid)
         asset = msg.active_asset(r.db, mid)
+        logo = signature_logo(r.policy)
         html_doc, _ = render_email(m["body"], m["signature"], m["footer"], image_cid=asset["cid"] if asset else None,
-                                   image_alt=asset["alt_text"] if asset else "")
+                                   image_alt=asset["alt_text"] if asset else "", logo_cid=logo["cid"] if logo else None,
+                                   logo_width=logo["width"] if logo else 120)
         preview = re.sub(r"^.*?<body[^>]*>|</body></html>$", "", html_doc, flags=re.S)
+        if logo:
+            preview = preview.replace(f'src="cid:{logo["cid"]}"', 'src="/brand/signature-logo"')
         if asset:
             preview = preview.replace(f'src="cid:{asset["cid"]}"', f'src="/messages/{mid}/image?asset={asset["id"]}"')
         attempts = r.db.all("SELECT id, status, passed, evaluation, model, cost_usd, length(bytes) AS size, created_at FROM message_assets "
@@ -269,6 +285,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       versions=r.db.all("SELECT * FROM message_versions WHERE message_id=%s ORDER BY version", (mid,)),
                       outbox=r.db.all("SELECT * FROM outbox WHERE message_id=%s ORDER BY created_at", (mid,)),
                       dry=ex.is_dry_run(ex._campaign_for_message(mid)), categories=FEEDBACK_CATEGORIES)
+
+    @app.get("/brand/signature-logo")
+    def brand_logo(user: str = Depends(operator)):
+        logo = signature_logo(runtime().policy) or _404()
+        return Response(logo["path"].read_bytes(), media_type=logo["media_type"], headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/messages/{mid}/image")
     def message_image(mid: str, asset: str, user: str = Depends(operator)):
@@ -320,6 +341,141 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except msg.MessageStateError as exc:
             raise HTTPException(409, str(exc))
         return back(f"/messages/{mid}")
+
+    # ------------------------------------------------------------------ usage dashboard
+    @app.get("/usage", response_class=HTMLResponse)
+    def usage(request: Request, user: str = Depends(operator)):
+        r = runtime()
+        if r.usage is not None:
+            r.usage.check_all()                  # raise any alert a live balance has crossed since the worker last looked
+        emails = usage_report.per_email(r)
+        return render(request, "usage.html", services=usage_report.service_summary(r), emails=emails,
+                      misses=usage_report.per_company_without_email(r), mailboxes=usage_report.per_mailbox(r),
+                      daily=usage_report.daily_spend(r), alerts=usage_report.recent_alerts(r),
+                      step=r.policy.get("monitoring.alert_step_percent", 10),
+                      totals={"emails": len(emails), "usd": sum(float(e["total_usd"]) for e in emails),
+                              "sent": sum(1 for e in emails if e["sends"] and not e["dry"])})
+
+    @app.post("/usage/alerts/ack", dependencies=[Depends(csrf)])
+    def usage_ack(request: Request, user: str = Depends(operator)):
+        runtime().db.run("UPDATE usage_alerts SET acknowledged_at=now(), acknowledged_by=%s WHERE acknowledged_at IS NULL", (user,))
+        return back("/usage")
+
+    @app.post("/usage/reset", dependencies=[Depends(csrf)])
+    def usage_reset(request: Request, service: str = Form(...), user: str = Depends(operator)):
+        r = runtime()
+        if r.usage is None or service not in {k for k, _, _ in usage_report.SERVICES}:
+            raise HTTPException(400, "unknown service")
+        r.usage.reset(service, user)
+        return back("/usage")
+
+    # ------------------------------------------------------------------ playbooks
+    def preview_html(body: str) -> str:
+        r = runtime()
+        logo = signature_logo(r.policy)
+        signature = (r.policy.get("outreach.signature") or "").strip() or r.settings.sender_company_name
+        footer = build_footer(r.settings.sender_company_name, r.settings.sender_postal_address, "info@example.com")
+        html_doc, _ = render_email(body, signature, footer, logo_cid=logo["cid"] if logo else None, logo_width=logo["width"] if logo else 120)
+        out = re.sub(r"^.*?<body[^>]*>|</body></html>$", "", html_doc, flags=re.S)
+        return out.replace(f'src="cid:{logo["cid"]}"', 'src="/brand/signature-logo"') if logo else out
+
+    @app.get("/playbooks", response_class=HTMLResponse)
+    def playbooks(request: Request, user: str = Depends(operator)):
+        r = runtime()
+        rows = r.db.all(
+            "SELECT p.*, v.version, v.when_to_use, v.id AS version_id, "
+            "  (SELECT COUNT(*) FROM prospects pr JOIN playbook_versions pv ON pv.id=pr.playbook_version_id WHERE pv.playbook_id=p.id) AS companies, "
+            "  (SELECT COUNT(*) FROM opportunities o JOIN playbook_versions pv ON pv.id=o.playbook_version_id "
+            "     WHERE pv.playbook_id=p.id AND o.decision='QUALIFIED' AND NOT o.invalidated) AS qualified, "
+            "  (SELECT COUNT(*) FROM messages m JOIN opportunities o ON o.id=m.opportunity_id JOIN playbook_versions pv ON pv.id=o.playbook_version_id "
+            "     WHERE pv.playbook_id=p.id) AS drafted, "
+            "  (SELECT COUNT(*) FROM messages m JOIN opportunities o ON o.id=m.opportunity_id JOIN playbook_versions pv ON pv.id=o.playbook_version_id "
+            "     WHERE pv.playbook_id=p.id AND m.status='SENT') AS sent, "
+            "  (SELECT COUNT(*) FROM mailbox_events e JOIN outbox ob ON ob.id=e.outbox_id JOIN messages m ON m.id=ob.message_id "
+            "     JOIN opportunities o ON o.id=m.opportunity_id JOIN playbook_versions pv ON pv.id=o.playbook_version_id "
+            "     WHERE pv.playbook_id=p.id AND e.kind='REPLY') AS replies "
+            "FROM playbooks p JOIN LATERAL (SELECT * FROM playbook_versions v WHERE v.playbook_id=p.id ORDER BY version DESC LIMIT 1) v ON true "
+            "ORDER BY CASE p.status WHEN 'ACTIVE' THEN 0 WHEN 'PAUSED' THEN 1 ELSE 2 END, p.created_at")
+        base = r.db.one("SELECT COUNT(*) AS companies FROM prospects WHERE playbook_version_id IS NULL AND state NOT IN ('NEW','DISCOVERED','VERIFIED')")
+        pending = r.db.all("SELECT id, instructions, created_at FROM playbook_drafts WHERE status='PENDING' AND playbook_id IS NULL "
+                           "ORDER BY created_at DESC LIMIT 10")
+        return render(request, "playbooks.html", playbooks=rows, base=base, pending=pending)
+
+    @app.get("/playbooks/new", response_class=HTMLResponse)
+    def playbook_new(request: Request, user: str = Depends(operator)):
+        return render(request, "playbook_new.html", error=None, instructions="")
+
+    @app.post("/playbooks/generate", dependencies=[Depends(csrf)])
+    def playbook_generate(request: Request, instructions: str = Form(""), playbook_id: str = Form(""), user: str = Depends(operator)):
+        r = runtime()
+        try:
+            draft_id = pbk.generate_draft(r, instructions, user, playbook_id or None)
+        except (pbk.PlaybookError, WorkerFailed) as exc:
+            if playbook_id:
+                return playbook_page(request, playbook_id, error=str(exc), instructions=instructions)
+            return render(request, "playbook_new.html", error=str(exc), instructions=instructions)
+        return back(f"/playbooks/drafts/{draft_id}")
+
+    @app.get("/playbooks/drafts/{did}", response_class=HTMLResponse)
+    def playbook_draft(request: Request, did: str, user: str = Depends(operator)):
+        r = runtime()
+        d = r.db.one("SELECT * FROM playbook_drafts WHERE id=%s", (did,)) or _404()
+        pb = r.db.one("SELECT * FROM playbooks WHERE id=%s", (d["playbook_id"],)) if d["playbook_id"] else None
+        current = pbk.current_version(r.db, str(pb["id"])) if pb else None
+        return render(request, "playbook_draft.html", d=d, p=d["proposal"], pb=pb, current=current)
+
+    @app.post("/playbooks/drafts/{did}/confirm", dependencies=[Depends(csrf)])
+    def playbook_confirm(did: str, user: str = Depends(operator)):
+        try:
+            pid = pbk.confirm_draft(runtime(), did, user)
+        except pbk.PlaybookError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/playbooks/{pid}?saved=1")
+
+    @app.post("/playbooks/drafts/{did}/discard", dependencies=[Depends(csrf)])
+    def playbook_discard(did: str, user: str = Depends(operator)):
+        pid = pbk.discard_draft(runtime(), did, user)
+        return back(f"/playbooks/{pid}" if pid else "/playbooks")
+
+    def playbook_page(request: Request, pid: str, error: str | None = None, instructions: str | None = None, saved: str | None = None):
+        r = runtime()
+        pb = r.db.one("SELECT * FROM playbooks WHERE id=%s", (pid,)) or _404()
+        versions = r.db.all("SELECT * FROM playbook_versions WHERE playbook_id=%s ORDER BY version DESC", (pid,))
+        previews = r.db.all("SELECT pp.*, v.version, co.name AS company FROM playbook_previews pp JOIN playbook_versions v ON v.id=pp.playbook_version_id "
+                            "JOIN prospects pr ON pr.id=pp.prospect_id JOIN companies co ON co.id=pr.company_id "
+                            "WHERE v.playbook_id=%s ORDER BY pp.created_at DESC LIMIT 20", (pid,))
+        for pv in previews:
+            email = (pv["result"] or {}).get("email") if pv["result"] else None
+            pv["email_html"] = preview_html(email["body"]) if email else None
+        pending = r.db.one("SELECT id FROM playbook_drafts WHERE playbook_id=%s AND status='PENDING' ORDER BY created_at DESC LIMIT 1", (pid,))
+        v = versions[0] if versions else None
+        return render(request, "playbook.html", pb=pb, v=v, versions=versions, previews=previews, pending=pending,
+                      companies=playbook_preview.previewable_companies(r), error=error, saved=saved,
+                      instructions=instructions if instructions is not None else ((v or {}).get("operator_instructions") or ""),
+                      running=any(pv["status"] == "RUNNING" for pv in previews))
+
+    @app.get("/playbooks/{pid}", response_class=HTMLResponse)
+    def playbook_view(request: Request, pid: str, saved: str | None = None, user: str = Depends(operator)):
+        return playbook_page(request, pid, saved=saved)
+
+    @app.post("/playbooks/{pid}/status", dependencies=[Depends(csrf)])
+    def playbook_status(pid: str, status: str = Form(...), user: str = Depends(operator)):
+        try:
+            pbk.set_status(runtime(), pid, status, user)
+        except pbk.PlaybookError as exc:
+            raise HTTPException(400, str(exc))
+        return back(f"/playbooks/{pid}")
+
+    @app.post("/playbooks/{pid}/preview", dependencies=[Depends(csrf)])
+    def playbook_preview_start(pid: str, prospect_id: str = Form(...), user: str = Depends(operator)):
+        r = runtime()
+        v = pbk.current_version(r.db, pid) or _404()
+        try:
+            preview_id = playbook_preview.start(r, v.id, prospect_id, user)
+        except playbook_preview.PreviewError as exc:
+            raise HTTPException(400, str(exc))
+        start_preview(runtime, preview_id)
+        return back(f"/playbooks/{pid}#previews")
 
     # ------------------------------------------------------------------ mailboxes & controls
     @app.get("/mailboxes", response_class=HTMLResponse)

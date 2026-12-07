@@ -1,0 +1,67 @@
+{% extends "base.html" %}{% block title %}Usage{% endblock %}
+{% macro usd(v) %}${{ "{:,.3f}".format(v|float) if (v|float) < 1 else "{:,.2f}".format(v|float) }}{% endmacro %}
+{% block content %}<h1>Usage by service, email and mailbox</h1>
+
+<div class="grid">
+  <div class="card"><div class="muted">Emails drafted</div><div class="big">{{ totals.emails }}</div><div class="muted">{{ totals.sent }} sent live</div></div>
+  <div class="card"><div class="muted">Spent on drafted emails</div><div class="big">{{ usd(totals.usd) }}</div>
+    <div class="muted">{% if totals.emails %}{{ usd(totals.usd / totals.emails) }} per email on average{% else %}no emails yet{% endif %}</div></div>
+  <div class="card"><div class="muted">Alerts</div><div class="big">{{ usage_alerts|length }} open</div>
+    <div class="muted">One alert each time a service passes another {{ step }}% of its budget.</div>
+    {% if usage_alerts %}<form method="post" action="/usage/alerts/ack"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Acknowledge all</button></form>{% endif %}</div>
+</div>
+
+<h2>Services</h2>
+<table><tr><th>Service</th><th>Budget used</th><th class="num">Calls</th><th class="num">Volume</th><th class="num">Today</th><th class="num">Last 7 days</th><th class="num">All time</th><th>Last call</th></tr>
+{% for s in services %}<tr>
+<td><b>{{ s.label }}</b>{% if s.not_ok %}<br><span class="muted">{{ s.not_ok }} without a result</span>{% endif %}</td>
+<td style="min-width:220px">{% if s.budget and s.budget.percent is not none %}{% set pct = s.budget.percent %}
+  <div class="meter {{ 'bad' if pct >= 90 else ('warn' if pct >= 70 else '') }}"><span style="width:{{ [pct, 100]|min }}%"></span></div>
+  <b>{{ "%.1f"|format(pct) }}%</b> · {{ "{:,.2f}".format(s.budget.used) }} of {{ "{:,.2f}".format(s.budget.limit) }} {{ s.budget.unit }}
+  <br><span class="muted">{{ s.budget.source }}{% if s.counted_since %}, counted since {{ s.counted_since.strftime('%Y-%m-%d %H:%M') }}{% endif %}{% if s.budget.resets_at %}, resets {{ s.budget.resets_at[:10] }}{% endif %}</span>
+  {% if s.resettable %}<form class="inline" method="post" action="/usage/reset" onsubmit="return confirm('Start counting {{ s.key }} from zero? Do this after topping up its credits.')"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="service" value="{{ s.key }}"> <button class="secondary">Reset after top-up</button></form>{% endif %}
+{% elif s.budget %}<span class="warn">{{ s.budget.source }}</span>{% else %}<span class="muted">no limit set</span>{% endif %}</td>
+<td class="num">{{ s.calls }}</td>
+<td class="num">{{ "{:,.0f}".format(s.units) }} {{ s.unit }}{% if s.credits %}<br>{{ "{:,.0f}".format(s.credits) }} credits{% endif %}</td>
+<td class="num">{{ s.calls_today }} calls<br>{{ usd(s.cost_today) }}</td>
+<td class="num">{{ usd(s.cost_7d) }}</td>
+<td class="num">{{ usd(s.cost) }}</td>
+<td class="muted">{{ s.last_at.strftime('%m-%d %H:%M') if s.last_at else 'never' }}</td></tr>
+{% endfor %}</table>
+<p class="muted">Costs are what each provider reported for the call (Exa, OpenRouter), or the configured estimate where it reports none. Reacher checks are free; ReachHunt charges credits only for emails it finds. OpenRouter and ReachHunt budgets are read from their live balances (refreshed every 5 minutes).</p>
+
+<h2>Per email</h2>
+<table><tr><th>Drafted</th><th>Company</th><th>To</th><th>From</th><th>Status</th><th class="num">Searches</th><th class="num">AI tokens</th><th class="num">AI cost</th><th class="num">Image</th><th class="num">Reacher checks</th><th class="num">ReachHunt credits</th><th class="num">Total</th></tr>
+{% for e in emails %}<tr>
+<td class="muted">{{ e.created_at.strftime('%m-%d %H:%M') }}</td><td>{{ e.company }}</td><td><a href="/messages/{{ e.id }}">{{ e.recipient }}</a></td>
+<td class="muted">{{ e.mailbox or '' }}</td>
+<td>{{ e.status }}{% if e.sends %}<br><span class="muted">{{ 'dry run' if e.dry else 'sent' }} {{ e.last_send.strftime('%m-%d %H:%M') if e.last_send else '' }}</span>{% endif %}</td>
+<td class="num">{{ e.searches }} · {{ usd(e.search_usd) }}</td><td class="num">{{ "{:,.0f}".format(e.ai_tokens|float) }}<br><span class="muted">{{ e.ai_calls }} calls</span></td><td class="num">{{ usd(e.ai_usd) }}</td><td class="num">{{ usd(e.image_usd) }}</td>
+<td class="num">{{ "{:,.0f}".format(e.reacher_checks|float) }}</td><td class="num">{{ "{:,.0f}".format(e.rh_credits|float) }}</td>
+<td class="num"><b>{{ usd(e.total_usd) }}</b></td></tr>
+{% else %}<tr><td colspan="12" class="muted">No emails drafted yet.</td></tr>{% endfor %}</table>
+<p class="muted">An email's cost includes all research, qualification and drafting for its company, plus its image. If one company gets more than one email, each row shows the company's full spend.</p>
+
+{% if misses %}<h2>Spend on companies without an email</h2>
+<table><tr><th>Company</th><th>Outcome</th><th class="num">Calls</th><th class="num">Spent</th></tr>
+{% for m in misses %}<tr><td><a href="/prospects/{{ m.id }}">{{ m.company }}</a></td><td>{{ m.state }}</td><td class="num">{{ m.calls }}</td><td class="num">{{ usd(m.cost) }}</td></tr>{% endfor %}</table>{% endif %}
+
+<h2>Per mailbox (Hostinger)</h2>
+<table><tr><th>Mailbox</th><th>Status</th><th class="num">Sent today (live / dry run)</th><th class="num">Daily limit</th><th class="num">Last 7 days</th><th class="num">All time</th><th class="num">Failed or uncertain</th><th>Last sent</th></tr>
+{% for m in mailboxes %}<tr><td>{{ m.address }}</td><td>{{ m.status }}</td>
+<td class="num">{{ m.live_today }} / {{ m.dry_today }}<div class="meter {{ 'warn' if m.live_today >= m.daily_limit else '' }}"><span style="width:{{ [100 * m.live_today / (m.daily_limit or 1), 100]|min }}%"></span></div></td>
+<td class="num">{{ m.daily_limit }}</td><td class="num">{{ m.accepted_7d }}</td><td class="num">{{ m.accepted_total }}</td><td class="num">{{ m.problems }}</td>
+<td class="muted">{{ m.last_sent.strftime('%m-%d %H:%M') if m.last_sent else 'never' }}</td></tr>{% endfor %}</table>
+
+<h2>Daily spend (last 14 days)</h2>
+<table><tr><th>Day</th><th>Service</th><th class="num">Calls</th><th class="num">Spent</th></tr>
+{% for d in daily %}<tr><td>{{ d.day }}</td><td>{{ d.service }}</td><td class="num">{{ d.calls }}</td><td class="num">{{ usd(d.cost) }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No usage recorded yet.</td></tr>{% endfor %}</table>
+
+<h2>Alert history</h2>
+<table><tr><th>When</th><th>Service</th><th class="num">Reached</th><th class="num">Used</th><th class="num">Budget</th><th>Acknowledged</th></tr>
+{% for a in alerts %}<tr><td>{{ a.at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ a.service }}</td><td class="num">{{ a.percent }}%</td>
+<td class="num">{{ "{:,.2f}".format(a.used|float) }} {{ a.unit }}</td><td class="num">{{ "{:,.2f}".format(a.budget|float) }}</td>
+<td class="muted">{{ a.acknowledged_at.strftime('%m-%d %H:%M') ~ ' by ' ~ a.acknowledged_by if a.acknowledged_at else 'open' }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No alerts yet.</td></tr>{% endfor %}</table>
+{% endblock %}

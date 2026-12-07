@@ -24,6 +24,7 @@ class SearchResponse(BaseModel):
     provider: str
     results: list[SearchResult]
     cached: bool = False          # served from the local cache: no provider call, not charged to budgets
+    cost_usd: float | None = None # cost the provider reported for this call (Exa costDollars.total)
 
 
 class SearchProvider(ABC):

@@ -19,8 +19,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from dentrebair.config import HARD_MAX_GLOBAL, HARD_MAX_PER_MAILBOX, OutreachMode, automation_threshold, most_restrictive
+from dentrebair.execution.brand import signature_logo
 from dentrebair.execution.mailboxes import sending_day
-from dentrebair.execution.render import render
+from dentrebair.execution.render import LOGO_MARKER, render
 from dentrebair.execution.suppression import is_suppressed
 from dentrebair.integrations.enrichment.adapter import is_role_account
 from dentrebair.orchestrator.state import S, transition
@@ -75,13 +76,18 @@ class ExecutionService:
         act = self.rt.repo.get_control("auto_send_activation")
         if not act or not act["value"].get("active"):
             return False, "operator has not activated AUTO_SEND"
+        ok, why = self.attestation_current()
+        return (True, "AUTO_SEND permitted") if ok else (False, why)
+
+    def attestation_current(self) -> tuple[bool, str]:
+        """The critical control tests passed recently enough (`dentrebair verify-controls`; the worker renews it daily)."""
         att = self.rt.repo.get_control("controls_attestation")
-        max_age = int(self.rt.policy.get("sending.controls_attestation_max_age_days", 7))
+        max_age = int(self.rt.policy.get("sending.controls_attestation_max_age_days", 1))
         if not att or not att["value"].get("passed"):
-            return False, "critical control tests have not passed"
+            return False, "critical control tests have not passed (run `dentrebair verify-controls`)"
         if att["updated_at"] < datetime.now(timezone.utc) - timedelta(days=max_age):
-            return False, f"critical control attestation older than {max_age} days"
-        return True, "AUTO_SEND permitted"
+            return False, f"critical control attestation older than {max_age} day(s) (run `dentrebair verify-controls`)"
+        return True, "critical control tests passed"
 
     def live_permitted(self) -> tuple[bool, str]:
         """Live sending requires the env switch, a live transport and a recent passing controls attestation."""
@@ -89,10 +95,8 @@ class ExecutionService:
             return False, "LIVE_SENDING_ENABLED=false"
         if not self.rt.transport.is_live:
             return False, "mail transport is not live"
-        att = self.rt.repo.get_control("controls_attestation")
-        if not att or not att["value"].get("passed"):
-            return False, "critical control tests have not passed (run `dentrebair verify-controls`)"
-        return True, "live sending permitted"
+        ok, why = self.attestation_current()
+        return (True, "live sending permitted") if ok else (False, why)
 
     # ------------------------------------------------------------------ checks
     def limits(self, mailbox: dict, campaign: dict) -> tuple[int, int, int]:
@@ -255,12 +259,16 @@ class ExecutionService:
         """What is sent, minus image bytes (those are attached at dispatch from the approved asset)."""
         asset = self.db.one("SELECT sha256, cid, alt_text, media_type FROM message_assets WHERE message_id=%s AND status='ACTIVE'",
                             (m["id"],)) if m["image_sha256"] else None
+        logo = signature_logo(self.rt.policy) if LOGO_MARKER in (m["signature"] or "") else None
         html_doc, text = render(m["body"], m["signature"], m["footer"], image_cid=asset["cid"] if asset else None,
-                                image_alt=asset["alt_text"] if asset else "")
+                                image_alt=asset["alt_text"] if asset else "", logo_cid=logo["cid"] if logo else None,
+                                logo_width=logo["width"] if logo else 120)
         payload = {"to": m["recipient"], "subject": m["subject"], "display_name": mailbox["display_name"], "text": text, "html": html_doc}
         if asset:
             payload["image"] = {"sha256": asset["sha256"], "cid": asset["cid"], "media_type": asset["media_type"],
                                 "filename": "workflow.jpg"}
+        if logo:   # the logo file's hash is fixed here; a different file at send time is refused
+            payload["signature_logo"] = {k: logo[k] for k in ("sha256", "cid", "media_type", "filename")}
         if m["sequence_step"] > 0:
             prev = self.db.one("SELECT o.provider_sent_uid FROM outbox o JOIN messages mm ON mm.id=o.message_id WHERE mm.thread_id=%s "
                                "AND o.status='ACCEPTED' AND o.provider_sent_uid IS NOT NULL AND o.dry_run=false ORDER BY o.accepted_at DESC LIMIT 1",
@@ -270,16 +278,23 @@ class ExecutionService:
         return payload
 
     def _with_attachments(self, payload: dict) -> dict:
+        atts = []
         img = payload.get("image")
-        if not img:
-            return payload
-        row = self.db.one("SELECT bytes FROM message_assets WHERE sha256=%s AND status='ACTIVE'", (img["sha256"],))
-        data = bytes(row["bytes"])
-        if hashlib.sha256(data).hexdigest() != img["sha256"]:
-            raise RuntimeError("approved image bytes do not match their hash")
-        att = {"filename": img["filename"], "content": base64.b64encode(data).decode(), "contentType": img["media_type"], "cid": img["cid"],
-               "encoding": "base64"}
-        return {**payload, "attachments": [att]}
+        if img:
+            row = self.db.one("SELECT bytes FROM message_assets WHERE sha256=%s AND status='ACTIVE'", (img["sha256"],))
+            data = bytes(row["bytes"])
+            if hashlib.sha256(data).hexdigest() != img["sha256"]:
+                raise RuntimeError("approved image bytes do not match their hash")
+            atts.append({"filename": img["filename"], "content": base64.b64encode(data).decode(), "contentType": img["media_type"],
+                         "cid": img["cid"], "encoding": "base64"})
+        lg = payload.get("signature_logo")
+        if lg:
+            current = signature_logo(self.rt.policy)
+            if current is None or current["sha256"] != lg["sha256"]:
+                raise RuntimeError("signature logo file changed since this email was queued")
+            atts.append({"filename": lg["filename"], "content": base64.b64encode(current["path"].read_bytes()).decode(),
+                         "contentType": lg["media_type"], "cid": lg["cid"], "encoding": "base64"})
+        return {**payload, "attachments": atts} if atts else payload
 
     def send(self, message_id: str, actor: str = "execution") -> SendReport:
         with correlation(message_id=message_id, stage="execution"), span("stage.execution.send", "CHAIN") as sp:

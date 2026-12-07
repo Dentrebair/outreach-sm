@@ -78,6 +78,8 @@ class ToolSpec:
     cost_per_call_usd: float = 0.0
     budget_kind: str | None = None      # ledger kind charged per call, e.g. "search_queries"
     cache_lookup: Callable[[Any], Any] | None = None   # free local answer tried before budgets and the provider
+    service: str | None = None          # external service billed/limited by this tool (usage dashboard, budget alerts)
+    usage: Callable[[Any, Any], dict] | None = None    # (input, output) -> fields for UsageRecorder.record
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "purpose": self.purpose, "permissions": sorted(self.permissions),
@@ -109,6 +111,7 @@ class ToolRegistry:
         self._tools: dict[str, tuple[ToolSpec, Callable[[BaseModel], BaseModel]]] = {}
         self._rate = _RateLimiter()
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="tool")
+        self.usage = None            # UsageRecorder: tools with a `service` are guarded and recorded
 
     def register(self, spec: ToolSpec, fn: Callable[[Any], BaseModel]) -> None:
         if spec.side_effect == SideEffect.EXTERNAL_COMMUNICATION and spec.max_retries:
@@ -124,6 +127,15 @@ class ToolRegistry:
             raise ToolPermissionError(f"unknown principal {principal}")
         allowed = {n: t for n, t in self._tools.items() if t[0].permissions <= perms}
         return ToolBox(principal, allowed, self)
+
+
+def _record_usage(recorder, spec: "ToolSpec", name: str, data: Any, result: Any) -> None:
+    try:
+        fields = {"cost_usd": spec.cost_per_call_usd or None, **(spec.usage(data, result) if spec.usage else {})}
+        recorder.record(spec.service, name, **fields)
+    except Exception as exc:          # usage accounting must never break the call it describes
+        import sys
+        print(f"usage record failed for {name}: {exc}", file=sys.stderr)
 
 
 class ToolBox:
@@ -153,6 +165,9 @@ class ToolBox:
                 budget.ensure(spec.budget_kind, 1)
             if spec.cost_per_call_usd:
                 budget.ensure("cost_usd", spec.cost_per_call_usd)
+        recorder = self._registry.usage if spec.service else None
+        if recorder is not None:
+            recorder.guard(spec.service, spec.cost_per_call_usd)
         attempts = 1 + max(0, spec.max_retries)
         last: Exception | None = None
         with span(f"tool.{name}", "TOOL", **{"tool.name": name, "principal": self.principal,
@@ -171,6 +186,8 @@ class ToolBox:
                         if spec.cost_per_call_usd:
                             budget.charge("cost_usd", spec.cost_per_call_usd, name)
                     sp.set_attribute("dentrebair.attempts", attempt)
+                    if recorder is not None:
+                        _record_usage(recorder, spec, name, data, result)
                     return result
                 except FutureTimeout:
                     last = ToolTimeout(f"{name} timed out after {spec.timeout_s}s")

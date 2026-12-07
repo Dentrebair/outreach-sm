@@ -1,0 +1,58 @@
+{
+  "_fixture": "FIXTURE: real Reacher CLI 0.11.11 output captured 2026-12-07 against dentrebair.in (own domain)",
+  "input": "info@dentrebair.in",
+  "is_reachable": "risky",
+  "misc": {
+    "is_disposable": false,
+    "is_role_account": true,
+    "is_b2c": false,
+    "gravatar_url": null,
+    "haveibeenpwned": null
+  },
+  "mx": {
+    "accepts_mail": true,
+    "records": [
+      "mx1.hostinger.com.",
+      "mx2.hostinger.com."
+    ]
+  },
+  "smtp": {
+    "can_connect_smtp": true,
+    "has_full_inbox": false,
+    "is_catch_all": false,
+    "is_deliverable": true,
+    "is_disabled": false
+  },
+  "syntax": {
+    "address": "info@dentrebair.in",
+    "domain": "dentrebair.in",
+    "is_valid_syntax": true,
+    "username": "info",
+    "normalized_email": "info@dentrebair.in",
+    "suggestion": null
+  },
+  "debug": {
+    "backend_name": "reacher-cli",
+    "reacher_version": "0.11.11",
+    "start_time": "2026-12-07T11:32:56.689042Z",
+    "end_time": "2026-12-07T11:33:14.349356Z",
+    "duration": {
+      "secs": 17,
+      "nanos": 660314000
+    },
+    "smtp": {
+      "verif_method": {
+        "type": "Smtp",
+        "host": "mx1.hostinger.com.",
+        "verif_method": {
+          "from_email": "info@dentrebair.in",
+          "hello_name": "dentrebair.in",
+          "proxy": null,
+          "smtp_port": 25,
+          "smtp_timeout": null,
+          "retries": 1
+        }
+      }
+    }
+  }
+}

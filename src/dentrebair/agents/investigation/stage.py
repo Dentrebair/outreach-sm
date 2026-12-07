@@ -5,6 +5,7 @@ from datetime import date
 
 from dentrebair.agents.base import combine, evidence_pack, evidence_records, ref_validator, run_worker
 from dentrebair.agents.investigation.research import collect_evidence, run_searches, select_sources
+from dentrebair.agents.playbooks import choose_playbook
 from dentrebair.integrations.search.base import SearchResult
 from dentrebair.orchestrator.budget import Budget
 from dentrebair.policies.evidence import challenge_support
@@ -47,8 +48,13 @@ def _signals_text(prospect: dict) -> str:
     return "\n".join(f"- {s.get('type')}: {s.get('summary')} ({s.get('source_url')})" for s in sig) or "(none)"
 
 
-def investigate(rt, prospect: dict, params: CampaignParams, budget: Budget) -> tuple[InvestigationReport | None, list[ProcessModel], str]:
-    """Returns (report, process models, reason). Report None means nothing worth reconstructing."""
+def investigate(rt, prospect: dict, params: CampaignParams, budget: Budget,
+                use_playbooks: bool = True) -> tuple[InvestigationReport | None, list[ProcessModel], str]:
+    """Returns (report, process models, reason). Report None means nothing worth reconstructing.
+
+    With active playbooks, the selector picks one for this company here (recorded on the prospect) and orders the
+    viable challenges by fit, so the processes reconstructed are the ones the playbook suits best.
+    """
     tools = rt.tools.for_principal("investigation")
     pid = str(prospect["id"])
     hints = knowledge_hints(rt, params.industry, ["research_strategy", "source_type", "industry_process", "challenge"])
@@ -98,6 +104,8 @@ def investigate(rt, prospect: dict, params: CampaignParams, budget: Budget) -> t
               and challenge_support(c.classification, c.evidence_refs, records)[0]]
     if not viable:
         return report, [], "no current, evidence-backed operational challenge found"
+    if use_playbooks:
+        _, viable = choose_playbook(rt, prospect, params.playbooks, report, viable, budget)
 
     processes: list[ProcessModel] = []
     max_ch = int(rt.policy.get("research.max_challenges_to_reconstruct", 2))

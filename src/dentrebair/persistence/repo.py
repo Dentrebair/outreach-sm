@@ -235,13 +235,16 @@ class Repo:
     # ------------------------------------------------------------ opportunities
     def create_opportunity(self, *, prospect_id: str, challenge_ref: str, challenge: str, decision: str, reasons: list[str],
                            gates: list, scope_central, scope_conservative, scope_optimistic, algorithm_qualifies: bool,
-                           priority, process_artifact_id: str, solution_artifact_id: str, qualification_artifact_id: str) -> str:
+                           priority, process_artifact_id: str, solution_artifact_id: str, qualification_artifact_id: str,
+                           design_variant: str = "primary", playbook_version_id: str | None = None) -> str:
         row = self.db.one(
             "INSERT INTO opportunities(prospect_id, challenge_ref, challenge, decision, decision_reasons, gates, scope_central, "
             "scope_conservative, scope_optimistic, algorithm_qualifies, priority, process_artifact_id, solution_artifact_id, "
-            "qualification_artifact_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            "qualification_artifact_id, design_variant, playbook_version_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "RETURNING id",
             (prospect_id, challenge_ref, challenge, decision, J(reasons), J(gates), scope_central, scope_conservative,
-             scope_optimistic, algorithm_qualifies, priority, process_artifact_id, solution_artifact_id, qualification_artifact_id))
+             scope_optimistic, algorithm_qualifies, priority, process_artifact_id, solution_artifact_id, qualification_artifact_id,
+             design_variant, playbook_version_id))
         return str(row["id"])
 
     def opportunities_for(self, prospect_id: str) -> list[dict]:

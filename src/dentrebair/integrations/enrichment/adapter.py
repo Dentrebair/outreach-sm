@@ -3,7 +3,7 @@
 Two kinds of provider:
   * synchronous  - `find_and_verify` returns a result immediately (MockEnrichment, for development);
   * asynchronous - `request` queues people for lookup and `collect` later returns what was found
-                   (ReachHunt: the operator runs "Enrich email" in the ReachHunt app between the two).
+                   (ReachHunt: the sync starts "find email" for each queued lead through the API).
 
 `MockEnrichment` results carry is_mock=True and provider="mock"; pre-send checks refuse them for
 live sending.
@@ -46,6 +46,8 @@ class EnrichmentResult(BaseModel):
     failure_reason: str | None = None
     is_mock: bool = False
     checked_at: datetime
+    checks: int | None = None          # addresses checked with the mail server (Reacher)
+    found_by: str | None = None        # ReachHunt: "finder" (costs credits) or "linkedin" (free)
 
 
 class EnrichmentBatch(BaseModel):
@@ -65,6 +67,7 @@ class CollectedLead(BaseModel):
     platform_id: str | None
     checked: bool                  # the provider has looked for an email
     result: EnrichmentResult | None
+    enriching: bool = False        # an email search is running now (only on single-lead reads)
 
 
 class CollectRequest(BaseModel):

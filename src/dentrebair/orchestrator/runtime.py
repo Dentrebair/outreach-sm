@@ -17,14 +17,17 @@ from dentrebair.integrations.openrouter.images import ImageClient
 from dentrebair.integrations.enrichment.adapter import (CollectRequest, CollectResponse, DisabledEnrichment, EnrichmentBatch,
                                                         EnrichmentProvider, EnrichmentRequest, EnrichmentResult, MockEnrichment,
                                                         RequestReceipt)
+from dentrebair.integrations.email_finder.reacher import ReacherClient, ReacherFinder
 from dentrebair.integrations.reachhunt.client import ReachHuntClient, ReachHuntEnrichment, ReachHuntLists
 from dentrebair.integrations.search.base import SearchProvider, SearchQuery, SearchResponse
 from dentrebair.integrations.search.brave import BraveSearch
+from dentrebair.integrations.search.exa import ExaSearch
 from dentrebair.integrations.search.fetch import FetchRefused, FixtureFetcher, SecureFetcher
 from dentrebair.integrations.search.fixture import FixtureCorpus, FixtureSearch
 from dentrebair.orchestrator.tools import Permission, SideEffect, ToolRegistry, ToolSpec
 from dentrebair.persistence.db import J, Database
 from dentrebair.persistence.repo import Repo
+from dentrebair.telemetry.usage import UsageRecorder, openrouter_balance, reachhunt_balance
 
 
 # ---------------------------------------------------------------- tool I/O models
@@ -53,6 +56,10 @@ class LeadIds(BaseModel):
 
 class Count(BaseModel):
     count: int = 0
+
+
+class EmailToVerify(BaseModel):
+    email: str
 
 
 class ImageGenRequest(BaseModel):
@@ -134,6 +141,8 @@ class Runtime:
     transport: MailTransport
     tools: ToolRegistry = field(default_factory=ToolRegistry)
     images: ImageClient | None = None
+    email_finder: ReacherFinder | None = None
+    usage: UsageRecorder | None = None
 
     def worker_cfg(self, worker: str) -> dict:
         return self.policy.get(f"workers.{worker}") or {"tier": "reasoning", "max_tokens": 4000}
@@ -150,14 +159,23 @@ def _fetch_tool(fetcher):
     return run
 
 
+def _mailbox_id(rt: Runtime, provider_ref: str) -> str | None:
+    row = rt.db.one("SELECT id FROM mailboxes WHERE provider_ref=%s", (provider_ref,))
+    return str(row["id"]) if row else None
+
+
 def register_tools(rt: Runtime) -> None:
     reg = rt.tools
+    reg.usage = rt.usage
     search_cost = float(rt.policy.get("budgets.search_cost_per_query", 0.0)) if rt.search.is_live else 0.0
     reg.register(ToolSpec("web.search", "Search the public web for business information", SearchQuery, SearchResponse,
                           frozenset({Permission.WEB_SEARCH}),
                           SideEffect.PAID_EXTERNAL_READ if rt.search.is_live else SideEffect.NONE,
                           timeout_s=25, max_retries=2, rate_per_minute=50, cost_per_call_usd=search_cost,
-                          budget_kind="search_queries", cache_lookup=lambda q: _search_cache_get(rt, q)),
+                          budget_kind="search_queries", cache_lookup=lambda q: _search_cache_get(rt, q),
+                          service=rt.search.name if rt.search.is_live else None,
+                          usage=lambda q, r: {"cost_usd": r.cost_usd if r.cost_usd is not None else (search_cost or None),
+                                              "detail": q.query[:200]}),
                  lambda q: _search_and_store(rt, q))
     reg.register(ToolSpec("web.fetch", "Retrieve a public web page as text (SSRF-safe, robots-aware)", FetchRequest, FetchResponse,
                           frozenset({Permission.WEB_FETCH}), SideEffect.EXTERNAL_READ, timeout_s=35, max_retries=1,
@@ -167,14 +185,37 @@ def register_tools(rt: Runtime) -> None:
                           frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.PAID_EXTERNAL_READ, timeout_s=40,
                           max_retries=1, rate_per_minute=30, budget_kind="enrichments"),
                  lambda r: rt.enrichment.find_and_verify(r))
+    if rt.email_finder is not None:
+        cand = int(rt.policy.get("contacts.finder_max_candidates", 8))
+        reg.register(ToolSpec("contacts.find_email", "Guess common address patterns and verify each with the mail server (no email sent)",
+                              EnrichmentRequest, EnrichmentResult, frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.EXTERNAL_READ,
+                              timeout_s=rt.email_finder.client.timeout_s * cand + 30, max_retries=0, rate_per_minute=10,
+                              service="reacher", usage=lambda q, r: {"units": r.checks or 0, "ok": r.email is not None,
+                                                                    "detail": f"{q.company_domain}: {r.status.value}"}),
+                     lambda r: rt.email_finder.find(r))
+        reg.register(ToolSpec("contacts.verify_email", "Verify one known address with its mail server (no email sent)",
+                              EmailToVerify, EnrichmentResult, frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.EXTERNAL_READ,
+                              timeout_s=rt.email_finder.client.timeout_s + 30, max_retries=0, rate_per_minute=20,
+                              service="reacher", usage=lambda q, r: {"units": 1, "ok": r.status.value == "VALID", "detail": r.status.value}),
+                     lambda r: rt.email_finder.verify(r.email))
     if rt.enrichment.asynchronous:
         reg.register(ToolSpec("contacts.request_enrichment", "Queue LinkedIn profiles for email lookup (operator runs it in ReachHunt)",
                               EnrichmentBatch, RequestReceipt, frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.EXTERNAL_WRITE,
-                              timeout_s=60, max_retries=1, rate_per_minute=20),
+                              timeout_s=60, max_retries=1, rate_per_minute=20,
+                              service="reachhunt", usage=lambda q, r: {"units": len(r.queued), "detail": "leads queued"}),
                      lambda b: rt.enrichment.request(b))
         reg.register(ToolSpec("contacts.collect_enrichment", "Read emails found for queued profiles", CollectRequest, CollectResponse,
                               frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.EXTERNAL_READ, timeout_s=120, max_retries=1),
                      lambda _r: CollectResponse(leads=rt.enrichment.collect()))
+        reg.register(ToolSpec("contacts.start_email_find", "Ask ReachHunt to find the email of leads already in the enrichment list (uses credits)",
+                              LeadIds, Count, frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.EXTERNAL_WRITE,
+                              timeout_s=120, max_retries=0, rate_per_minute=20,
+                              service="reachhunt", usage=lambda q, r: {"units": r.count, "detail": "email find started"}),
+                     lambda r: Count(count=rt.enrichment.start_email_find(r.lead_ids)))
+        reg.register(ToolSpec("contacts.lead_status", "Read one ReachHunt lead (is its email search still running, what it found)",
+                              LeadIds, CollectResponse, frozenset({Permission.CONTACT_ENRICHMENT}), SideEffect.EXTERNAL_READ,
+                              timeout_s=60, max_retries=1),
+                     lambda r: CollectResponse(leads=[rt.enrichment.lead(i) for i in r.lead_ids]))
         reg.register(ToolSpec("dm_audience.add", "Add operator-approved people to the ReachHunt DM campaign list", PlatformIds, Count,
                               frozenset({Permission.DM_AUDIENCE_WRITE}), SideEffect.EXTERNAL_WRITE, timeout_s=60, max_retries=1),
                      lambda r: (rt.enrichment.add_to_dm_list(r.platform_ids), Count(count=len(r.platform_ids)))[1])
@@ -185,11 +226,14 @@ def register_tools(rt: Runtime) -> None:
         reg.register(ToolSpec("image.generate", "Generate the workflow infographic for an outreach email", ImageGenRequest, ImageGenResult,
                               frozenset({Permission.IMAGE_GENERATION}), SideEffect.PAID_EXTERNAL_READ, timeout_s=200, max_retries=1,
                               rate_per_minute=10, cost_per_call_usd=float(rt.policy.get("outreach.infographic.cost_estimate_usd", 0.08)),
-                              budget_kind="images"),
+                              budget_kind="images", service="openrouter_image",
+                              usage=lambda q, r: {"cost_usd": r.cost_usd, "detail": r.model}),
                      lambda r: _generate_image(rt, r))
     # ---- mailbox tools: execution service / monitor only
     reg.register(ToolSpec("mail.send", "Send one approved email from a configured mailbox", SendPayload, SendResult,
-                          frozenset({Permission.EMAIL_SEND}), SideEffect.EXTERNAL_COMMUNICATION, timeout_s=45, max_retries=0),
+                          frozenset({Permission.EMAIL_SEND}), SideEffect.EXTERNAL_COMMUNICATION, timeout_s=45, max_retries=0,
+                          service="hostinger", usage=lambda q, r: {"cost_usd": None, "mailbox_id": _mailbox_id(rt, q.mailbox_ref),
+                                                                   "ok": r.status == "ACCEPTED", "detail": r.status}),
                  lambda p: _send(rt.transport, p))
     reg.register(ToolSpec("mail.find_sent", "Find a sent message in the mailbox Sent folder", FindSentRequest, FindSentResult,
                           frozenset({Permission.MAILBOX_READ}), SideEffect.EXTERNAL_READ, timeout_s=45, max_retries=1),
@@ -257,7 +301,8 @@ def inbound_from_dict(d: dict) -> InboundMessage:
 
 def build_runtime(settings: Settings | None = None, policy: PolicyConfig | None = None, db: Database | None = None, *,
                   llm: LLMGateway | None = None, search: SearchProvider | None = None, fetcher=None,
-                  enrichment: EnrichmentProvider | None = None, transport: MailTransport | None = None, images=None) -> Runtime:
+                  enrichment: EnrichmentProvider | None = None, transport: MailTransport | None = None, images=None,
+                  email_finder: ReacherFinder | None = None) -> Runtime:
     from dentrebair.persistence.db import get_db
 
     s = settings or get_settings()
@@ -273,10 +318,11 @@ def build_runtime(settings: Settings | None = None, policy: PolicyConfig | None 
 
     if search is None or fetcher is None:
         blocked = list(p.get("research.blocked_fetch_domains") or [])
-        if s.search_provider == "brave":
+        if s.search_provider in ("exa", "brave"):
             if not s.search_api_key:
-                raise RuntimeError("SEARCH_PROVIDER=brave requires SEARCH_API_KEY")
-            search = search or BraveSearch(s.search_api_key.get_secret_value())
+                raise RuntimeError(f"SEARCH_PROVIDER={s.search_provider} requires SEARCH_API_KEY")
+            key = s.search_api_key.get_secret_value()
+            search = search or (ExaSearch(key) if s.search_provider == "exa" else BraveSearch(key))
             fetcher = fetcher or SecureFetcher(user_agent=p.get("research.user_agent"), blocked_domains=blocked,
                                                max_bytes=int(p.get("research.max_fetch_bytes")),
                                                timeout_s=float(p.get("research.fetch_timeout_seconds")),
@@ -301,14 +347,27 @@ def build_runtime(settings: Settings | None = None, policy: PolicyConfig | None 
         else:
             enrichment = DisabledEnrichment()
 
+    if email_finder is None and s.email_finder == "reacher":
+        email_finder = ReacherFinder(ReacherClient(s.reacher_binary, s.reacher_hello_name, s.reacher_from_email,
+                                                   float(p.get("contacts.finder_timeout_seconds", 90))),
+                                     int(p.get("contacts.finder_max_candidates", 8)))
+
     if transport is None:
         if s.hostinger_mail_api_token and s.live_sending_enabled:
             transport = HostingerTransport(HostingerMailClient(s.hostinger_mail_api_token.get_secret_value()))
         else:
             transport = DryRunTransport()
 
+    live_balances = {}
+    if s.openrouter_api_key:
+        live_balances["openrouter"] = openrouter_balance(s.openrouter_api_key.get_secret_value())
+    if isinstance(enrichment, ReachHuntEnrichment):
+        live_balances["reachhunt"] = reachhunt_balance(enrichment.client)
+    usage = UsageRecorder(database, p, live_balances)
+    if isinstance(llm, OpenRouterGateway):
+        llm.usage = usage
     rt = Runtime(db=database, repo=Repo(database), settings=s, policy=p, llm=llm, prompts=PromptRegistry(database), images=images,
                  search=search, fetcher=fetcher, enrichment=enrichment,
-                 transport=transport)
+                 transport=transport, email_finder=email_finder, usage=usage)
     register_tools(rt)
     return rt
