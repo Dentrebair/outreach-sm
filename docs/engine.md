@@ -1,7 +1,8 @@
 # New pipeline engine (`src/dentrebair/engine/`)
 
-The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation) and Phase 1
-(source and screen) are in place. Implementation choices are recorded in D-045 and D-046.
+The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
+(source and screen) and Phase 2 (research and opportunities) are in place. Implementation choices are recorded in
+D-045, D-046 and D-047.
 
 ## Layout
 
@@ -21,6 +22,7 @@ The five-stage pipeline of D-042, built inside the existing Python app (D-044). 
 | `evidence.py` | Evidence records and converters from Maps, Indeed, homepage and reviews. |
 | `sourcing.py` | `source_maps` task (Maps search or place IDs) and CSV import. |
 | `screening.py`, `scoring.py` | `screen` and `screen_followup` tasks; the screening schema, grounding, score, coverage and route. |
+| `research.py`, `opportunities.py` | `research` task; the research output schema, claim and opportunity checks, scoring and merging. |
 | `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / work / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
@@ -75,6 +77,30 @@ Provider credentials: `APIFY_TOKEN`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD`, 
 and `SEARCH_API_KEY` (Exa). A provider without credentials is left out, and the data it would supply is recorded as
 unknown.
 
+## Research and opportunities (Phase 2)
+
+A company routed to research gets a `research` task automatically. For companies screened before Phase 2, run
+`dentrebair engine research --campaign ID`.
+
+1. **Revalidate.** Job postings (14 days), reviews (30 days) and the homepage (90 days) past their freshness period
+   are collected again. Old rows are kept as history; if collecting again fails, the stale rows are not used.
+2. **Plan.** One small model call picks 3–4 priority lenses and decides whether searches are needed. When the
+   evidence is enough, no search is made.
+3. **Search.** At most 2 searches, capped by the research ceiling and the company's 6 searches. A result counts
+   only if it ties to the company's domain, city, address or phone. Each page is stored once under a normalised URL.
+4. **Analyse.** One model call returns claims, opportunities and graded gaps. Code then:
+   - drops claims whose quotes are not in the cited source;
+   - sets each claim's basis and caps its classification (hiring, reviews, third-party pages, industry
+     assumptions, contradictions);
+   - drops opportunities with no company evidence behind their current state;
+   - scores each opportunity on its own and merges duplicates.
+5. **Record.** Claims (`engine_claims`, `engine_claim_evidence`), opportunities (`engine_opportunities`,
+   `engine_opportunity_claims`), gaps (`engine_intelligence_gaps`) and the run (`engine_company_research`) are written
+   in one transaction. With opportunities the company becomes `researched`. With none it goes to `monitor`, with the
+   closest weak signal and the reason ("nothing solid").
+
+`dentrebair engine status` lists each company's opportunities with score, coverage and enrichment eligibility.
+
 ## Budgets
 
 Each campaign has two money pools:
@@ -128,5 +154,7 @@ inside the gateway (`models.max_validation_retries`), then the task ends `failed
 `tests/test_engine_screening.py` covers acceptance tests AT-01 to AT-11, AT-65 to AT-70 and AT-72. The Apify and
 DataForSEO adapters run against `httpx.MockTransport` with response shapes taken from real responses sampled on
 2026-12-08.
+
+`tests/test_engine_research.py` covers AT-12 to AT-21, AT-61, AT-63 and AT-64.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

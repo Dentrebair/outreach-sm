@@ -43,6 +43,18 @@ def cmd_import(a) -> None:
     print(json.dumps(report.__dict__, indent=2))
 
 
+def cmd_research(a) -> None:
+    """Queue research for screened companies that have none yet (companies screened before Phase 2, for example)."""
+    from dentrebair.engine.research import research_task
+    from dentrebair.engine.tasks import enqueue
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    rows = db.all("SELECT c.id FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
+                  "WHERE cc.campaign_id=%s AND c.state='screened'", (a.campaign,))
+    created = sum(int(enqueue(db, research_task(a.campaign, str(r["id"])))[1]) for r in rows)
+    print(json.dumps({"screened": len(rows), "queued": created}, indent=2))
+
+
 def cmd_work(a) -> None:
     from dentrebair.engine.tasks import recover_stale, run_one
     from dentrebair.persistence.db import get_db
@@ -81,18 +93,27 @@ def cmd_status(a) -> None:
         print(f"  spend by stage (USD): {json.dumps(spent)}; research pool {k['budget_usd']}, sourcing pool {k['sourcing_budget_usd']}")
         print(f"  tasks: {json.dumps(tasks)}")
         rows = db.all(
-            "SELECT c.name, c.state, c.termination_reason, c.identity_status, c.industry, a.score, a.coverage, a.route "
+            "SELECT c.id, c.name, c.state, c.termination_reason, c.identity_status, c.industry, a.score, a.coverage, a.route "
             "FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
             "LEFT JOIN LATERAL (SELECT * FROM engine_company_assessments x WHERE x.company_id=c.id ORDER BY version DESC LIMIT 1) a ON TRUE "
             "WHERE cc.campaign_id=%s ORDER BY a.score DESC NULLS LAST, c.name", (k["id"],))
         for r in rows:
             score = "-" if r["score"] is None else f"{r['score']}"
-            print(f"  {r['name'][:40]:<40} {r['state']:<9} {r['route'] or '':<22} score {score:<5} cov {r['coverage'] or '-'} "
+            print(f"  {r['name'][:40]:<40} {r['state']:<10} {r['route'] or '':<22} score {score:<5} cov {r['coverage'] or '-'} "
                   f"{r['termination_reason'] or ''} {'(identity: review)' if r['identity_status'] != 'confirmed' else ''}")
+            for o in db.all("SELECT title, category, score, coverage, enrichment_eligible FROM engine_opportunities "
+                            "WHERE company_id=%s AND campaign_id=%s ORDER BY score DESC NULLS LAST", (r["id"], k["id"])):
+                flag = " (enrichment eligible)" if o["enrichment_eligible"] else ""
+                print(f"      opportunity: {o['title'][:60]} [{o['category']}] score {o['score'] if o['score'] is not None else '-'} "
+                      f"cov {o['coverage']}{flag}")
+            ns = db.one("SELECT nothing_solid FROM engine_company_research WHERE company_id=%s AND campaign_id=%s "
+                        "ORDER BY version DESC LIMIT 1", (r["id"], k["id"]))
+            if ns and ns["nothing_solid"]:
+                print(f"      nothing solid: {ns['nothing_solid']['reason'][:100]}")
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    e = sub.add_parser("engine", help="new pipeline: source, import, work, status (Phase 1: source and screen)")
+    e = sub.add_parser("engine", help="new pipeline: source, import, research, work, status")
     es = e.add_subparsers(dest="engine_cmd", required=True)
     s = es.add_parser("source", help="queue a Google Maps search (creates and starts a campaign unless --campaign is given)")
     s.add_argument("--term", required=True)
@@ -107,6 +128,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("file")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_import)
+    s = es.add_parser("research", help="queue research for screened companies in a campaign that have none yet")
+    s.add_argument("--campaign", required=True)
+    s.set_defaults(fn=cmd_research)
     s = es.add_parser("work", help="run queued tasks until the queue is empty")
     s.add_argument("--campaign")
     s.add_argument("--max-tasks", type=int, default=50)

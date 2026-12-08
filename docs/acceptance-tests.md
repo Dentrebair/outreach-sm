@@ -1,7 +1,7 @@
 # Acceptance tests (PRD v1.1, with D-040 to D-043)
 
 The tests each phase of the new pipeline (`src/dentrebair/engine/`, D-044) must make pass, written with pytest. Phase 0's tests are implemented in
-`tests/test_engine_foundation.py` and Phase 1's in `tests/test_engine_screening.py` (2026-12-08, all passing); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
+`tests/test_engine_foundation.py`, Phase 1's in `tests/test_engine_screening.py` and Phase 2's in `tests/test_engine_research.py` (2026-12-08, all passing); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
 synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and operator decisions (D-xxx).
 
 ## Screening and company scoring
@@ -26,25 +26,25 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-12 | Same source requested by several stages | Cached evidence reused while fresh (D-029) | CR §19 | 2 |
-| AT-13 | Eight lenses can be filled from existing evidence | No extra searches | CR §19 | 2 |
-| AT-14 | Industry assumption presented as company fact | Classified as assumption; blocked from outreach claims | PRD §7, D-030 | 2 |
-| AT-15 | Hiring post read as proof of inefficiency | Classified as advertised hiring only | PRD §7 | 2 |
-| AT-16 | Contradictory sources | Contradiction recorded; claim not verified | PRD §7 | 2 |
-| AT-17 | Score 90 but no credible opportunity | Zero opportunities; no outreach | CR §19 | 2 |
-| AT-18 | Score 65 with a high-value opportunity | Opportunity qualifies on its own score | CR §19 | 2 |
-| AT-19 | Two opportunities with the same constraint and outcome | Merged | PRD FR-05 | 2 |
-| AT-20 | Stale evidence by type (job post > 14 days, review set > 30 days) | Revalidated before use; history kept | D-029 | 2 |
-| AT-21 | Local-language source | Read and quoted in the original; excerpt verified | PRD §7 | 2 |
+| AT-12 | Same source requested by several stages | Cached evidence reused while fresh (D-029) | CR §19 | 2 (done) |
+| AT-13 | Eight lenses can be filled from existing evidence | No extra searches | CR §19 | 2 (done) |
+| AT-14 | Industry assumption presented as company fact | Classified as assumption; blocked from outreach claims | PRD §7, D-030 | 2 (done) |
+| AT-15 | Hiring post read as proof of inefficiency | Classified as advertised hiring only | PRD §7 | 2 (done) |
+| AT-16 | Contradictory sources | Contradiction recorded; claim not verified | PRD §7 | 2 (done) |
+| AT-17 | Score 90 but no credible opportunity | Zero opportunities; no outreach | CR §19 | 2 (done) |
+| AT-18 | Score 65 with a high-value opportunity | Opportunity qualifies on its own score | CR §19 | 2 (done) |
+| AT-19 | Two opportunities with the same constraint and outcome | Merged | PRD FR-05 | 2 (done) |
+| AT-20 | Stale evidence by type (job post > 14 days, review set > 30 days) | Revalidated before use; history kept | D-029 | 2 (done) |
+| AT-21 | Local-language source | Read and quoted in the original; excerpt verified | PRD §7 | 2 (done) |
 
 ## Design ideas adopted from last30days (D-038)
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-61 | A result about a different company with the same name | Not stored as this company's evidence (no domain, address, city or phone match) | D-038 | 2 |
+| AT-61 | A result about a different company with the same name | Not stored as this company's evidence (no domain, address, city or phone match) | D-038 | 2 (done) |
 | AT-62 | A person matching only by name | Not accepted as buyer without a company-domain email, employer on profile, or listing on the company site | D-038 | 5 |
-| AT-63 | The same page found by several stages under different URLs (tracking codes, `www.`, trailing slash) | Stored and paid for once; richest copy kept; counted once as evidence | D-038 | 2 |
-| AT-64 | Evidence too thin for any opportunity | "Nothing solid" result with the closest weak signal and the reason; no invented opportunity | D-038 | 2 |
+| AT-63 | The same page found by several stages under different URLs (tracking codes, `www.`, trailing slash) | Stored and paid for once; richest copy kept; counted once as evidence | D-038 | 2 (done) |
+| AT-64 | Evidence too thin for any opportunity | "Nothing solid" result with the closest weak signal and the reason; no invented opportunity | D-038 | 2 (done) |
 
 ## Sourcing providers (D-040)
 

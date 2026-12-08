@@ -19,7 +19,7 @@ from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import DIMENSIONS, EngineConfig
 from dentrebair.engine.enums import CompanyReason, CompanyState, Stage, TaskStatus, TerminationReason
-from dentrebair.engine.identity import canonical_domain, mentions_name, on_shared_host, search_name
+from dentrebair.engine.identity import canonical_domain, on_shared_host, search_name
 from dentrebair.engine.providers.base import (Jobs, JobsRequest, Place, Provider, ReviewBatch, ReviewsRequest, SearchPage,
                                               SearchRequest)
 from dentrebair.engine.scoring import ScreeningOutput, compute, ground, route
@@ -73,41 +73,42 @@ def _store(ctx: TaskContext, company_id: str, items: list[ev.EvidenceIn]) -> int
 
 
 # ---------------------------------------------------------------- evidence collection
-def collect_jobs(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> str:
+def collect_jobs(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> tuple[str, bool]:
+    """Returns (note, whether the provider answered)."""
     if not deps.jobs:
-        return "jobs: no jobs provider configured; hiring unknown"
+        return "jobs: no jobs provider configured; hiring unknown", False
     if not co["country"]:
-        return "jobs: country unknown; hiring unknown"
+        return "jobs: country unknown; hiring unknown", False
     name = search_name(co["name"])
     res = ctx.call("screening", "by_company", JobsRequest(company_name=name, country=co["country"], city=co["city"]), Jobs,
                    deps.jobs)
     if not res.ok:
-        return "jobs: provider unavailable; hiring unknown"
+        return "jobs: provider unavailable; hiring unknown", False
     if not res.value.supported:
-        return f"jobs: Indeed does not cover {co['country']}; hiring unknown"
+        return f"jobs: Indeed does not cover {co['country']}; hiring unknown", False
     matched = [j for j in res.value.jobs if ev.job_matches(j, company=co["name"], city=co["city"], country=co["country"])]
     _store(ctx, str(co["id"]), [ev.from_job(j) for j in matched])
-    return f"jobs: {len(matched)} of {len(res.value.jobs)} postings matched the employer and location"
+    return f"jobs: {len(matched)} of {len(res.value.jobs)} postings matched the employer and location", True
 
 
-def collect_homepage(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> str:
+def collect_homepage(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> tuple[str, bool]:
     if not co["website"]:
-        return "homepage: no website listed"
+        return "homepage: no website listed", False
     if deps.fetcher is None:
-        return "homepage: no fetcher configured"
+        return "homepage: no fetcher configured", False
     try:
         page = deps.fetcher.fetch(co["website"])
     except Exception as exc:                       # FetchRefused, network errors: nothing is stored (AT-11)
-        return f"homepage: not fetched ({getattr(exc, 'status', type(exc).__name__)}); nothing stored"
+        return f"homepage: not fetched ({getattr(exc, 'status', type(exc).__name__)}); nothing stored", False
     text = " ".join((page.text or "").split())
     if len(text) < 80:
-        return "homepage: fetched but no readable text; nothing stored"
+        return "homepage: fetched but no readable text; nothing stored", False
     is_mock = page.status == "FIXTURE"
     item = ev.EvidenceIn(source_type="homepage", url=page.final_url or page.url, publisher=canonical_domain(page.final_url),
                          title=(page.title or None), published_at=None, retrieval_status="fetched",
                          excerpt=text[: deps.cfg.screening.homepage_chars], is_mock=is_mock)
     _store(ctx, str(co["id"]), [item])
-    return "homepage: fetched"
+    return "homepage: fetched", True
 
 
 def google_reviews_wanted(place: Place | None, min_count: int) -> tuple[bool, str]:
@@ -123,15 +124,17 @@ def google_reviews_wanted(place: Place | None, min_count: int) -> tuple[bool, st
     return True, "wanted"
 
 
-def collect_reviews(ctx: TaskContext, deps: ScreeningDeps, co: dict, place: Place | None) -> list[str]:
-    notes = []
+def collect_reviews(ctx: TaskContext, deps: ScreeningDeps, co: dict, place: Place | None) -> tuple[list[str], bool]:
+    """Returns (notes, whether any review provider answered)."""
+    notes, answered = [], False
     if not deps.reviews:
-        return ["reviews: no reviews provider configured"]
+        return ["reviews: no reviews provider configured"], False
     wanted, why = google_reviews_wanted(place, deps.cfg.screening.google_reviews_min_count)
     if wanted:
         req = ReviewsRequest(source="google_lowest", place_id=place.place_id, latitude=place.latitude, longitude=place.longitude,
                              limit=GOOGLE_REVIEWS_LIMIT)
         res = ctx.call("screening", "fetch", req, ReviewBatch, deps.reviews)
+        answered |= res.ok
         if res.ok:
             n = _store(ctx, str(co["id"]), ev.from_reviews("google_lowest", res.value.reviews, url=ev.maps_url(place),
                                                            is_mock=res.value.is_mock))
@@ -144,6 +147,7 @@ def collect_reviews(ctx: TaskContext, deps: ScreeningDeps, co: dict, place: Plac
     if domain and not on_shared_host(domain):
         res = ctx.call("screening", "fetch", ReviewsRequest(source="trustpilot", domain=domain, limit=TRUSTPILOT_LIMIT),
                        ReviewBatch, deps.reviews)
+        answered |= res.ok
         if res.ok:
             n = _store(ctx, str(co["id"]), ev.from_reviews("trustpilot", res.value.reviews,
                                                            url=f"https://www.trustpilot.com/review/{domain}",
@@ -153,7 +157,7 @@ def collect_reviews(ctx: TaskContext, deps: ScreeningDeps, co: dict, place: Plac
             notes.append("trustpilot: provider unavailable")
     else:
         notes.append("trustpilot: not checked (no own domain)")
-    return notes
+    return notes, answered
 
 
 # ---------------------------------------------------------------- assessment
@@ -194,6 +198,10 @@ def record(ctx: TaskContext, deps: ScreeningDeps, co: dict, *, dimensions: dict,
         audit(c, "engine:screening", "engine:screened", "engine_company", cid,
               {"route": route_name, "score": str(score) if score is not None else None, "coverage": str(coverage),
                "version": version})
+    if route_name == "research":
+        enqueue(ctx.db, TaskSpec(campaign_id=str(ctx.task["campaign_id"]), company_id=cid, stage=Stage.RESEARCH, kind="research",
+                                 objective="Map the company to its priority lenses, record claims and find opportunities",
+                                 idempotency_key=f"research:{ctx.task['campaign_id']}:{cid}"))
     if route_name == "targeted_search":
         enqueue(ctx.db, TaskSpec(campaign_id=str(ctx.task["campaign_id"]), company_id=cid, stage=Stage.RESEARCH, kind="screen_followup",
                                  objective="One targeted search to confirm the promising signal, then screen again",
@@ -210,8 +218,8 @@ def _source_text(label: str, row: dict) -> str:
 
 
 def assess(ctx: TaskContext, deps: ScreeningDeps, co: dict, notes: list[str], *, followup_done: bool) -> dict[str, Any]:
-    rows = ctx.db.all("SELECT * FROM engine_evidence WHERE company_id=%s ORDER BY source_type, published_at DESC NULLS LAST, id",
-                      (co["id"],))
+    rows = ctx.db.all("SELECT * FROM engine_evidence WHERE company_id=%s AND superseded_at IS NULL "
+                      "ORDER BY source_type, published_at DESC NULLS LAST, id", (co["id"],))
     cfg = deps.cfg.screening
     if not rows:                                  # nothing to read: no model call
         notes = notes + ["no evidence was collected"]
@@ -260,13 +268,13 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
                           notes=["Maps lists the business as permanently closed"])
         notes = list(ctx.partial.get("notes") or [])
         if "jobs" not in ctx.partial:
-            notes.append(collect_jobs(ctx, deps, co))
+            notes.append(collect_jobs(ctx, deps, co)[0])
             ctx.save_partial(jobs=True, notes=notes)
         if "homepage" not in ctx.partial:
-            notes.append(collect_homepage(ctx, deps, co))
+            notes.append(collect_homepage(ctx, deps, co)[0])
             ctx.save_partial(homepage=True, notes=notes)
         if "reviews" not in ctx.partial:
-            notes += collect_reviews(ctx, deps, co, place)
+            notes += collect_reviews(ctx, deps, co, place)[0]
             ctx.save_partial(reviews=True, notes=notes)
         return assess(ctx, deps, co, notes, followup_done=False)
 
@@ -284,9 +292,7 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
         else:
             res = ctx.call("screening_followup", "search", SearchRequest(query=query, max_results=5), SearchPage, deps.search)
             if res.ok:
-                own = co["canonical_domain"]
-                kept = [h for h in res.value.hits
-                        if (own and canonical_domain(h.url) == own) or mentions_name(f"{h.title} {h.snippet}", co["name"])]
+                kept = [h for h in res.value.hits if ev.grounded_hit(url=h.url, text=f"{h.title} {h.snippet}", company=co)]
                 _store(ctx, str(co["id"]), [ev.EvidenceIn(source_type="search_result", url=h.url, publisher=canonical_domain(h.url),
                                                           title=h.title or None, published_at=h.published_at,
                                                           retrieval_status="snippet", excerpt=f"{h.title}\n{h.snippet}".strip(),

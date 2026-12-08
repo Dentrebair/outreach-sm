@@ -13,12 +13,14 @@ import yaml
 from pydantic import Field, model_validator
 
 from dentrebair.engine.base import StrictModel
+from dentrebair.engine.enums import Lens
 
 PATH = Path(__file__).with_name("registry.yaml")
 
 
 class Archetype(StrictModel):
     label: str
+    lenses: list[Lens] = Field(min_length=1, max_length=4)
     workflows: list[str] = Field(min_length=1)
     constraints: list[str]
     priority_lenses: list[str]

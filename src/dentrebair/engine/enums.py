@@ -87,3 +87,67 @@ BUDGET_TERMINATION = {
     BudgetLevel.COMPANY_SEARCHES: TerminationReason.COMPANY_SEARCH_LIMIT,
     BudgetLevel.STAGE_SEARCHES: TerminationReason.STAGE_SEARCH_CEILING,
 }
+
+
+class Lens(StrEnum):
+    """The eight operational lenses (FR-04, CR-001 §5)."""
+
+    MONEY = "money"
+    INFORMATION = "information"
+    WORK = "work"
+    DECISIONS = "decisions"
+    CUSTOMERS = "customers"
+    EXCEPTIONS = "exceptions"
+    CAPACITY = "capacity"
+    COMPLIANCE = "compliance"
+
+
+class Classification(StrEnum):
+    """Claim types (D-041): an unknown is an empty field and a contradiction is a claim-evidence relation."""
+
+    VERIFIED_FACT = "verified_fact"
+    REPORTED_CLAIM = "reported_claim"
+    INFERENCE = "inference"
+    HYPOTHESIS = "hypothesis"
+    ESTIMATE = "estimate"
+
+
+class Basis(StrEnum):
+    """What kind of source a claim rests on; set by code from the cited evidence, never by the model."""
+
+    COMPANY_STATEMENT = "company_statement"
+    CUSTOMER_EXPERIENCE = "customer_experience"
+    ADVERTISED_HIRING = "advertised_hiring"
+    THIRD_PARTY = "third_party"
+    INDUSTRY_ASSUMPTION = "industry_assumption"
+    MIXED = "mixed"
+
+
+class OpportunityCategory(StrEnum):
+    PROBLEM_RESOLUTION = "problem_resolution"
+    REVENUE_RECOVERY = "revenue_recovery"
+    COST_OPTIMIZATION = "cost_optimization"
+    CAPACITY_EXPANSION = "capacity_expansion"
+    CAPABILITY_UNLOCK = "capability_unlock"
+    RISK_REDUCTION = "risk_reduction"
+    REQUIREMENT_FULFILMENT = "requirement_fulfilment"
+    CUSTOMER_EXPERIENCE = "customer_experience"
+    DECISION_ACCELERATION = "decision_acceleration"
+    INVESTMENT_OPTIMIZATION = "investment_optimization"
+
+
+class OpportunityState(StrEnum):
+    CANDIDATE = "candidate"
+    READY_FOR_REVIEW = "ready_for_review"
+    APPROVED = "approved"
+    SENT = "sent"
+    CLOSED = "closed"
+    MONITOR = "monitor"
+    REJECTED = "rejected"
+
+
+class GapSeverity(StrEnum):
+    CRITICAL = "critical"
+    MATERIAL = "material"
+    OPTIONAL = "optional"
+    PRIVATE = "private"

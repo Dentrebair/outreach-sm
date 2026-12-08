@@ -81,13 +81,18 @@ def ground(out: ScreeningOutput, *, labels: set[str], dated: dict[str, dt.date |
 
 def compute(dimensions: dict[str, dict], cfg: ScreeningConfig) -> tuple[Decimal | None, Decimal]:
     """(score 0-100 or None, coverage 0-1)."""
+    return weighted(dimensions, cfg.weights)
+
+
+def weighted(dimensions: dict[str, dict], weights: dict[str, int]) -> tuple[Decimal | None, Decimal]:
+    """Score normalised over the known weights, and coverage = known weight / total weight. Nothing known -> None."""
     known = {k: v["score"] for k, v in dimensions.items() if v["score"] is not None}
-    total = sum(cfg.weights.values())
-    known_w = sum(cfg.weights[k] for k in known)
+    total = sum(weights.values())
+    known_w = sum(weights[k] for k in known)
     coverage = (Decimal(known_w) / Decimal(total)).quantize(Decimal("0.001"), ROUND_HALF_UP)
     if not known:
         return None, coverage
-    raw = sum(Decimal(s) / 10 * cfg.weights[k] for k, s in known.items()) / Decimal(known_w) * 100
+    raw = sum(Decimal(s) / 10 * weights[k] for k, s in known.items()) / Decimal(known_w) * 100
     return raw.quantize(Decimal("0.1"), ROUND_HALF_UP), coverage
 
 

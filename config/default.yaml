@@ -256,3 +256,15 @@ engine:
     max_tokens: 1800
     homepage_chars: 6000
     indeed_limit: 10
+  research:                    # Phase 2: research and opportunities (FR-04, FR-05, CR-001 §7, D-047)
+    weights: {evidence_quality: 20, commercial_value: 20, awareness_intent: 15, technical_feasibility: 15, urgency: 10,
+              trust_potential: 10, delivery_economics: 5, reusable_potential: 5}
+    required: [evidence_quality, commercial_value]
+    enrichment_threshold: 70     # CR-001 §7: opportunity score for further enrichment
+    max_queries: 2               # also capped by the research search ceiling and the company's 6 searches
+    results_per_query: 5
+    model_tier: light
+    plan_max_tokens: 4000        # Haiku 5.5 spends part of this on hidden reasoning (measured 2026-12-08: 3,395 of 6,000)
+    max_tokens: 16000
+    max_sources: {google_review: 10, trustpilot_review: 10, maps_review: 5, job_posting: 5, owner_update: 5, search_result: 10}
+    merge_similarity: 0.5        # token overlap of process and constraint for merging opportunities (FR-05)

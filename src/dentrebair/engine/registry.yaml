@@ -7,6 +7,7 @@ basis: industry_assumption
 
 archetypes:
   document_intensive:
+    lenses: [information, work, exceptions]          # CR-001 §5 initial mapping
     label: Document intensive
     workflows: [receiving and checking documents, re-keying data between systems, filing and retrieval]
     constraints: [document formats vary by sender, errors found late are costly]
@@ -16,6 +17,7 @@ archetypes:
     non_ai_alternatives: [standard templates, checklists, extra admin staff]
     evidence_needed: [jobs for data entry or document roles, reviews mentioning paperwork or errors, document-heavy services]
   transaction_intensive:
+    lenses: [money, information, exceptions]          # CR-001 §5 initial mapping
     label: Transaction intensive
     workflows: [order or job intake, invoicing, payment follow-up, reconciliation]
     constraints: [volume peaks, many small transactions]
@@ -25,6 +27,7 @@ archetypes:
     non_ai_alternatives: [batch processing, outsourcing bookkeeping]
     evidence_needed: [billing or collections roles, reviews about invoices or payments, high order volumes]
   coordination_intensive:
+    lenses: [work, decisions, exceptions]          # CR-001 §5 initial mapping
     label: Coordination intensive
     workflows: [dispatch and scheduling across parties, status updates to customers, handoffs between teams]
     constraints: [several external parties, time-critical updates]
@@ -34,6 +37,7 @@ archetypes:
     non_ai_alternatives: [dedicated coordinators, fixed schedules]
     evidence_needed: [coordinator or dispatcher jobs, reviews about updates, delays or not answering]
   compliance_intensive:
+    lenses: [compliance, information, exceptions]          # CR-001 §5 initial mapping
     label: Compliance intensive
     workflows: [collecting required records, deadline tracking, audit preparation]
     constraints: [regulatory deadlines, penalties for errors]
@@ -43,6 +47,7 @@ archetypes:
     non_ai_alternatives: [external consultants, manual checklists]
     evidence_needed: [compliance roles, licences or accreditations named, regulation changes in the sector]
   quotation_intensive:
+    lenses: [customers, decisions, money]          # CR-001 §5 initial mapping
     label: Quotation intensive
     workflows: [receiving enquiries, gathering inputs, preparing and following up quotes]
     constraints: [inputs incomplete at enquiry, rates change often]
@@ -52,6 +57,7 @@ archetypes:
     non_ai_alternatives: [rate cards, sales assistants]
     evidence_needed: [sales or estimator jobs, reviews about slow quotes or pricing, request-a-quote flows on the site]
   scheduling_intensive:
+    lenses: [capacity, work, decisions]          # CR-001 §5 initial mapping
     label: Scheduling intensive
     workflows: [booking appointments or crews, rescheduling, reminders]
     constraints: [limited staff or equipment, cancellations]
@@ -61,6 +67,7 @@ archetypes:
     non_ai_alternatives: [receptionists, fixed slots]
     evidence_needed: [scheduler or front-desk jobs, reviews about bookings or waiting]
   verification_intensive:
+    lenses: [information, compliance, exceptions]          # CR-001 §5 initial mapping
     label: Verification intensive
     workflows: [checking claims, samples or identities against requirements, recording results]
     constraints: [accuracy requirements, accreditation rules]
@@ -70,6 +77,7 @@ archetypes:
     non_ai_alternatives: [double checking, sampling]
     evidence_needed: [inspector or analyst jobs, accreditation bodies named, reviews about turnaround]
   information_intensive:
+    lenses: [information, work, decisions]          # CR-001 §5 initial mapping
     label: Information intensive
     workflows: [finding and summarising information, answering repeated questions, preparing reports]
     constraints: [sources scattered, knowledge held by few people]

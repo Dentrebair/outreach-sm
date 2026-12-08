@@ -85,6 +85,15 @@ class EngineBudget:
         with self.db.tx() as c:
             return self._sum(c, where, tuple(params))
 
+    def search_allowance(self, campaign_id: str, company_id: str, stage: Stage) -> int:
+        """Searches this company may still make in this stage: the stage ceiling and the company limit, whichever is lower."""
+        camp = self.db.one("SELECT company_search_limit, stage_search_ceilings FROM engine_research_campaigns WHERE id=%s",
+                           (campaign_id,))
+        ceiling = int((camp["stage_search_ceilings"] or {}).get(stage.value, 0))
+        in_stage = self.spent(campaign_id, company_id=company_id, stage=stage, kind="searches")
+        overall = self.spent(campaign_id, company_id=company_id, kind="searches")
+        return max(0, min(ceiling - int(in_stage), int(camp["company_search_limit"]) - int(overall)))
+
     # ------------------------------------------------------------------ reserving
     def reserve(self, spend: Spend, usd: float | Decimal, searches: int = 0) -> Reservation:
         usd = _d(usd)
