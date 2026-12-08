@@ -4,15 +4,16 @@ One model call (no searches) works through: question the requirement, delete unn
 automate. It compares no change, process redesign, existing software, conventional automation and AI. Code then:
   * keeps "no change" among the options and never lets AI be recommended when a simpler option is judged sufficient
     by the solution model or the verifier (bias check); "no change" recommended rejects the opportunity;
-  * keeps only capabilities in the services registry, and only proof that exists in it: case studies and guides
-    are cited from the registry with their link and verbatim figures; anything else is a proposed artifact,
-    labelled proposed (AT-36, AT-37);
+  * keeps every capability the solution needs, marking which are Dentrebair's listed services and which are not
+    (D-051: the solution is not limited to the list, and the list is not linked to proof);
+  * keeps only proof that exists in the registry: case studies and guides are cited with their link and verbatim
+    figures, chosen for relevance; anything else is a proposed artifact, labelled proposed (AT-36, AT-37);
   * computes the economics itself from labelled inputs (engine.economics; AT-34, AT-35).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from pydantic import Field
 
@@ -71,7 +72,7 @@ class SolutionOutput(StrictModel):
     steps: Steps
     options: list[OptionOut] = Field(min_length=2, max_length=5)
     recommended: SolutionOption
-    capabilities: list[str] = Field(default_factory=list, max_length=4)
+    capabilities: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=4)
     human_judgment: str = Field(max_length=500)
     integrations: list[str] = Field(default_factory=list, max_length=6)
     data: list[str] = Field(default_factory=list, max_length=6)
@@ -109,17 +110,23 @@ def choose(out: SolutionOutput, verifier_non_ai: str) -> tuple[SolutionOption, l
     return rec, options, notes
 
 
-def check_capabilities(keys: list[str], reg: CapabilityRegistry) -> tuple[list[dict], list[str]]:
-    notes, kept = [], []
+def check_capabilities(names: list[str], reg: CapabilityRegistry) -> tuple[list[dict], list[str]]:
+    """D-051: nothing is dropped. A listed service is recorded under its key; anything else is kept as needed by the
+    solution but marked as not a listed service, so it is never presented as an established Dentrebair service."""
+    notes, kept, seen = [], [], set()
     d = reg.capability_defaults
-    for k in dict.fromkeys(keys):
-        cap = reg.capabilities.get(k)
-        if cap is None:
-            notes.append(f"capability {k!r} is not in the services registry; dropped")
+    for name in names:
+        key = reg.service(name)
+        ident = key or " ".join(name.lower().split())
+        if not ident or ident in seen:
             continue
-        kept.append({"key": k, "label": cap.label, "operator_confirmed": d.operator_confirmed,
-                     "proof": cap.proof, "guides": cap.guides})
-    if kept and not d.operator_confirmed:
+        seen.add(ident)
+        if key is not None:
+            kept.append({"key": key, "label": reg.capabilities[key], "listed": True, "operator_confirmed": d.operator_confirmed})
+        else:
+            kept.append({"key": None, "label": name.strip(), "listed": False, "operator_confirmed": False})
+            notes.append(f"capability {name.strip()!r} is not one of Dentrebair's listed services; kept, marked unlisted")
+    if any(c["listed"] for c in kept) and not d.operator_confirmed:
         notes.append("capability prerequisites, limitations and security are not yet confirmed by the operator")
     return kept, notes
 
@@ -223,7 +230,7 @@ def make_handlers(deps: SolutionDeps) -> dict[str, Handler]:
                                        reason=OpportunityReason.NO_CHANGE_NEEDED)
             audit(c, "engine:solution", "engine:solution_designed", "engine_opportunity", oid,
                   {"solution_id": sid, "recommended": rec.value, "roi": economics["roi"]})
-        return {"solution_id": sid, "recommended": rec.value, "capabilities": [x["key"] for x in caps],
+        return {"solution_id": sid, "recommended": rec.value, "capabilities": [x["key"] or x["label"] for x in caps],
                 "trust": [f"{t['kind']}:{t['status']}" for t in trust], "economics": economics["roi"]}
 
     return {"solution": solution}

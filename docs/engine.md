@@ -2,7 +2,7 @@
 
 The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
 (source and screen), Phase 2 (research and opportunities), Phase 3 (optional playbook) and Phase 4 (verification and
-solutions) are in place. Implementation choices are recorded in D-045 to D-050.
+solutions) are in place. Implementation choices are recorded in D-045 to D-051.
 
 ## Layout
 
@@ -182,8 +182,9 @@ uses effort low, as DeepSeek otherwise can spend all of `max_tokens` reasoning a
 
 **Solution.** For supported and validation-first opportunities. One model call works through question, delete,
 simplify, accelerate, automate, and compares no change, process redesign, existing software, conventional automation
-and AI. Code recommends the simplest option judged sufficient, keeps only registry capabilities and proof (case
-studies and guides with their links), and labels everything else proposed.
+and AI. Code recommends the simplest option judged sufficient. Capabilities are not limited to Dentrebair's listed
+services; any other is kept and marked unlisted (D-051). Proof is only case studies and guides that exist in the
+registry, cited with their links and chosen for relevance; everything else is labelled proposed.
 
 **Economics.** The model gives inputs only (low, base, high or unknown), each evidenced by a claim that states the
 number or marked as an assumption. Code computes cash savings, time saved and its value (not cash), revenue recovery,

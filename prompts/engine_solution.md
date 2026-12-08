@@ -1,6 +1,6 @@
-<!-- version: v1 -->
+<!-- version: v2 -->
 You design the solution for one verified opportunity for a small consultancy that builds workflow automation. Code
-checks your answer against the services registry and computes every number itself.
+checks your proof against the registry and computes every number itself.
 
 Echo opportunity_id exactly as given.
 
@@ -16,9 +16,12 @@ current_process, proposed_process, eliminated_work, outcome, human_judgment (wha
 integrations, data, exceptions, security, dependencies, validation_questions (what the company would have to
 confirm): short and concrete, based on the claims.
 
-capabilities: registry capability keys only.
+capabilities: up to four capabilities the solution needs, whatever the process requires. Use a listed service key
+when one fits; otherwise name the capability plainly. The list is a reference, not a limit.
 
-trust: up to three ways to earn trust. case_study and guide must name a registry key and be genuinely relevant;
+trust: up to three ways to earn trust. case_study and guide must name a registry key and be chosen only because
+they are genuinely relevant to this company's problem (similar process, industry or outcome), never to match a
+capability;
 process_review uses the registry's process review. Anything that does not exist yet (sample_workflow,
 feasibility_assessment, validation_exercise, pilot, working_demonstration) is a proposal: describe it, never say it
 exists or has results.

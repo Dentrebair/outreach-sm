@@ -141,6 +141,9 @@ def test_registry_holds_only_site_proof_with_links():
     assert all(c.url.startswith("https://dentrebair.com/case-studies/") for c in reg.case_studies.values())
     assert reg.case_studies["stenstrom-consulting-knowledge-base"].stats[0].value == "10 days → 16 hrs"
     assert reg.capability_defaults.operator_confirmed is False and reg.capability_defaults.limitations is None
+    # D-051: services are plain labels, not linked to case studies or guides
+    assert all(isinstance(label, str) for label in reg.capabilities.values())
+    assert "proof" not in reg.summary() and "Westinghouse" in reg.summary()
 
 
 # ================================================================ code's verdict (AT-31 to AT-33)
@@ -448,12 +451,17 @@ def test_at37_artifacts_not_yet_created_are_labelled_proposed(db, flow):
     assert [x["status"] for x in solution_row(db, co)["trust"]] == ["proposed", "proposed"]
 
 
-def test_unknown_capability_is_dropped(db, flow):
-    rt, cid, co, llm, t = flow(sol=solution(capabilities=("workflow_automation", "quantum_routing")))
+def test_capabilities_outside_the_listed_services_are_kept_and_marked_unlisted(db, flow):
+    """D-051: a solution may need more than Dentrebair's listed services; nothing is dropped, and anything unlisted is
+    marked so it is never presented as an established service."""
+    rt, cid, co, llm, t = flow(sol=solution(capabilities=("workflow_automation", "Shared ticket queue setup",
+                                                          "Workflow automation")))
     run_solution(db, rt)
     sol = solution_row(db, co)
-    assert [c["key"] for c in sol["capabilities"]] == ["workflow_automation"]
-    assert sol["capabilities"][0]["operator_confirmed"] is False
+    assert [(c["key"], c["label"], c["listed"]) for c in sol["capabilities"]] == [
+        ("workflow_automation", "Workflow automation", True), (None, "Shared ticket queue setup", False)]
+    assert all(c["operator_confirmed"] is False for c in sol["capabilities"])
+    assert any("not one of Dentrebair's listed services" in n for n in sol["notes"])
 
 
 def test_ai_is_not_recommended_when_a_simpler_option_is_sufficient(db, flow):

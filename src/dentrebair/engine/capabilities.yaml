@@ -1,46 +1,21 @@
 # Services and proof (FR-09, D-013, D-050). Read from dentrebair.com's own site bundle on 2026-12-08.
 # Proof is cited only verbatim, with its link, and only when relevant (D-013). Nothing here is invented: where the
 # site says nothing (prerequisites, limitations, security), the field is null and `operator_confirmed` is false.
-# A solution may name only these capability keys; trust may cite only these proof keys (AT-36).
+# Trust may cite only the case studies and guides below, chosen for relevance to the client (AT-36, D-051).
 site: https://dentrebair.com
 
+# Dentrebair's listed services (D-051): labels only. They are not linked to case studies or guides, and a solution
+# is not limited to them; anything else it needs is kept and marked as not a listed service.
 capabilities:
-  document_processing:
-    label: Document processing
-    proof: [stenstrom-consulting-knowledge-base]
-    guides: [shipment-document-check]
-  workflow_automation:
-    label: Workflow automation
-    proof: [westinghouse-dental-scheduling, mimo-hospitality-kitchen-planning]
-    guides: [order-progress-planner, dispatch-blocker-map]
-  knowledge_assistants:
-    label: Knowledge assistants
-    proof: [stenstrom-consulting-knowledge-base]
-    guides: []
-  integration:
-    label: Integration
-    proof: []
-    guides: []
-  crm:
-    label: Lead handling and CRM
-    proof: [infinity-realty-telegram-leads]
-    guides: [furniture-enquiry-brief]
-  reconciliation:
-    label: Reconciliation
-    proof: []
-    guides: [delivered-not-billed, agreed-to-billed-check, reorder-reality-check]
-  voice:
-    label: Voice and speech
-    proof: [westinghouse-dental-scheduling]
-    guides: []
-  exception_management:
-    label: Exception management
-    proof: []
-    guides: [dispatch-blocker-map, repeated-rework, find-the-wait]
-  reporting:
-    label: Reporting and decision support
-    proof: [d2c-technologies-competitor-monitoring, mimo-hospitality-kitchen-planning]
-    guides: [compare-truck-quotes]
+  document_processing: Document processing
+  workflow_automation: Workflow automation
+  knowledge_assistants: Knowledge assistants
+  integration: Integration
+  crm: Lead handling and CRM
+  reconciliation: Reconciliation
+  voice: Voice and speech
+  exception_management: Exception management
+  reporting: Reporting and decision support
 # Shared by every capability until the operator fills them in.
 capability_defaults:
   prerequisites: null

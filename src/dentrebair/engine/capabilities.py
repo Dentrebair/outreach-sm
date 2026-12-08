@@ -1,5 +1,6 @@
-"""Services and proof registry (FR-09, D-013, D-050): the only capabilities a solution may name and the only proof
-trust may cite. Anything not here is never claimed (AT-36); anything proposed is labelled proposed (AT-37)."""
+"""Services and proof registry (FR-09, D-013, D-050, D-051). Proof (case studies and guides) is the only proof trust may
+cite (AT-36); anything proposed is labelled proposed (AT-37). The services are a plain list: not linked to proof, and
+not a limit on what a solution may need (D-051)."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -7,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from dentrebair.engine.base import StrictModel
 
@@ -33,12 +34,6 @@ class Guide(StrictModel):
     url: str = Field(pattern=r"^https://dentrebair\.com/")
 
 
-class Capability(StrictModel):
-    label: str
-    proof: list[str]
-    guides: list[str]
-
-
 class Defaults(StrictModel):
     prerequisites: str | None
     integrations: str | None
@@ -49,17 +44,16 @@ class Defaults(StrictModel):
 
 class CapabilityRegistry(StrictModel):
     site: str
-    capabilities: dict[str, Capability]
+    capabilities: dict[str, str]                     # key -> label
     capability_defaults: Defaults
     case_studies: dict[str, CaseStudy]
     guides: dict[str, Guide]
 
-    @model_validator(mode="after")
-    def _links(self) -> "CapabilityRegistry":
-        for key, cap in self.capabilities.items():
-            if set(cap.proof) - set(self.case_studies) or set(cap.guides) - set(self.guides):
-                raise ValueError(f"capability {key} names proof that is not in the registry")
-        return self
+    def service(self, name: str) -> str | None:
+        """The listed service key for a key or label (case and spacing ignored), or None."""
+        n = " ".join(name.lower().replace("_", " ").split())
+        return next((k for k, label in self.capabilities.items()
+                     if n in (" ".join(k.replace("_", " ").split()), label.lower())), None)
 
     def proof(self, kind: Literal["case_study", "guide"], key: str | None) -> dict | None:
         """The registry entry, or None when it does not exist."""
@@ -69,11 +63,10 @@ class CapabilityRegistry(StrictModel):
 
     def summary(self) -> str:
         """Plain listing for the solution prompt."""
-        lines = ["Capabilities (key: label; proof; guides):"]
-        for k, c in self.capabilities.items():
-            lines.append(f"- {k}: {c.label}; proof: {', '.join(c.proof) or 'none'}; guides: {', '.join(c.guides) or 'none'}")
-        lines.append("Case studies (key: company, industry, title):")
-        lines += [f"- {k}: {c.company}, {c.industry}, {c.title}" for k, c in self.case_studies.items()]
+        lines = ["Listed services (key: label):"]
+        lines += [f"- {k}: {label}" for k, label in self.capabilities.items()]
+        lines.append("Case studies (key: company, place, industry, title):")
+        lines += [f"- {k}: {c.company}, {c.place}, {c.industry}, {c.title}" for k, c in self.case_studies.items()]
         lines.append("Guides (key: title):")
         lines += [f"- {k}: {g.title or k}" for k, g in self.guides.items()]
         return "\n".join(lines)

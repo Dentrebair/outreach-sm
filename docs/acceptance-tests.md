@@ -80,7 +80,7 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 | AT-33 | No contradicting evidence found | Not treated as proof | CR §11 | 4 (done) |
 | AT-34 | Financial data unavailable | Labelled assumptions or unknown; no invented figures | CR §19 | 4 (done) |
 | AT-35 | Arithmetic or unsupported ROI in a model output | Recomputed by code; unsupported ROI blocked | PRD §7 | 4 (done) |
-| AT-36 | Case study does not exist | Never claimed; only registry items (D-013) | CR §19 | 4 (done) |
+| AT-36 | Case study does not exist | Never claimed; only registry items (D-013). Services outside the listed ones are kept but marked unlisted (D-051) | CR §19 | 4 (done) |
 | AT-37 | Proof artifact not yet created | Labelled proposed | CR §12 | 4 (done) |
 | AT-38 | No genuine urgency | L1 or L2 outreach allowed; urgency unknown/absent | CR §19 | 5 |
 | AT-39 | L3 requested without timing or proof | Readiness capped at L2 | D-022 | 5 |
