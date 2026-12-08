@@ -61,7 +61,22 @@ def cmd_exception(a) -> None:
     from dentrebair.persistence.db import get_db
     db = get_db()
     rt = _runtime(db)
-    print(json.dumps(mark_exception(db, rt.budget, rt.cfg, a.opportunity, a.reason, actor=a.actor), indent=2, default=str))
+    from dentrebair.engine.runtime import after_routing
+    o = db.one("SELECT campaign_id, company_id FROM engine_opportunities WHERE id=%s", (a.opportunity,))
+    if o is None:
+        sys.exit("no opportunity with that ID")
+    decision = mark_exception(db, rt.budget, rt.cfg, a.opportunity, a.reason, actor=a.actor)
+    print(json.dumps(after_routing(db, decision, str(o["campaign_id"]), str(o["company_id"])), indent=2, default=str))
+
+
+def cmd_verify(a) -> None:
+    """Queue verification for researched companies with no pending playbook (catches companies a failed task left behind)."""
+    from dentrebair.engine.verification import queue_verification
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    rows = db.all("SELECT c.id, c.name FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
+                  "WHERE cc.campaign_id=%s AND c.state='researched'", (a.campaign,))
+    print(json.dumps({r["name"]: queue_verification(db, a.campaign, str(r["id"])) for r in rows}, indent=2, default=str))
 
 
 def cmd_work(a) -> None:
@@ -130,7 +145,7 @@ def cmd_status(a) -> None:
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    e = sub.add_parser("engine", help="new pipeline: source, import, research, exception, work, status")
+    e = sub.add_parser("engine", help="new pipeline: source, import, research, exception, verify, work, status")
     es = e.add_subparsers(dest="engine_cmd", required=True)
     s = es.add_parser("source", help="queue a Google Maps search (creates and starts a campaign unless --campaign is given)")
     s.add_argument("--term", required=True)
@@ -153,6 +168,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--reason", required=True)
     s.add_argument("--actor", default="cli-operator")
     s.set_defaults(fn=cmd_exception)
+    s = es.add_parser("verify", help="queue verification for researched companies in a campaign")
+    s.add_argument("--campaign", required=True)
+    s.set_defaults(fn=cmd_verify)
     s = es.add_parser("work", help="run queued tasks until the queue is empty")
     s.add_argument("--campaign")
     s.add_argument("--max-tasks", type=int, default=50)

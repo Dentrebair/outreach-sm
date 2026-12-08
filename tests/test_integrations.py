@@ -292,3 +292,47 @@ def test_relaxed_schema_keeps_fields_named_like_keywords():
     step = relaxed["$defs"]["InfographicStep"]
     assert "title" in step["properties"] and "title" in step["required"]          # field kept, keyword "title" dropped
     assert "title" not in step and "maxLength" not in json.dumps(relaxed)
+
+
+def test_openrouter_sends_reasoning_only_when_set():
+    bodies = []
+
+    def handler(req):
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json=chat_response("{}"))
+    c = or_client(handler)
+    c.chat(model="m", messages=[], max_tokens=5)
+    c.chat(model="m", messages=[], max_tokens=5, reasoning={"effort": "low"})
+    assert "reasoning" not in bodies[0]
+    assert bodies[1]["reasoning"] == {"effort": "low"}
+
+
+def test_gateway_uses_tier_reasoning_params_and_names_a_cutoff(policy):
+    p = policy.with_overrides({"models.verifier": ["a/m"], "models.reasoning_params": {"verifier": {"effort": "low"}},
+                               "models.max_validation_retries": 0})
+    bodies = []
+
+    def handler(req):
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": []})
+        bodies.append(json.loads(req.content))
+        r = chat_response("")
+        r["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, json=r)
+    gw = OpenRouterGateway(or_client(handler), p, fallback_cost_per_1k=0.0)
+    with pytest.raises(WorkerFailed, match="cut off at max_tokens=10"):
+        gw.structured(worker="w", system="s", user="u", output_model=Out, tier="verifier", max_tokens=10, prompt_version="v")
+    assert bodies[0]["reasoning"] == {"effort": "low"}
+    with pytest.raises(WorkerFailed):
+        gw.structured(worker="w", system="s", user="u", output_model=Out, tier="reasoning", max_tokens=10, prompt_version="v")
+    assert "reasoning" not in bodies[-1]
+
+
+def test_reasoning_params_name_real_tiers_and_tiers_stay_model_lists():
+    from dentrebair.config import get_policy
+    models = get_policy().get("models")
+    params = models.get("reasoning_params") or {}
+    for tier in params:
+        assert isinstance(models.get(tier), list), f"reasoning_params names {tier}, which is not a model tier"
+    for tier in ("light", "reasoning", "evaluator", "verifier", "image"):
+        assert isinstance(models[tier], list) and models[tier], tier

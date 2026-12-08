@@ -1,8 +1,8 @@
 # New pipeline engine (`src/dentrebair/engine/`)
 
 The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
-(source and screen), Phase 2 (research and opportunities) and Phase 3 (optional playbook) are in place.
-Implementation choices are recorded in D-045 to D-049.
+(source and screen), Phase 2 (research and opportunities), Phase 3 (optional playbook) and Phase 4 (verification and
+solutions) are in place. Implementation choices are recorded in D-045 to D-050.
 
 ## Layout
 
@@ -24,7 +24,10 @@ Implementation choices are recorded in D-045 to D-049.
 | `screening.py`, `scoring.py` | `screen` and `screen_followup` tasks; the screening schema, grounding, score, coverage and route. |
 | `research.py`, `opportunities.py` | `research` task; the research output schema, claim and opportunity checks, scoring and merging. |
 | `playbooks.py`, `playbooks.yaml` | Playbook router and `playbook` task; the seven versioned playbook guidance texts. |
-| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / work / status`. |
+| `verification.py` | `verify` task: selects one opportunity per company, runs the independent verifier and sets the verdict in code. |
+| `solutions.py`, `economics.py` | `solution` task: solution engineering, option comparison, registry checks; economics computed by code. |
+| `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / work / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -150,6 +153,43 @@ Code then checks the output:
 Runs are stored in `engine_playbook_runs` with the version, the prompt hash, cost and duration. Findings go to
 `engine_claims` with the `playbook` role.
 
+## Verification and solutions (Phase 4)
+
+**Which opportunity.** One per company per campaign: the one a playbook enriched, else the best enrichment-eligible
+one, else the best operator exception. Verification is queued when the playbook finishes, or straight after research
+when no playbook ran. `dentrebair engine verify --campaign ID` queues any that were missed.
+
+**Verify.** The verifier is a different model family (`models.verifier`: DeepSeek V4.1 Flash, then GPT-5.6 Terra).
+It sees the opportunity's claims with their quotes and excerpts, plus at most one search for an existing solution
+or contradiction. It reports; code decides:
+
+| Finding | Result |
+|---|---|
+| Adequate existing solution, with a quote | rejected (`adequate_solution`) |
+| Core claim disproved (judged contradicted, and a grounded quote names it), no core claim confirmed | rejected (`contradicted`) |
+| The verifier says contradicted, with a grounded quote | rejected (`contradicted`) |
+| A verified company statement, or two confirmed claims from different evidence | supported |
+| One confirmed claim | validation-first |
+| Nothing confirmed | insufficient evidence: monitor |
+
+A disproved core claim while other core claims stand confirmed, any other contradiction, and doubtful feasibility
+cap the result at validation-first. Finding no contradiction is never proof. Claims judged unsupported, overstated or
+contradicted stop being usable in outreach.
+
+**Model calls.** Engine prompts end with the output model's field limits (generated from its schema), because the
+provider grammar has them removed. `models.reasoning_params` sets OpenRouter's `reasoning` per tier; the verifier
+uses effort low, as DeepSeek otherwise can spend all of `max_tokens` reasoning and return nothing (D-050).
+
+**Solution.** For supported and validation-first opportunities. One model call works through question, delete,
+simplify, accelerate, automate, and compares no change, process redesign, existing software, conventional automation
+and AI. Code recommends the simplest option judged sufficient, keeps only registry capabilities and proof (case
+studies and guides with their links), and labels everything else proposed.
+
+**Economics.** The model gives inputs only (low, base, high or unknown), each evidenced by a claim that states the
+number or marked as an assumption. Code computes cash savings, time saved and its value (not cash), revenue recovery,
+running costs, net cash and payback. Payback needs the implementation cost in `engine.solutions.implementation_cost_usd`,
+which is unset until the operator gives a price.
+
 ## Budgets
 
 Each campaign has two money pools:
@@ -210,5 +250,8 @@ DataForSEO adapters run against `httpx.MockTransport` with response shapes taken
 `tests/test_engine_research.py` covers AT-12 to AT-21, AT-61, AT-63 and AT-64.
 
 `tests/test_engine_playbooks.py` covers AT-22 to AT-30, AT-54, AT-59, AT-60 and the D-048 exceptions.
+
+`tests/test_engine_verification.py` covers AT-31 to AT-37: verdict rules, the verification and solution tasks,
+economics and the registry.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

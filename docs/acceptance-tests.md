@@ -75,13 +75,13 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-31 | Company already has an adequate solution | Opportunity rejected or reframed | CR §19 | 4 |
-| AT-32 | Evidence contradicts the opportunity | Reassessed or rejected; cannot reach outreach | CR §19 | 4 |
-| AT-33 | No contradicting evidence found | Not treated as proof | CR §11 | 4 |
-| AT-34 | Financial data unavailable | Labelled assumptions or unknown; no invented figures | CR §19 | 4 |
-| AT-35 | Arithmetic or unsupported ROI in a model output | Recomputed by code; unsupported ROI blocked | PRD §7 | 4 |
-| AT-36 | Case study does not exist | Never claimed; only registry items (D-013) | CR §19 | 4 |
-| AT-37 | Proof artifact not yet created | Labelled proposed | CR §12 | 4 |
+| AT-31 | Company already has an adequate solution | Opportunity rejected or reframed | CR §19 | 4 (done) |
+| AT-32 | Evidence contradicts the opportunity | Reassessed or rejected; cannot reach outreach | CR §19 | 4 (done) |
+| AT-33 | No contradicting evidence found | Not treated as proof | CR §11 | 4 (done) |
+| AT-34 | Financial data unavailable | Labelled assumptions or unknown; no invented figures | CR §19 | 4 (done) |
+| AT-35 | Arithmetic or unsupported ROI in a model output | Recomputed by code; unsupported ROI blocked | PRD §7 | 4 (done) |
+| AT-36 | Case study does not exist | Never claimed; only registry items (D-013) | CR §19 | 4 (done) |
+| AT-37 | Proof artifact not yet created | Labelled proposed | CR §12 | 4 (done) |
 | AT-38 | No genuine urgency | L1 or L2 outreach allowed; urgency unknown/absent | CR §19 | 5 |
 | AT-39 | L3 requested without timing or proof | Readiness capped at L2 | D-022 | 5 |
 | AT-40 | Verified email not found | Contact-pending; draft kept; not ready for delivery | CR §19 | 5 |

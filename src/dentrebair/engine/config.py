@@ -105,11 +105,32 @@ class PlaybookConfig(StrictModel):
         return "search" if playbook in self.searching else "template"
 
 
+class VerificationConfig(StrictModel):
+    model_tier: str
+    max_tokens: int = Field(ge=500)
+    max_searches: int = Field(ge=0, le=2)        # CR-001 §11: at most two contradiction-focused searches
+    results_per_query: int = Field(ge=1, le=10)
+
+
+class CostRange(StrictModel):
+    low: Decimal = Field(ge=0)
+    base: Decimal = Field(ge=0)
+    high: Decimal = Field(ge=0)
+
+
+class SolutionsConfig(StrictModel):
+    model_tier: str
+    max_tokens: int = Field(ge=500)
+    implementation_cost_usd: CostRange | None    # operator's delivery price; unknown blocks payback (D-050)
+
+
 class EngineConfig(StrictModel):
     budgets: BudgetDefaults
     screening: ScreeningConfig
     research: ResearchConfig
     playbooks: PlaybookConfig
+    verification: VerificationConfig
+    solutions: SolutionsConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)

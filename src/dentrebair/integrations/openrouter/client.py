@@ -90,8 +90,10 @@ class OpenRouterClient:
 
     def chat(self, *, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float | None = None,
              json_schema: dict[str, Any] | None = None, schema_name: str = "output", strict: bool = False,
-             provider: dict[str, Any] | None = None) -> ChatResult:
+             provider: dict[str, Any] | None = None, reasoning: dict[str, Any] | None = None) -> ChatResult:
         body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": max_tokens}
+        if reasoning:
+            body["reasoning"] = reasoning       # e.g. {"effort": "low"}; reasoning tokens count against max_tokens
         if temperature is not None:
             body["temperature"] = temperature
         if json_schema is not None:

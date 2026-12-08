@@ -17,6 +17,10 @@ from dentrebair.engine.providers.base import Provider
 from dentrebair.engine.playbooks import PlaybookDeps, route
 from dentrebair.engine.playbooks import make_handlers as playbook_handlers
 from dentrebair.engine.registry import load_registry
+from dentrebair.engine.solutions import SolutionDeps, queue_solution
+from dentrebair.engine.solutions import make_handlers as solution_handlers
+from dentrebair.engine.verification import VerificationDeps, queue_verification
+from dentrebair.engine.verification import make_handlers as verification_handlers
 from dentrebair.engine.research import ResearchDeps
 from dentrebair.engine.research import make_handlers as research_handlers
 from dentrebair.engine.screening import ScreeningDeps
@@ -25,6 +29,13 @@ from dentrebair.engine.sourcing import SourcingDeps
 from dentrebair.engine.sourcing import make_handlers as sourcing_handlers
 from dentrebair.engine.tasks import Handler
 from dentrebair.persistence.db import Database
+
+
+def after_routing(db: Database, decision: dict, campaign_id: str, company_id: str) -> dict:
+    """No playbook to run: the selected opportunity goes straight to verification."""
+    if not decision.get("activated") and not decision.get("refused"):
+        decision["verification"] = queue_verification(db, campaign_id, company_id)
+    return decision
 
 
 @dataclass
@@ -84,10 +95,15 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
         sdeps.today = today
     registry = load_registry()
     rdeps = ResearchDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, collectors=sdeps, search=search, today=sdeps.today,
-                         on_researched=lambda campaign, company: route(db, budget, cfg, campaign, company))
-    pdeps = PlaybookDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, search=search, today=sdeps.today)
+                         on_researched=lambda campaign, company: after_routing(db, route(db, budget, cfg, campaign, company),
+                                                                               campaign, company))
+    pdeps = PlaybookDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, search=search, today=sdeps.today,
+                         on_finished=lambda campaign, company: queue_verification(db, campaign, company))
+    vdeps = VerificationDeps(llm=llm, budget=budget, cfg=cfg, search=search, today=sdeps.today,
+                             on_verified=lambda campaign, company, opp: queue_solution(db, campaign, company, opp))
     handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
-                **research_handlers(rdeps), **playbook_handlers(pdeps)}
+                **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),
+                **solution_handlers(SolutionDeps(llm=llm, budget=budget, cfg=cfg))}
     names = {"model": [type(llm).__name__] if llm else [], "places": [x.name for x in places], "jobs": [x.name for x in jobs],
              "reviews": [x.name for x in reviews], "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
     return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names)

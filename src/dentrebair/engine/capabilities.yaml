@@ -1,0 +1,117 @@
+# Services and proof (FR-09, D-013, D-050). Read from dentrebair.com's own site bundle on 2026-12-08.
+# Proof is cited only verbatim, with its link, and only when relevant (D-013). Nothing here is invented: where the
+# site says nothing (prerequisites, limitations, security), the field is null and `operator_confirmed` is false.
+# A solution may name only these capability keys; trust may cite only these proof keys (AT-36).
+site: https://dentrebair.com
+
+capabilities:
+  document_processing:
+    label: Document processing
+    proof: [stenstrom-consulting-knowledge-base]
+    guides: [shipment-document-check]
+  workflow_automation:
+    label: Workflow automation
+    proof: [westinghouse-dental-scheduling, mimo-hospitality-kitchen-planning]
+    guides: [order-progress-planner, dispatch-blocker-map]
+  knowledge_assistants:
+    label: Knowledge assistants
+    proof: [stenstrom-consulting-knowledge-base]
+    guides: []
+  integration:
+    label: Integration
+    proof: []
+    guides: []
+  crm:
+    label: Lead handling and CRM
+    proof: [infinity-realty-telegram-leads]
+    guides: [furniture-enquiry-brief]
+  reconciliation:
+    label: Reconciliation
+    proof: []
+    guides: [delivered-not-billed, agreed-to-billed-check, reorder-reality-check]
+  voice:
+    label: Voice and speech
+    proof: [westinghouse-dental-scheduling]
+    guides: []
+  exception_management:
+    label: Exception management
+    proof: []
+    guides: [dispatch-blocker-map, repeated-rework, find-the-wait]
+  reporting:
+    label: Reporting and decision support
+    proof: [d2c-technologies-competitor-monitoring, mimo-hospitality-kitchen-planning]
+    guides: [compare-truck-quotes]
+# Shared by every capability until the operator fills them in.
+capability_defaults:
+  prerequisites: null
+  integrations: null
+  limitations: null
+  security: null
+  operator_confirmed: false
+
+case_studies:
+  infinity-realty-telegram-leads:
+    company: Infinity Realty
+    place: Dubai
+    industry: Real estate
+    title: A Telegram bot that qualifies property leads and follows up on its own
+    url: https://dentrebair.com/case-studies/infinity-realty-telegram-leads
+    stats:   # value and label exactly as on the page
+      - {value: "3–4 hrs", label: "a day the owner used to spend answering leads"}
+      - {value: "4 of 6", label: "interested buyers become paying clients"}
+      - {value: "High intent only", label: "reaches the owner"}
+  westinghouse-dental-scheduling:
+    company: Westinghouse Dental
+    place: Texas
+    industry: Dental practice
+    title: Self-running scheduling and prescription follow-up for a dental practice
+    url: https://dentrebair.com/case-studies/westinghouse-dental-scheduling
+    stats:   # value and label exactly as on the page
+      - {value: "No receptionist", label: "steps in the scheduling flow"}
+      - {value: "1 approval", label: "a day from the doctor"}
+      - {value: "Instant", label: "prescriptions by WhatsApp or email"}
+  stenstrom-consulting-knowledge-base:
+    company: Stenström Consulting
+    place: Belgium
+    industry: Consulting
+    title: One knowledge base so consultants start every case with the thinking, not the searching
+    url: https://dentrebair.com/case-studies/stenstrom-consulting-knowledge-base
+    stats:   # value and label exactly as on the page
+      - {value: "10 days → 16 hrs", label: "to deliver to a client"}
+      - {value: "40+ hrs", label: "saved a month across the team"}
+      - {value: "8 hrs a week", label: "saved by cutting redundant tasks first"}
+  d2c-technologies-competitor-monitoring:
+    company: D2C Technologies
+    place: France
+    industry: Online retail
+    title: Competitor price and wage tracking that turns days of research into minutes
+    url: https://dentrebair.com/case-studies/d2c-technologies-competitor-monitoring
+    stats:   # value and label exactly as on the page
+      - {value: "Days → mins", label: "to get from market information to a decision"}
+      - {value: "Scheduled", label: "competitor price and wage tracking"}
+      - {value: "Owner-controlled", label: "timing of every alert"}
+  mimo-hospitality-kitchen-planning:
+    company: Mimo Hospitality
+    place: Switzerland
+    industry: Hospitality
+    title: One daily prep, staffing and production plan for a restaurant and a ghost kitchen
+    url: https://dentrebair.com/case-studies/mimo-hospitality-kitchen-planning
+    stats:   # value and label exactly as on the page
+      - {value: "1 daily plan", label: "for two kitchen operations"}
+      - {value: "Less waste", label: "from coordinated preparation"}
+      - {value: "Staff decide", label: "they confirm or adjust every plan"}
+
+# Free guides: existing, usable value-first artifacts (PB-04). Titles are the tool names on each page.
+guides:
+  five-business-skills: {title: null, url: https://dentrebair.com/guides/five-business-skills}
+  compare-truck-quotes: {title: Carrier quote request, url: https://dentrebair.com/guides/logistics/compare-truck-quotes}
+  delivered-not-billed: {title: Trip template, url: https://dentrebair.com/guides/logistics/delivered-not-billed}
+  shipment-document-check: {title: Shipment document cross-check, url: https://dentrebair.com/guides/logistics/shipment-document-check}
+  find-the-wait: {title: Investigate one delayed job, url: https://dentrebair.com/guides/manufacturing/find-the-wait}
+  repeated-rework: {title: Review recurring rejection notes, url: https://dentrebair.com/guides/manufacturing/repeated-rework}
+  furniture-enquiry-brief: {title: Turn customer notes into an enquiry brief, url: https://dentrebair.com/guides/retail/furniture-enquiry-brief}
+  order-progress-planner: {title: Order progress planning prompt, url: https://dentrebair.com/guides/retail/order-progress-planner}
+  reorder-reality-check: {title: Replenishment decision review, url: https://dentrebair.com/guides/retail/reorder-reality-check}
+  agreed-to-billed-check: {title: Check agreed terms against billing, url: https://dentrebair.com/guides/wholesale/agreed-to-billed-check}
+  dispatch-blocker-map: {title: Find the next action for blocked orders, url: https://dentrebair.com/guides/wholesale/dispatch-blocker-map}
+  process-review: {title: Process review prompt, url: https://dentrebair.com/process-review}

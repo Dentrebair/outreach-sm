@@ -54,10 +54,44 @@ class LedgerBudget:
         self._close_open("call ended without a reported cost: charged at estimate")
 
 
+_LIMITS = {"maxLength": "at most {} characters", "minLength": "at least {} characters", "maxItems": "at most {} items",
+           "minItems": "at least {} items", "maximum": "at most {}", "minimum": "at least {}", "pattern": "must match {}"}
+
+
+def limits_note(output_model: type[StrictModel]) -> str:
+    """The field limits Pydantic enforces, in words. The providers' grammar has them removed (`relax_schema`), and
+    the system message carries no schema, so without this the model cannot know them (D-050)."""
+    schema = output_model.model_json_schema()
+    defs = schema.get("$defs", {})
+    lines: list[str] = []
+
+    def walk(node: dict, path: str, seen: frozenset[str]) -> None:
+        if "$ref" in node:
+            name = node["$ref"].rsplit("/", 1)[-1]
+            if name not in seen:
+                walk(defs[name], path, seen | {name})
+            return
+        for alt in node.get("anyOf", []):
+            walk(alt, path, seen)
+        found = [t.format(node[k]) for k, t in _LIMITS.items() if k in node]
+        if found and path:
+            lines.append(f"- {path}: {', '.join(found)}")
+        for name, sub in node.get("properties", {}).items():
+            walk(sub, f"{path}.{name}" if path else name, seen)
+        if isinstance(node.get("items"), dict):
+            walk(node["items"], f"{path}[]", seen)
+
+    walk(schema, "", frozenset())
+    if not lines:
+        return ""
+    return "Field limits (enforced; output that breaks one is rejected, so keep text short):\n" + "\n".join(lines)
+
+
 def structured(gateway: LLMGateway, budget: EngineBudget, spend: Spend, *, worker: str, instructions: str,
                sources: list[UntrustedText], payload: str, output_model: type[M], tier: str, max_tokens: int,
                prompt_version: str, **kwargs: Any) -> WorkerResult[M]:
-    system, user = build_prompt(instructions, sources, payload)
+    note = limits_note(output_model)
+    system, user = build_prompt(f"{instructions.rstrip()}\n\n{note}" if note else instructions, sources, payload)
     ledger = LedgerBudget(budget, spend, worker)
     try:
         return gateway.structured(worker=worker, system=system, user=user, output_model=output_model, tier=tier,

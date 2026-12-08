@@ -19,10 +19,17 @@ models:
   reasoning: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]
   # The evaluator deliberately uses a different model family from the drafter.
   evaluator: ["openai/gpt-5.6-terra", "google/gemini-4-carbon"]      # both accept image input (infographic review)
+  # New pipeline verifier (D-032): a different model family from the Haiku generator; both checked on OpenRouter 2026-12-08.
+  verifier: ["deepseek/deepseek-v4.1-flash", "openai/gpt-5.6-terra"]
   # Image generation (POST /api/v1/images); both support 21:9 at 1K and bill $0.00003 per output token.
   # Nano Banana 2.1 is the operator's choice (2026-12-01). OpenRouter holds a minimum balance before image
   # generation; if the primary is refused (402) or fails, Flash-Lite is tried so the email still gets an image.
   image: ["google/gemini-nano-banana-2.1", "google/gemini-3.1-flash-lite-image"]
+  # Per-tier OpenRouter `reasoning` setting; unset tiers send none. DeepSeek V4.1 Flash otherwise reasons for
+  # 6,400-8,000 tokens on the verifier prompt and can run out of max_tokens with no answer (D-050, measured
+  # 2026-12-08); effort low halved that and every replay returned valid output.
+  reasoning_params:
+    verifier: {effort: low}
   provider_preferences:
     require_parameters: true
     data_collection: deny
@@ -282,3 +289,14 @@ engine:
     auto_exception: true         # D-048 (c): try the best below-threshold opportunity with a critical public gap
     model_tier: light
     max_tokens: 12000
+  verification:                # Phase 4: independent verification of the selected opportunity (CR-001 §11, D-032, D-050)
+    model_tier: verifier
+    max_tokens: 8000
+    max_searches: 1            # contradiction-focused; also capped by the verification stage ceiling
+    results_per_query: 5
+  solutions:                   # Phase 4: solution engineering and code-computed economics (FR-09, CR-001 §12, D-050)
+    model_tier: light
+    max_tokens: 12000
+    # Dentrebair's own delivery price is not published, so implementation cost stays unknown and payback is not
+    # computed unless the operator sets these (USD; low, base, high). See D-050.
+    implementation_cost_usd: null

@@ -157,6 +157,7 @@ class OpenRouterGateway(LLMGateway):
             raise WorkerFailed(f"no models configured for tier {tier}")
         retries = int(self.policy.get("models.max_validation_retries", 1))
         provider = self.policy.get("models.provider_preferences") or None
+        reasoning = self.policy.get(f"models.reasoning_params.{tier}") or None
         relaxed_schema = relax_schema(output_model.model_json_schema())
         all_errors: list[str] = []
         attempts = 0
@@ -180,7 +181,7 @@ class OpenRouterGateway(LLMGateway):
                         res = self.client.chat(model=model, messages=messages, max_tokens=max_tokens,
                                                temperature=self._temperature(model, temperature),
                                                json_schema=relaxed_schema if use_schema else None,
-                                               schema_name=output_model.__name__, provider=provider)
+                                               schema_name=output_model.__name__, provider=provider, reasoning=reasoning)
                     except OpenRouterError as exc:
                         all_errors.append(f"{model}: {exc}")
                         if budget is not None:
@@ -211,6 +212,8 @@ class OpenRouterGateway(LLMGateway):
                     totals["ct"] += res.completion_tokens or 0
                     totals["lat"] += res.latency_ms
                     obj, errors = validate_output(res.content, output_model, semantic)
+                    if obj is None and res.finish_reason == "length":
+                        errors = [f"output cut off at max_tokens={max_tokens} (finish_reason length)"] + errors
                     sp.set_attribute("dentrebair.validation_passed", obj is not None)
                     if obj is not None:
                         return WorkerResult(obj, res.model or model, prompt_version, attempts, totals["cost"], totals["pt"],

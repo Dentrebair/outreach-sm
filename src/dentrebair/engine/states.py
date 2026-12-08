@@ -6,7 +6,8 @@ from typing import Any
 
 import psycopg
 
-from dentrebair.engine.enums import CompanyReason, CompanyState, TaskStatus, TerminationReason
+from dentrebair.engine.enums import (CompanyReason, CompanyState, OpportunityReason, OpportunityState, TaskStatus,
+                                     TerminationReason)
 from dentrebair.persistence.db import J
 
 T = TaskStatus
@@ -23,6 +24,15 @@ COMPANY_TRANSITIONS: dict[CompanyState, frozenset[CompanyState]] = {
     C.SCREENED: frozenset({C.RESEARCHED, C.MONITOR, C.REJECTED}),
     C.RESEARCHED: frozenset({C.MONITOR, C.REJECTED}),
     C.MONITOR: frozenset({C.SCREENED}),
+}
+
+O = OpportunityState
+OPPORTUNITY_TRANSITIONS: dict[OpportunityState, frozenset[OpportunityState]] = {   # plan §4 (D-042)
+    O.CANDIDATE: frozenset({O.READY_FOR_REVIEW, O.MONITOR, O.REJECTED}),
+    O.READY_FOR_REVIEW: frozenset({O.APPROVED, O.REJECTED}),
+    O.APPROVED: frozenset({O.SENT, O.REJECTED}),
+    O.SENT: frozenset({O.CLOSED}),
+    O.MONITOR: frozenset({O.CANDIDATE, O.REJECTED}),
 }
 
 
@@ -59,4 +69,20 @@ def transition_company(conn: psycopg.Connection, company_id: str, target: Compan
     conn.execute("UPDATE engine_companies SET state=%s, termination_reason=%s, review_on=%s, updated_at=now() WHERE id=%s",
                  (target.value, reason.value if reason else None, review_on if target == C.MONITOR else None, company_id))
     audit(conn, actor, "engine:company_state", "engine_company", company_id,
+          {"from": current.value, "to": target.value, "reason": reason.value if reason else None})
+
+
+def transition_opportunity(conn: psycopg.Connection, opportunity_id: str, target: OpportunityState, *, actor: str,
+                           reason: OpportunityReason | None = None) -> None:
+    row = conn.execute("SELECT state FROM engine_opportunities WHERE id=%s FOR UPDATE", (opportunity_id,)).fetchone()
+    if row is None:
+        raise InvalidTransition(f"opportunity {opportunity_id} not found")
+    current = OpportunityState(row["state"])
+    if target not in OPPORTUNITY_TRANSITIONS.get(current, frozenset()):
+        raise InvalidTransition(f"opportunity {current} -> {target} is not allowed")
+    if target in (O.REJECTED, O.MONITOR) and reason is None:
+        raise InvalidTransition(f"opportunity -> {target} needs a reason")
+    conn.execute("UPDATE engine_opportunities SET state=%s, termination_reason=%s, updated_at=now() WHERE id=%s",
+                 (target.value, reason.value if reason else None, opportunity_id))
+    audit(conn, actor, "engine:opportunity_state", "engine_opportunity", opportunity_id,
           {"from": current.value, "to": target.value, "reason": reason.value if reason else None})

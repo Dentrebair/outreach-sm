@@ -91,8 +91,9 @@ def pipeline(db, make):
     return _go
 
 
-def work(db, rt):
-    out = run_one(db, rt.gateway, rt.handlers, owner="test-worker", lease_seconds=600)
+def work(db, rt, kinds=None):
+    handlers = {k: h for k, h in rt.handlers.items() if kinds is None or k in kinds}
+    out = run_one(db, rt.gateway, handlers, owner="test-worker", lease_seconds=600)
     return db.one("SELECT * FROM engine_research_tasks WHERE id=%s", (out[0],)) if out else None
 
 
@@ -318,9 +319,9 @@ def test_at30_repeated_fresh_task_reuses_the_prior_result(db, pipeline):
     again = TaskSpec(campaign_id=cid, company_id=co, stage=Stage.PLAYBOOK, kind="playbook", objective=task["objective"],
                      scope=task["scope"], limits=task["limits"], idempotency_key="playbook:repeat")
     enqueue(db, again)
-    done = work(db, rt)
+    done = work(db, rt, kinds=("playbook",))                              # verification of the first run is queued too
     [r] = runs(db, co)
-    assert done["result"] == {"reused": str(r["id"]), "outcome": "resolved"}
+    assert (done["result"]["reused"], done["result"]["outcome"]) == (str(r["id"]), "resolved")
     assert len(llm.calls) == calls and rt.budget.spent(cid, company_id=co, stage=Stage.PLAYBOOK) == spent
 
 

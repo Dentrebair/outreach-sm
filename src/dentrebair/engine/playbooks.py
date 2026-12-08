@@ -32,11 +32,11 @@ from typing import Any, Callable, Literal
 import yaml
 from pydantic import Field
 
-from dentrebair.agents.llm import LLMGateway
+from dentrebair.agents.llm import LLMGateway, WorkerFailed
 from dentrebair.agents.prompts import load_file_prompt
 from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.base import StrictModel
-from dentrebair.engine.budget import EngineBudget
+from dentrebair.engine.budget import BudgetRefused, EngineBudget
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.enums import (Classification, GapKind, GapSeverity, PlaybookId, Stage, TaskStatus,
                                      TerminationReason)
@@ -263,6 +263,7 @@ class PlaybookDeps:
     registry: Registry
     search: list[Provider] = field(default_factory=list)
     today: Callable[[], dt.date] = dt.date.today
+    on_finished: Callable[[str, str], dict] | None = None    # (campaign, company): queue verification (Phase 4)
 
 
 def official_source(url: str) -> bool:
@@ -322,6 +323,22 @@ def _record_run(c, ctx: TaskContext, *, opp_id: str, pb: PlaybookId, version: st
 
 def make_handlers(deps: PlaybookDeps) -> dict[str, Handler]:
     def playbook(ctx: TaskContext) -> dict[str, Any]:
+        """Whatever the run's outcome (completed, reused, needs private information, rejected, out of budget or a failed
+        model call), verification of the company's opportunity follows. Errors that will be retried do not queue it."""
+        try:
+            result = run(ctx)
+        except (StopTask, BudgetRefused, WorkerFailed):
+            _finished(ctx)
+            raise
+        result["verification"] = _finished(ctx)
+        return result
+
+    def _finished(ctx: TaskContext) -> dict | None:
+        if deps.on_finished is None:
+            return None
+        return deps.on_finished(str(ctx.task["campaign_id"]), str(ctx.task["company_id"]))
+
+    def run(ctx: TaskContext) -> dict[str, Any]:
         started = time.monotonic()
         scope = ctx.task["scope"]
         pb, version = PlaybookId(scope["playbook_id"]), scope["playbook_version"]

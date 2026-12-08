@@ -178,3 +178,41 @@ class PlaybookId(StrEnum):
     PB05 = "PB-05"
     PB06 = "PB-06"
     PB07 = "PB-07"
+
+
+class Verdict(StrEnum):
+    """Verification verdicts (CR-001 §11, D-041: "requires additional validation" folded into the others)."""
+
+    SUPPORTED = "supported"
+    VALIDATION_FIRST = "validation_first"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    CONTRADICTED = "contradicted"
+
+
+VERDICT_RANK = {Verdict.CONTRADICTED: 0, Verdict.INSUFFICIENT_EVIDENCE: 1, Verdict.VALIDATION_FIRST: 2, Verdict.SUPPORTED: 3}
+
+
+class ClaimCheck(StrEnum):
+    CONFIRMED = "confirmed"
+    OVERSTATED = "overstated"
+    UNSUPPORTED = "unsupported"
+    CONTRADICTED = "contradicted"
+
+
+class SolutionOption(StrEnum):
+    """Cheapest first: a simpler sufficient option always beats AI (CR-001 §12)."""
+
+    NO_CHANGE = "no_change"
+    PROCESS_REDESIGN = "process_redesign"
+    EXISTING_SOFTWARE = "existing_software"
+    CONVENTIONAL_AUTOMATION = "conventional_automation"
+    AI = "ai"
+
+
+class OpportunityReason(StrEnum):
+    """Why an opportunity was rejected or put on monitor."""
+
+    CONTRADICTED = "contradicted"
+    ADEQUATE_SOLUTION = "adequate_solution"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    NO_CHANGE_NEEDED = "no_change_needed"
