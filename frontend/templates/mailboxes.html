@@ -1,24 +1,34 @@
-{% extends "base.html" %}{% block title %}Mailboxes{% endblock %}
-{% block content %}<h1>Mailboxes &amp; sending controls</h1>
-<div class="grid">
-<div class="card"><b>Today ({{ day }})</b>: {{ global_live }} / {{ global_limit }} live sends across all mailboxes. Limits are ceilings, not targets.</div>
-<div class="card"><b>Emergency stop</b><form method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">
-{% if emergency %}<button name="action" value="clear_emergency_stop" class="secondary">Clear emergency stop</button>{% else %}<button name="action" value="emergency_stop" class="danger">Emergency stop</button>{% endif %}</form></div>
-<div class="card"><b>AUTO_SEND</b> {% if auto and auto.value.active %}<span class="badge b-warn">activated</span>{% else %}<span class="badge">off</span>{% endif %}
-<p class="muted">Also requires OUTREACH_MODE=AUTO_SEND, campaign mode AUTO_SEND, live sending on and a passing critical-controls attestation
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Mailboxes{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Mailboxes &amp; sending controls</h1></div></header>
+
+<dl class="stats">
+  <div class="stat"><dt>Live sends today ({{ day }})</dt><dd class="stat-value">{{ global_live }} / {{ global_limit }}</dd><dd>Across all mailboxes. Limits are ceilings, not targets.</dd></div>
+  <div class="stat"><dt>Emergency stop</dt><dd><form method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if emergency %}<button name="action" value="clear_emergency_stop" class="secondary">Clear emergency stop</button>{% else %}<button name="action" value="emergency_stop" class="danger">Emergency stop</button>{% endif %}</form></dd></div>
+  <div class="stat"><dt>Auto send</dt><dd>{% if auto and auto.value.active %}<span class="badge b-warn">Activated</span>{% else %}<span class="badge">Off</span>{% endif %}</dd>
+    <dd><form class="actions" method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">{% if auto and auto.value.active %}<button name="action" value="deactivate_auto_send" class="secondary">Deactivate</button>{% else %}<button name="action" value="activate_auto_send" class="secondary">Activate AUTO_SEND</button>{% endif %}
+    <button name="action" value="health_check" class="secondary">Run mailbox health check</button></form></dd></div>
+</dl>
+<p class="note">Auto send also requires OUTREACH_MODE=AUTO_SEND, campaign mode AUTO_SEND, live sending on and a passing critical-controls attestation
 ({% if attestation and attestation.value.passed %}passed {{ attestation.updated_at.strftime('%Y-%m-%d') }}{% else %}missing{% endif %}). Only countries with policy "allow" are auto-approved.</p>
-<form method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">{% if auto and auto.value.active %}<button name="action" value="deactivate_auto_send" class="secondary">Deactivate</button>{% else %}<button name="action" value="activate_auto_send" class="secondary">Activate AUTO_SEND</button>{% endif %}
-<button name="action" value="health_check" class="secondary">Run mailbox health check</button></form></div>
-</div>
-<table><tr><th>Mailbox</th><th>Hostinger ID</th><th>Authorised</th><th>Status</th><th>Health</th><th>Today live / dry</th><th>Limit</th><th>Actions</th></tr>
-{% for m in rows %}<tr><td>{{ m.address }}</td><td class="muted">{{ m.provider_ref or 'not set' }}</td><td>{{ 'yes by ' ~ m.authorised_by if m.authorised else 'no' }}</td>
-<td>{{ m.status }}<br><span class="muted">{{ m.status_reason or '' }}</span></td><td>{{ 'ok' if m.health.ok else (m.health.reason or 'unknown') }}<br><span class="muted">{{ m.last_health_check_at.strftime('%m-%d %H:%M') if m.last_health_check_at else '' }}</span></td>
-<td>{{ m.live_today }} / {{ m.dry_today }}</td><td>{{ m.daily_limit }}</td>
-<td><form class="inline" method="post" action="/mailboxes/{{ m.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
-{% if m.authorised %}<button name="action" value="deauthorise" class="secondary">Deauthorise</button>{% else %}<button name="action" value="authorise">Authorise</button>{% endif %}
+
+<section>
+<h2>Mailboxes</h2>
+<div class="table-scroll"><table><thead><tr><th>Mailbox</th><th>Hostinger ID</th><th>Authorised</th><th>Status</th><th>Health</th><th class="num">Today live / dry</th><th class="num">Limit</th><th>Actions</th></tr></thead><tbody>
+{% for m in rows %}<tr><td>{{ m.address }}</td><td class="muted mono">{{ m.provider_ref or 'not set' }}</td><td>{{ 'Yes, by ' ~ m.authorised_by if m.authorised else 'No' }}</td>
+<td>{{ state(m.status) }}{% if m.status_reason %}<span class="sub">{{ m.status_reason }}</span>{% endif %}</td><td>{{ 'OK' if m.health.ok else (m.health.reason or 'Unknown') }}{% if m.last_health_check_at %}<span class="sub">{{ m.last_health_check_at.strftime('%m-%d %H:%M') }}</span>{% endif %}</td>
+<td class="num">{{ m.live_today }} / {{ m.dry_today }}</td><td class="num">{{ m.daily_limit }}</td>
+<td class="actions-cell"><form method="post" action="/mailboxes/{{ m.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if m.authorised %}<button name="action" value="deauthorise" class="secondary">Deauthorise</button>{% else %}<button name="action" value="authorise" class="secondary">Authorise</button>{% endif %}
 {% if m.status == 'ACTIVE' %}<button name="action" value="pause" class="secondary">Pause</button>{% else %}<button name="action" value="activate" class="secondary">Activate</button>{% endif %}
-<input type="number" name="limit" value="{{ m.daily_limit }}" min="0" max="20" style="width:70px"><button name="action" value="limit" class="secondary">Set limit</button></form></td></tr>{% endfor %}</table>
+<input class="narrow" type="number" name="limit" value="{{ m.daily_limit }}" min="0" max="20" aria-label="Daily limit for {{ m.address }}"><button name="action" value="limit" class="secondary">Set limit</button></form></td></tr>
+{% else %}<tr><td colspan="8" class="empty">No mailboxes configured. Sending needs at least one authorised Hostinger mailbox.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+
+<section>
 <h2>Suppression list (all mailboxes and channels)</h2>
-<table><tr><th>Email</th><th>Domain</th><th>LinkedIn</th><th>Reason</th><th>Source</th><th>When</th></tr>
-{% for s in suppressions %}<tr><td>{{ s.email or '' }}</td><td>{{ s.domain or '' }}</td><td>{{ s.linkedin_url or '' }}</td><td>{{ s.reason }}</td><td>{{ s.source }}</td><td>{{ s.created_at.strftime('%Y-%m-%d') }}</td></tr>{% else %}<tr><td colspan="6" class="muted">Empty.</td></tr>{% endfor %}</table>
+<div class="table-scroll"><table><thead><tr><th>Email</th><th>Domain</th><th>LinkedIn</th><th>Reason</th><th>Source</th><th>When</th></tr></thead><tbody>
+{% for s in suppressions %}<tr><td>{{ s.email or '' }}</td><td>{{ s.domain or '' }}</td><td>{{ s.linkedin_url or '' }}</td><td>{{ s.reason }}</td><td>{{ s.source }}</td><td class="nowrap muted">{{ s.created_at.strftime('%Y-%m-%d') }}</td></tr>{% else %}<tr><td colspan="6" class="empty">Empty. Unsubscribes and bounces are added here automatically.</td></tr>{% endfor %}</tbody></table></div>
+</section>
 {% endblock %}

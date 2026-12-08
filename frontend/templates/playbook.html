@@ -2,10 +2,10 @@
 {% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
 {% macro section(title, text) %}<h3>{{ title }}</h3>{% if text %}<pre>{{ text }}</pre>{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}{% endmacro %}
 {% block content %}
-<p><a href="/playbooks">← Playbooks</a></p>
-<h1>{{ pb.name }} <span class="badge {{ 'b-ok' if pb.status == 'ACTIVE' else 'b-warn' }}">{{ pb.status }}</span> <span class="muted">v{{ v.version }}</span></h1>
+<header class="page-head"><div><p class="crumb"><a href="/playbooks">Playbooks</a></p><h1>{{ pb.name }}</h1>
+<p class="page-sub"><span class="badge {{ 'b-ok' if pb.status == 'ACTIVE' else 'b-warn' }}">{{ pb.status|capitalize }}</span><span>v{{ v.version }}</span></p></div></header>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
-{% if saved %}<div class="banner">Saved as v{{ v.version }}. Companies researched from now on can use it; emails already drafted keep the version that shaped them.</div>{% endif %}
+{% if saved %}<div class="banner good">Saved as v{{ v.version }}. Companies researched from now on can use it; emails already drafted keep the version that shaped them.</div>{% endif %}
 {% if pending %}<div class="banner warn">A new version is waiting for your review. <a href="/playbooks/drafts/{{ pending.id }}">Review it</a></div>{% endif %}
 
 <div class="card">
@@ -15,52 +15,52 @@
 {{ section('Email', v.email_instructions) }}
 {{ section('Image', v.image_instructions) }}
 {{ section('Research focus', v.research_focus) }}
-<h3>Email length</h3><p>{{ (v.email_min_words ~ '–' ~ v.email_max_words ~ ' words') if v.email_min_words else 'Default (' ~ words ~ ' words)' }}</p>
+<h3>Email length</h3><p>{{ (v.email_min_words ~ ' to ' ~ v.email_max_words ~ ' words') if v.email_min_words else 'Default (' ~ words ~ ' words)' }}</p>
 </div>
 
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="playbook_id" value="{{ pb.id }}">
 <label>Change this playbook</label>
 <textarea name="instructions" rows="14" required>{{ instructions }}</textarea>
-<p class="muted">Edit your instruction and generate. You review the new version before it replaces v{{ v.version }}.</p>
+<p class="note">Edit your instruction and generate. You review the new version before it replaces v{{ v.version }}.</p>
 <p><button class="secondary">Generate new version</button></p></form>
 
-<div class="card"><b>Status</b>: {{ pb.status }}.
+<div class="card"><p><b>Status</b>: {{ pb.status|capitalize }}.</p><div class="actions">
 {% for s, label in [('ACTIVE', 'Activate'), ('PAUSED', 'Pause'), ('ARCHIVED', 'Archive')] if s != pb.status %}
-<form class="inline" method="post" action="/playbooks/{{ pb.id }}/status"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ s }}"><button class="secondary">{{ label }}</button></form>{% endfor %}
-<p class="muted">Only ACTIVE playbooks are offered to the agent. Pausing affects companies researched from now on.</p></div>
+<form class="inline" method="post" action="/playbooks/{{ pb.id }}/status"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ s }}"><button class="secondary">{{ label }}</button></form>{% endfor %}</div>
+<p class="note">Only ACTIVE playbooks are offered to the agent. Pausing affects companies researched from now on.</p></div>
 
 <h2 id="previews">Preview on a researched company</h2>
 <form method="post" action="/playbooks/{{ pb.id }}/preview" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
-<p class="muted">Re-runs scope design (two scopes) and email drafting with review on a company already researched, using
+<p class="note">Re-runs scope design (two scopes) and email drafting with review on a company already researched, using
 v{{ v.version }} of this playbook. No new searches, no image, nothing saved as a real email or sent. About a minute and
-$0.03–0.10; capped per preview.</p>
-{% if companies %}<select name="prospect_id">{% for c in companies %}<option value="{{ c.id }}">{{ c.company }} · {{ c.campaign }} · {{ c.state }}</option>{% endfor %}</select>
+$0.03 to $0.10; capped per preview.</p>
+{% if companies %}<select name="prospect_id">{% for c in companies %}<option value="{{ c.id }}">{{ c.company }}, {{ c.campaign }} ({{ c.state }})</option>{% endfor %}</select>
 <p><button>Run preview</button></p>{% else %}<p class="warn">No researched companies yet. Run a campaign first; any company that got as far as a process model can be used.</p>{% endif %}</form>
 
 {% for pv in previews %}{% set res = pv.result or {} %}
-<div class="card"><b>{{ pv.company }}</b> · v{{ pv.version }} · {{ pv.created_at.strftime('%m-%d %H:%M') }} ·
-{% if pv.status == 'RUNNING' %}<span class="badge b-warn">running…</span> <span class="muted">this page refreshes every 10 s</span>
-{% elif pv.status == 'FAILED' %}<span class="badge b-bad">failed</span><pre>{{ pv.error }}</pre>
-{% else %}<span class="badge b-ok">done</span> <span class="muted">${{ "%.3f"|format(pv.cost_usd|float) }}</span>{% endif %}
+<div class="card"><p class="section-head"><b>{{ pv.company }}</b> <span class="muted">v{{ pv.version }}, {{ pv.created_at.strftime('%m-%d %H:%M') }}</span>
+{% if pv.status == 'RUNNING' %}<span class="badge b-warn">Running…</span> <span class="muted">this page refreshes every 10 s</span>
+{% elif pv.status == 'FAILED' %}<span class="badge b-bad">Failed</span>
+{% else %}<span class="badge b-ok">Done</span> <span class="muted">${{ "%.3f"|format(pv.cost_usd|float) }}</span>{% endif %}</p>
+{% if pv.status == 'FAILED' %}<pre>{{ pv.error }}</pre>{% endif %}
 {% if res.designs %}<h3>Automation scopes designed</h3>
-<table><tr><th>Challenge</th><th>Design</th><th>Decision</th><th class="num">Conservative scope</th><th>Components</th></tr>
-{% for d in res.designs %}<tr{% if d.chosen %} style="background:#eef7ee"{% endif %}><td>{{ d.challenge_ref }}: {{ d.challenge }}</td>
+<div class="table-scroll"><table><tr><th>Challenge</th><th>Design</th><th>Decision</th><th class="num">Conservative scope</th><th>Components</th></tr>
+{% for d in res.designs %}<tr{% if d.chosen %} class="chosen"{% endif %}><td>{{ d.challenge_ref }}: {{ d.challenge }}</td>
 <td>{{ d.variant }}{% if d.chosen %}<br><b>used in email</b>{% endif %}</td><td>{{ d.decision }}</td><td class="num">{{ d.scope_conservative if d.scope_conservative is not none else '-' }}%</td>
-<td><ul>{% for c in d.components %}<li><b>{{ c.name }}</b> ({{ c.activities|join(', ') }}): {{ c.description }}</li>{% endfor %}</ul></td></tr>{% endfor %}</table>
+<td><ul>{% for c in d.components %}<li><b>{{ c.name }}</b> ({{ c.activities|join(', ') }}): {{ c.description }}</li>{% endfor %}</ul></td></tr>{% endfor %}</table></div>
 {% for n in res.notes %}<p class="muted">{{ n }}</p>{% endfor %}{% endif %}
 {% if res.email %}{% set e = res.email %}<h3>Email {% if e.passed %}<span class="badge b-ok">passed review</span>{% else %}<span class="badge b-bad">would need your attention</span>{% endif %}</h3>
-<p class="muted">To {{ res.recipient.name }}, {{ res.recipient.role }}{% if res.recipient.sample %} (sample recipient: no contact found yet){% endif %} · {{ e.word_count }} words · {{ e.attempts }} attempt(s)</p>
-{% if e.failed %}<p class="warn">Failed: {{ e.failed|join(', ') }}{% if e.violations %} · {{ e.violations|join('; ') }}{% endif %}</p>{% endif %}
-<p><b>Subject:</b> {{ e.subject }}</p>
-<div style="border:1px solid var(--line);padding:12px;background:#fff">{{ pv.email_html | safe }}</div>
+<p class="muted">To {{ res.recipient.name }}, {{ res.recipient.role }}{% if res.recipient.sample %} (sample recipient: no contact found yet){% endif %}<br>{{ e.word_count }} words, {{ e.attempts }} attempt(s)</p>
+{% if e.failed %}<p class="warn">Failed: {{ e.failed|join(', ') }}{% if e.violations %}; {{ e.violations|join('; ') }}{% endif %}</p>{% endif %}
+<article class="sheet" aria-label="Preview email"><dl class="sheet-head"><dt>Subject</dt><dd>{{ e.subject }}</dd></dl><div class="sheet-body">{{ pv.email_html | safe }}</div></article>
 {% if e.scores %}<p class="muted">Review scores: {% for k, s in e.scores.items() %}{{ k.replace('_', ' ') }} {{ s }}/5{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
 {% elif pv.status == 'DONE' %}<p class="warn">No design was produced, so no email was drafted.</p>{% endif %}
 {% if res.designs and not (res.designs|selectattr('decision', 'equalto', 'QUALIFIED')|list) %}<p class="warn">No design passed qualification, so a real run would not email this company.</p>{% endif %}
 </div>{% endfor %}
 
 <h2>Version history</h2>
-{% for ver in versions %}<details class="card"><summary><b>v{{ ver.version }}</b> · {{ ver.created_at.strftime('%Y-%m-%d %H:%M') }} by {{ ver.created_by }}</summary>
+{% for ver in versions %}<details class="card"><summary><b>v{{ ver.version }}</b> <span class="muted">{{ ver.created_at.strftime('%Y-%m-%d %H:%M') }} by {{ ver.created_by }}</span></summary>
 {% if ver.operator_instructions %}<p><b>Your instruction</b></p><pre>{{ ver.operator_instructions }}</pre>{% endif %}
 <p><b>When to use</b></p><pre>{{ ver.when_to_use }}</pre>
 {{ section('Automation scope', ver.scope_instructions) }}{{ section('Email', ver.email_instructions) }}{{ section('Image', ver.image_instructions) }}{{ section('Research focus', ver.research_focus) }}</details>{% endfor %}
