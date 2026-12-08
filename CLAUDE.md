@@ -1,27 +1,14 @@
-# Dentrebair agent
+# Claude Code — project instructions
+Read PRD.md, PLAYBOOKS.md and AI_GUARDRAILS.md before coding. PRD is product source of truth; guardrails are mandatory. If requirements conflict, record issue, propose smallest resolution and request approval for material changes. Do not silently expand scope.
 
-Business-opportunity research and evidence-backed outreach. Python 3.12, Pydantic, PostgreSQL, OpenRouter, Hostinger Mail API, OpenTelemetry → Phoenix.
+## Invariants
+Company-first only; multiple opportunities per company and multiple playbooks per opportunity; evidence independent of claims; industry context not company fact; deterministic orchestration/scoring/state; strict runtime schemas; bounded research; human-approved outreach; no sending. Unknowns allowed. No fabricated evidence, contacts, API capabilities, credentials or test results.
 
-## Architecture
+## Engineering
+Python 3.12, Pydantic v2 strict mode (`strict=True`, `extra="forbid"`), PostgreSQL with plain SQL migrations (D-044 replaces the original strict TypeScript, Zod and Prisma), durable jobs, provider interfaces, transactional budgets, idempotency, server-side secrets, authentication, audit logs. Mock providers and synthetic fixtures until approved credentials. Verify current official dependency documentation. No unapproved paid integrations, autonomous agents, multi-tenancy, independent event/capability discovery or extra infrastructure. Record decisions in docs/decisions.md. Each phase requires acceptance tests, failure handling, reproducible migrations and documentation. Report actual commands/results and limitations.
 
-Seven stages, one deterministic orchestrator (`src/dentrebair/orchestrator/`). LLM workers (`agents/*/stage.py`, prompts in `prompts/*.md`) produce schema-validated artifacts only; deterministic code in `policies/` decides, and `orchestrator/state.py` owns every state transition. Stage 6 lives in `execution/` and is the sole path to sending. Design notes: `docs/architecture.md`; verified provider facts and open dependencies: `docs/integrations.md`.
+## Initial task (run before implementation)
+Act as principal software architect and AI systems engineer. Read all four files. Identify conflicting, ambiguous and missing requirements. Produce requirement traceability matrix mapping FR IDs to modules and tests; propose database schema, explicit state transitions, provider interfaces, structured schemas, security and budget controls, phase dependencies and implementation plan. Identify decisions needing approval, including provider pricing/capabilities, ranking aggregation, service registry and research budgets. Present plan before Phase 0. After approval implement only authorized phase. Do not claim tests passed unless executed.
 
-## Mandatory controls
-
-These are enforced in code and pinned by tests marked `critical`. A change that touches one keeps its test green; a new control gets a `critical` test.
-
-- **Decisions are deterministic.** Qualification (`policies/qualification.py`), scope maths (`policies/automation_scope.py`) and the 12 pre-send checks (`execution/service.py`) run as Python. A model output feeds them; it never replaces them.
-- **Threshold is strict.** Conservative scope must be `> 50`; exactly 50 fails. Ceilings 20/mailbox and 60/day are validated at settings load.
-- **Evidence is quoted, then verified.** A claim counts as evidence only when its excerpt is found in the stored source text; otherwise it is downgraded to HYPOTHESIS.
-- **Approval binds to a content hash.** Any edit creates a new version and invalidates approval (`execution/messages.py`).
-- **Ambiguous send → reconcile.** Timeouts and 500/502/504 from Hostinger become UNCERTAIN; the Sent folder is searched before any retry. Communication tools are registered with `max_retries=0`.
-- **Least privilege.** Tool access comes from `PRINCIPAL_PERMISSIONS` in `orchestrator/tools.py`; only `execution` holds `EMAIL_SEND`.
-- **Web content is data.** Retrieved text passes through `policies/injection.screen` and `wrap_untrusted` before any prompt.
-- **Learning stays inside the fence.** `policies/protected.py` blocks proposals that touch thresholds, verification, sending or permissions.
-
-## Working here
-
-- Tests run against `dentrebair_test` and drop its `public` schema; the conftest guard refuses any database whose name lacks `test`.
-- Schema changes go in a new numbered file under `migrations/`; applied files are never edited.
-- Build integrations from the provider's own docs and one real response (`dentrebair check <provider>`). Mocks and fixtures carry `is_mock` / `FIXTURE` markers so they are never mistaken for live data.
-- `DRY_RUN` is the development mode: keep `LIVE_SENDING_ENABLED=false` unless the operator has authorised live sending.
+## Approved deviations and transition
+Operator-approved departures from PRD.md, PLAYBOOKS.md and AI_GUARDRAILS.md are recorded in `docs/decisions.md` and take precedence where they apply (sending via Hostinger, providers, snippet evidence, limits). The existing Python app (`src/dentrebair/`) is evolved, not rewritten (D-044): the new pipeline goes in `src/dentrebair/engine/` and reuses the tested sending, approval, suppression, budget, audit and provider code; old pipeline modules are deleted after the pilot. Operating notes for the current app are in `docs/legacy-python.md`.
