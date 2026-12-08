@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field, model_validator
 
 from dentrebair.config import PolicyConfig
 from dentrebair.engine.base import StrictModel
-from dentrebair.engine.enums import Stage
+from dentrebair.engine.enums import GapKind, PlaybookId, Stage
 
 
 class BudgetDefaults(StrictModel):
@@ -15,12 +16,15 @@ class BudgetDefaults(StrictModel):
     campaign_usd: Decimal = Field(ge=0)
     sourcing_usd: Decimal = Field(ge=0)
     company_searches: int = Field(ge=0)
+    company_reserve_usd: Decimal = Field(ge=0)
     stage_searches: dict[Stage, int]
 
     @model_validator(mode="after")
     def _ceilings(self) -> "BudgetDefaults":
         if any(v < 0 for v in self.stage_searches.values()):
             raise ValueError("stage search ceilings must be >= 0")
+        if self.company_reserve_usd >= self.company_usd:
+            raise ValueError("the verification and buyer reserve must be smaller than the company budget")
         return self
 
 
@@ -74,10 +78,38 @@ class ResearchConfig(StrictModel):
         return self
 
 
+class PlaybookConfig(StrictModel):
+    routing: dict[GapKind, PlaybookId]
+    searching: list[PlaybookId]
+    order: list[PlaybookId]
+    max_activations: int = Field(ge=0, le=3)
+    max_searches: int = Field(ge=0, le=3)
+    results_per_query: int = Field(ge=1, le=10)
+    estimated_usd: dict[Literal["search", "template"], Decimal]
+    fresh_days: int = Field(ge=1)
+    auto_exception: bool
+    model_tier: str
+    max_tokens: int = Field(ge=500)
+
+    @model_validator(mode="after")
+    def _table(self) -> "PlaybookConfig":
+        if sorted(self.order) != sorted(PlaybookId) or len(set(self.order)) != len(self.order):
+            raise ValueError("playbook order must list every playbook exactly once")
+        if set(self.searching) - {PlaybookId.PB01, PlaybookId.PB02, PlaybookId.PB06}:
+            raise ValueError("only PB-01, PB-02 and PB-06 may search (D-042, AT-25)")
+        if set(self.estimated_usd) != {"search", "template"} or any(v < 0 for v in self.estimated_usd.values()):
+            raise ValueError("estimated_usd needs non-negative search and template estimates")
+        return self
+
+    def mode(self, playbook: PlaybookId) -> Literal["search", "template"]:
+        return "search" if playbook in self.searching else "template"
+
+
 class EngineConfig(StrictModel):
     budgets: BudgetDefaults
     screening: ScreeningConfig
     research: ResearchConfig
+    playbooks: PlaybookConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)

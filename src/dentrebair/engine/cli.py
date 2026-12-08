@@ -1,4 +1,4 @@
-"""`dentrebair engine ...`: source, import, work and status for the new pipeline (Phase 1). Nothing here sends."""
+"""`dentrebair engine ...`: source, import, research, exception, work and status for the new pipeline. Nothing here sends."""
 from __future__ import annotations
 
 import argparse
@@ -55,6 +55,15 @@ def cmd_research(a) -> None:
     print(json.dumps({"screened": len(rows), "queued": created}, indent=2))
 
 
+def cmd_exception(a) -> None:
+    """D-048 (b): let a below-threshold opportunity be enriched; routing then runs for its company."""
+    from dentrebair.engine.playbooks import mark_exception
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    rt = _runtime(db)
+    print(json.dumps(mark_exception(db, rt.budget, rt.cfg, a.opportunity, a.reason, actor=a.actor), indent=2, default=str))
+
+
 def cmd_work(a) -> None:
     from dentrebair.engine.tasks import recover_stale, run_one
     from dentrebair.persistence.db import get_db
@@ -101,11 +110,19 @@ def cmd_status(a) -> None:
             score = "-" if r["score"] is None else f"{r['score']}"
             print(f"  {r['name'][:40]:<40} {r['state']:<10} {r['route'] or '':<22} score {score:<5} cov {r['coverage'] or '-'} "
                   f"{r['termination_reason'] or ''} {'(identity: review)' if r['identity_status'] != 'confirmed' else ''}")
-            for o in db.all("SELECT title, category, score, coverage, enrichment_eligible FROM engine_opportunities "
+            for o in db.all("SELECT id, title, category, score, coverage, enrichment_eligible, exception_by FROM engine_opportunities "
                             "WHERE company_id=%s AND campaign_id=%s ORDER BY score DESC NULLS LAST", (r["id"], k["id"])):
-                flag = " (enrichment eligible)" if o["enrichment_eligible"] else ""
-                print(f"      opportunity: {o['title'][:60]} [{o['category']}] score {o['score'] if o['score'] is not None else '-'} "
-                      f"cov {o['coverage']}{flag}")
+                flag = (" (enrichment eligible)" if o["enrichment_eligible"] else
+                        f" ({o['exception_by']} exception)" if o["exception_by"] else "")
+                print(f"      opportunity {o['id']}: {o['title'][:60]} [{o['category']}] "
+                      f"score {o['score'] if o['score'] is not None else '-'} cov {o['coverage']}{flag}")
+                for g in db.all("SELECT severity, kind, status, item FROM engine_intelligence_gaps WHERE opportunity_id=%s "
+                                "AND severity IN ('critical','material') ORDER BY severity, seq", (o["id"],)):
+                    print(f"        gap [{g['severity']}, {g['kind'] or 'no kind'}, {g['status']}]: {g['item'][:70]}")
+                for run in db.all("SELECT playbook_id, playbook_version, status, outcome, cost_usd FROM engine_playbook_runs "
+                                  "WHERE opportunity_id=%s ORDER BY created_at", (o["id"],)):
+                    print(f"        playbook {run['playbook_id']} v{run['playbook_version']}: {run['status']} "
+                          f"{run['outcome'] or ''} ${run['cost_usd']}")
             ns = db.one("SELECT nothing_solid FROM engine_company_research WHERE company_id=%s AND campaign_id=%s "
                         "ORDER BY version DESC LIMIT 1", (r["id"], k["id"]))
             if ns and ns["nothing_solid"]:
@@ -113,7 +130,7 @@ def cmd_status(a) -> None:
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    e = sub.add_parser("engine", help="new pipeline: source, import, research, work, status")
+    e = sub.add_parser("engine", help="new pipeline: source, import, research, exception, work, status")
     es = e.add_subparsers(dest="engine_cmd", required=True)
     s = es.add_parser("source", help="queue a Google Maps search (creates and starts a campaign unless --campaign is given)")
     s.add_argument("--term", required=True)
@@ -131,6 +148,11 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s = es.add_parser("research", help="queue research for screened companies in a campaign that have none yet")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_research)
+    s = es.add_parser("exception", help="let a below-threshold opportunity get a playbook (D-048), then route it")
+    s.add_argument("--opportunity", required=True)
+    s.add_argument("--reason", required=True)
+    s.add_argument("--actor", default="cli-operator")
+    s.set_defaults(fn=cmd_exception)
     s = es.add_parser("work", help="run queued tasks until the queue is empty")
     s.add_argument("--campaign")
     s.add_argument("--max-tasks", type=int, default=50)

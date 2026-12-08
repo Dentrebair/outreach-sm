@@ -10,6 +10,8 @@ Pools and limits, checked in this order so the global limits win over stage ceil
   2. company money (`company_budget_usd`, per company within the campaign)
   3. company searches (`company_search_limit`)
   4. the stage's search ceiling for that company
+The optional playbook stage may not spend the company reserve (`company_reserve_usd`), which is kept for
+verification and buyer discovery (AT-54, D-049). Screening and research are the required path and may use it.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from dentrebair.engine.enums import BudgetLevel, CampaignStatus, Stage
 from dentrebair.persistence.db import Database
 
 ZERO = Decimal("0")
+RESERVE_GUARDED = frozenset({Stage.PLAYBOOK})      # stages that cannot spend the verification and buyer reserve
 
 
 class BudgetRefused(Exception):
@@ -94,6 +97,17 @@ class EngineBudget:
         overall = self.spent(campaign_id, company_id=company_id, kind="searches")
         return max(0, min(ceiling - int(in_stage), int(camp["company_search_limit"]) - int(overall)))
 
+    def company_headroom(self, campaign_id: str, company_id: str, stage: Stage) -> Decimal:
+        """Money this company may still spend in this stage (the reserve excluded where it is guarded)."""
+        camp = self.db.one("SELECT budget_usd, company_budget_usd, company_reserve_usd FROM engine_research_campaigns WHERE id=%s",
+                           (campaign_id,))
+        limit = _d(camp["company_budget_usd"]) - (_d(camp["company_reserve_usd"]) if stage in RESERVE_GUARDED else ZERO)
+        company = limit - self.spent(campaign_id, company_id=company_id)
+        with self.db.tx() as c:
+            pool = _d(camp["budget_usd"]) - self._sum(c, "engine_campaign_id=%s AND kind='cost_usd' AND stage<>'sourcing'",
+                                                       (campaign_id,))
+        return max(ZERO, min(company, pool))
+
     # ------------------------------------------------------------------ reserving
     def reserve(self, spend: Spend, usd: float | Decimal, searches: int = 0) -> Reservation:
         usd = _d(usd)
@@ -102,7 +116,7 @@ class EngineBudget:
         with self.db.tx() as c:
             c.execute("SELECT pg_advisory_xact_lock(hashtext('engine-budget:' || %s))", (spend.campaign_id,))
             camp = c.execute("SELECT status, budget_usd, sourcing_budget_usd, company_budget_usd, company_search_limit, "
-                             "stage_search_ceilings FROM engine_research_campaigns WHERE id=%s", (spend.campaign_id,)).fetchone()
+                             "company_reserve_usd, stage_search_ceilings FROM engine_research_campaigns WHERE id=%s", (spend.campaign_id,)).fetchone()
             if camp is None:
                 raise ValueError(f"campaign {spend.campaign_id} not found")
             if camp["status"] != CampaignStatus.RUNNING:
@@ -128,6 +142,8 @@ class EngineBudget:
             return
         co = (cid, spend.company_id)
         limit = _d(camp["company_budget_usd"])
+        if spend.stage in RESERVE_GUARDED:
+            limit -= _d(camp["company_reserve_usd"])
         used = self._sum(c, "engine_campaign_id=%s AND engine_company_id=%s AND kind='cost_usd'", co)
         if used + usd > limit:
             raise BudgetRefused(BudgetLevel.COMPANY, limit, used, usd)

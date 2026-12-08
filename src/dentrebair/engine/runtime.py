@@ -14,6 +14,8 @@ from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.gateway import ProviderGateway
 from dentrebair.engine.providers.base import Provider
+from dentrebair.engine.playbooks import PlaybookDeps, route
+from dentrebair.engine.playbooks import make_handlers as playbook_handlers
 from dentrebair.engine.registry import load_registry
 from dentrebair.engine.research import ResearchDeps
 from dentrebair.engine.research import make_handlers as research_handlers
@@ -81,9 +83,11 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
     if today is not None:
         sdeps.today = today
     registry = load_registry()
-    rdeps = ResearchDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, collectors=sdeps, search=search, today=sdeps.today)
+    rdeps = ResearchDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, collectors=sdeps, search=search, today=sdeps.today,
+                         on_researched=lambda campaign, company: route(db, budget, cfg, campaign, company))
+    pdeps = PlaybookDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, search=search, today=sdeps.today)
     handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
-                **research_handlers(rdeps)}
+                **research_handlers(rdeps), **playbook_handlers(pdeps)}
     names = {"model": [type(llm).__name__] if llm else [], "places": [x.name for x in places], "jobs": [x.name for x in jobs],
              "reviews": [x.name for x in reviews], "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
     return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names)

@@ -24,7 +24,7 @@ from dentrebair.engine import evidence as ev
 from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.enums import CompanyReason, CompanyState, Lens, Stage, TaskStatus, TerminationReason
+from dentrebair.engine.enums import CompanyReason, CompanyState, GapSeverity, Lens, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.identity import on_shared_host, search_name
 from dentrebair.engine.opportunities import (GroundedClaim, GroundedOpportunity, NothingSolid, ResearchOutput, ResearchPlan,
                                              ground_claims, ground_opportunities)
@@ -50,6 +50,7 @@ class ResearchDeps:
     collectors: ScreeningDeps                       # jobs, reviews and fetcher, reused to revalidate stale evidence
     search: list[Provider] = field(default_factory=list)
     today: Callable[[], dt.date] = dt.date.today
+    on_researched: Callable[[str, str], dict] | None = None   # (campaign, company) -> playbook routing decision (Phase 3)
 
 
 def research_task(campaign_id: str, company_id: str) -> TaskSpec:
@@ -165,6 +166,32 @@ def plan(ctx: TaskContext, deps: ResearchDeps, co: dict, rows: list[dict], allow
     return res.output, retry_note(PLAN_WORKER, res)
 
 
+def company_query(co: dict, query: str) -> str:
+    """Every query names the company (quoted) unless it already names it or its domain."""
+    name, domain = search_name(co["name"]), co["canonical_domain"]
+    named = name.lower() in query.lower() or (domain and domain in query.lower())
+    return (query if named else f'"{name}" {query}')[:160]
+
+
+def grounded_search(ctx: TaskContext, providers: list[Provider], co: dict, query: str, *, site_only: bool, module: str,
+                    max_results: int) -> dict:
+    """One search. Only results tied to this company are stored (AT-61), each page once (AT-63)."""
+    domain = co["canonical_domain"]
+    site = [domain] if site_only and domain and not on_shared_host(domain) else []
+    res = ctx.call(module, "search", SearchRequest(query=query, include_domains=site, max_results=max_results), SearchPage, providers)
+    entry: dict[str, Any] = {"query": query, "site_only": bool(site)}
+    if not res.ok:
+        return {**entry, "results": None, "error": "provider unavailable"}
+    kept = [h for h in res.value.hits if h.url.startswith(("http://", "https://")) and (h.title or h.snippet)
+            and ev.grounded_hit(url=h.url, text=f"{h.title} {h.snippet}", company=co)]
+    items = [ev.EvidenceIn(source_type="search_result", url=h.url, publisher=None, title=h.title or None,
+                           published_at=h.published_at, retrieval_status="snippet",
+                           excerpt=f"{h.title}\n{h.snippet}".strip(), is_mock=res.value.is_mock) for h in kept]
+    with ctx.db.tx() as c:
+        new = ev.store(c, str(co["id"]), str(ctx.task["id"]), items)
+    return {**entry, "results": len(res.value.hits), "tied_to_company": len(kept), "new_evidence": new}
+
+
 def run_searches(ctx: TaskContext, deps: ResearchDeps, co: dict, p: ResearchPlan, allowance: int) -> tuple[list[dict], list[str]]:
     log: list[dict] = list(ctx.partial.get("searches") or [])
     notes: list[str] = []
@@ -172,29 +199,15 @@ def run_searches(ctx: TaskContext, deps: ResearchDeps, co: dict, p: ResearchPlan
         return log, [f"no search: {p.reason}" if p.reason else "no search needed"]
     if not deps.search:
         return log, ["no search provider configured; research used existing evidence only"]
-    name = search_name(co["name"])
-    domain = co["canonical_domain"]
     done = {entry["query"] for entry in log}
     for q in p.queries[:allowance]:
-        query = q.query if (name.lower() in q.query.lower() or (domain and domain in q.query.lower())) else f'"{name}" {q.query}'
-        query = query[:160]
+        query = company_query(co, q.query)
         if query in done:
             continue
-        site = [domain] if q.site_only and domain and not on_shared_host(domain) else []
-        res = ctx.call("research", "search", SearchRequest(query=query, include_domains=site,
-                                                           max_results=deps.cfg.research.results_per_query), SearchPage, deps.search)
-        entry = {"lens": q.lens.value, "question": q.question, "query": query, "site_only": bool(site)}
-        if res.ok:
-            kept = [h for h in res.value.hits if h.url.startswith(("http://", "https://")) and (h.title or h.snippet)
-                    and ev.grounded_hit(url=h.url, text=f"{h.title} {h.snippet}", company=co)]
-            items = [ev.EvidenceIn(source_type="search_result", url=h.url, publisher=None, title=h.title or None,
-                                   published_at=h.published_at, retrieval_status="snippet",
-                                   excerpt=f"{h.title}\n{h.snippet}".strip(), is_mock=res.value.is_mock) for h in kept]
-            with ctx.db.tx() as c:
-                new = ev.store(c, str(co["id"]), str(ctx.task["id"]), items)
-            entry.update(results=len(res.value.hits), tied_to_company=len(kept), new_evidence=new)
-        else:
-            entry.update(results=None, error="provider unavailable")
+        entry = {"lens": q.lens.value, "question": q.question,
+                 **grounded_search(ctx, deps.search, co, query, site_only=q.site_only, module="research",
+                                   max_results=deps.cfg.research.results_per_query)}
+        if entry.get("error"):
             notes.append(f"search unavailable: {query}")
         log.append(entry)
         ctx.save_partial(searches=log)
@@ -253,20 +266,23 @@ def record(ctx: TaskContext, deps: ResearchDeps, co: dict, *, lenses: list[Lens]
             oid = str(c.execute(
                 "INSERT INTO engine_opportunities(company_id, campaign_id, research_id, title, category, process, constraint_text, "
                 "current_state, desired_state, gap, awareness, value_hypothesis, alternative_explanations, existing_solutions, "
-                "non_ai_alternatives, archetypes, dimensions, score, coverage, enrichment_eligible, merged_from) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "non_ai_alternatives, archetypes, dimensions, score, coverage, enrichment_eligible, merged_from, recommended_playbook) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (cid, ctx.task["campaign_id"], rid, out.title, out.category.value, out.process, out.constraint, out.current_state,
                  out.desired_state, out.gap, out.awareness, out.value_hypothesis, J(out.alternative_explanations),
                  J(out.existing_solutions), J(out.non_ai_alternatives), J(o.archetypes),
                  J({n: {**d, "claims": [ids[k] for k in d["claims"]]} for n, d in o.dimensions.items()}), o.score, o.coverage,
-                 o.eligible, J(o.merged_from))).fetchone()["id"])
+                 o.eligible, J(o.merged_from), out.recommended_playbook)).fetchone()["id"])
             for role, keys in (("current_state", o.current_claims), ("supporting", o.supporting_claims)):
                 for k in keys:
                     c.execute("INSERT INTO engine_opportunity_claims(opportunity_id, claim_id, role) VALUES (%s,%s,%s) "
                               "ON CONFLICT DO NOTHING", (oid, ids[k], role))
             for g in o.gaps:
-                c.execute("INSERT INTO engine_intelligence_gaps(opportunity_id, item, severity, reason) VALUES (%s,%s,%s,%s)",
-                          (oid, g.item, g.severity.value, g.reason))
+                private = g.severity == GapSeverity.PRIVATE       # only the company can tell us (AT-28)
+                c.execute("INSERT INTO engine_intelligence_gaps(opportunity_id, item, severity, reason, kind, query, status) "
+                          "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                          (oid, g.item, g.severity.value, g.reason, g.kind, None if private else g.query,
+                           "validation_required" if private else "open"))
         actor = f"engine:{ctx.task['lease_owner']}"
         if opps:
             transition_company(c, cid, CompanyState.RESEARCHED, actor=actor)
@@ -307,7 +323,7 @@ def make_handlers(deps: ResearchDeps) -> dict[str, Handler]:
         rows = usable_rows(ctx.db, co, deps.cfg, today)
         out, labels, registry, model, version, analysis_notes = analyse(ctx, deps, co, rows, p.priority_lenses, notes)
         notes += analysis_notes
-        claims, claim_notes = ground_claims(out, sources=labels, registry=registry, company_domain=co["canonical_domain"])
+        claims, claim_notes = ground_claims(out.claims, sources=labels, registry=registry, company_domain=co["canonical_domain"])
         opps, opp_notes = ground_opportunities(out, claims, archetypes=set(deps.registry.archetypes), cfg=deps.cfg.research)
         notes += claim_notes + opp_notes
         nothing = None
@@ -315,7 +331,10 @@ def make_handlers(deps: ResearchDeps) -> dict[str, Handler]:
             nothing = out.nothing_solid or NothingSolid(
                 closest_signal="none recorded",
                 reason="every proposed opportunity lacked company evidence" if out.opportunities else "no opportunity was proposed")
-        return record(ctx, deps, co, lenses=p.priority_lenses, queries=queries, claims=claims, opps=opps, nothing=nothing,
-                      notes=notes, model=model, prompt_version=version)
+        result = record(ctx, deps, co, lenses=p.priority_lenses, queries=queries, claims=claims, opps=opps, nothing=nothing,
+                        notes=notes, model=model, prompt_version=version)
+        if opps and deps.on_researched and "skipped" not in result:
+            result["playbook"] = deps.on_researched(str(ctx.task["campaign_id"]), str(co["id"]))
+        return result
 
     return {"research": research}

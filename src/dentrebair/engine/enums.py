@@ -151,3 +151,30 @@ class GapSeverity(StrEnum):
     MATERIAL = "material"
     OPTIONAL = "optional"
     PRIVATE = "private"
+
+
+class GapKind(StrEnum):
+    """What a missing piece of intelligence is about (D-048). Code routes it to a playbook through the routing table."""
+
+    PROBLEM_AWARENESS = "problem_awareness"
+    RECENT_CHANGE = "recent_change"
+    DEADLINE = "deadline"
+    ROOT_CAUSE = "root_cause"
+    PROOF_OF_CAPABILITY = "proof_of_capability"
+    REVENUE_IMPACT = "revenue_impact"
+    ECONOMIC_JUSTIFICATION = "economic_justification"
+    CURRENT_PROCESS = "current_process"
+    COMPANY_EVIDENCE = "company_evidence"
+    EXISTING_SOLUTIONS = "existing_solutions"
+    FEASIBILITY = "feasibility"
+    BUYER_ROLE = "buyer_role"
+
+
+class PlaybookId(StrEnum):
+    PB01 = "PB-01"
+    PB02 = "PB-02"
+    PB03 = "PB-03"
+    PB04 = "PB-04"
+    PB05 = "PB-05"
+    PB06 = "PB-06"
+    PB07 = "PB-07"

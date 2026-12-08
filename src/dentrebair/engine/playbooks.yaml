@@ -1,0 +1,76 @@
+# Playbook guidance (PLAYBOOKS.md v1.0, D-008, D-041, D-049). Versioned in git (AT-60): change the text, bump the
+# version. Each run stores the version and the SHA-256 of the guidance and prompt it used; `git log -p` on this
+# file restores any earlier version. Code decides which playbook runs; the model only follows it.
+PB-01:
+  version: "1.0.0"
+  name: Explicit problem
+  question: Does the company, its staff or its customers state the problem behind this opportunity, and is it systemic and current?
+  guidance: |
+    Look for founder or employee statements, interviews, customer feedback, procurement requests and public
+    discussions about the process in question. For each, record the exact reported problem in the source's own
+    words, who said it (role, not a private person's contact details), the date, the process it affects, whether it
+    is still current, any attempted resolution, and what it shows about awareness. Distinguish one customer's
+    complaint from a systemic problem: several independent reports over time are needed before calling it systemic.
+    Look for evidence that the issue has since been resolved, and report it if found.
+PB-02:
+  version: "1.0.0"
+  name: Trigger-based
+  question: Has a material, dated change happened recently that affects this opportunity, and what does it imply?
+  guidance: |
+    Look for recent events, preferably within the last 30 days: hiring, expansion, new locations, contracts, launches,
+    funding, technology changes, regulation and leadership changes. Keep the original wording, the date and the
+    source of each event, and any existing tools it reveals. Verify the trigger and its date; map direct
+    implications, second-order effects, the processes affected, alternative interpretations and commercial
+    relevance. Hiring is not proof of inefficiency or of intent to replace staff. An undated event is not a trigger.
+PB-03:
+  version: "1.0.0"
+  name: Diagnostic
+  question: The process is known but its constraint is unclear. What most plausibly causes it?
+  guidance: |
+    Work only from the sources given; make no searches. Decompose the process into inputs, outputs, dependencies,
+    bottlenecks and exceptions. Apply first principles, Theory of Constraints, Five Whys and inversion. Return a
+    process hypothesis, root-cause candidates with the evidence for and against each, existing solutions, the
+    questions that would validate them, and non-AI alternatives. An internal cause without direct evidence stays a
+    hypothesis.
+PB-04:
+  version: "1.0.0"
+  name: Value-first
+  question: What could we show this company to prove we can deliver, and what would it need?
+  guidance: |
+    Work only from the sources given; make no searches. Propose one proof of capability: a workflow redesign,
+    economic comparison, process audit, integration assessment, sample transformation, demonstration or
+    validation experiment. State the artifact type, the inputs it needs, its creation status (always "proposed":
+    nothing has been built), the capability it would demonstrate, its limitations, success criteria and the buyer
+    role it is for. Never claim an artifact exists. Building it is not part of this task.
+PB-05:
+  version: "1.0.0"
+  name: Revenue leakage
+  question: Where in acquisition, conversion, fulfilment, payment or retention may revenue be lost, and how much?
+  guidance: |
+    Work only from the sources given; make no searches. Map enquiries, quotations, follow-up, abandonment,
+    billing, collections, churn and unfulfilled orders where the sources touch them. Recoverable revenue =
+    affected opportunities x recoverable fraction x conversion probability x average transaction value; give low,
+    base and high estimates with every input marked as evidenced or assumed, and incremental profit separately
+    after costs. Classify every number you derive as an estimate and show the arithmetic in the finding text. Never
+    call modelled revenue an actual loss.
+PB-06:
+  version: "1.0.0"
+  name: Deadline-driven
+  question: Is there an official, dated obligation (regulatory, contractual, accreditation, reporting, launch or migration) that applies to this company?
+  guidance: |
+    Look for the official source of the obligation: a government or regulator page, the contract or programme
+    owner. Verify jurisdiction, scope, exemptions, whether it applies to this company, the operational requirement
+    and the consequences. Latest safe start = deadline minus critical path minus buffer; show the dates. A deadline
+    found only in news or vendor pages is a reported claim, not a fact. Unknown applicability means no factual
+    urgency. Never give a compliance guarantee.
+PB-07:
+  version: "1.0.0"
+  name: Economic breakpoint
+  question: At what volume or cost would the proposed way of working become cheaper than the current one?
+  guidance: |
+    Work only from the sources given; make no searches. Build existing and proposed cost models
+    C(q) = F + Vq + S(q) over one consistent horizon, including implementation, migration, maintenance, oversight
+    and errors. Find the breakpoint where the proposed cost becomes lower, the payback period and the sensitivity to
+    the least certain input; say so plainly when there is no crossover or the inputs are unknown. Give low, base and
+    high scenarios, mark every input as evidenced or assumed, and classify derived numbers as estimates. Time saved
+    is not automatically cash saved.

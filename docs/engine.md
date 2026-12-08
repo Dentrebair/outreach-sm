@@ -1,8 +1,8 @@
 # New pipeline engine (`src/dentrebair/engine/`)
 
 The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
-(source and screen) and Phase 2 (research and opportunities) are in place. Implementation choices are recorded in
-D-045, D-046 and D-047.
+(source and screen), Phase 2 (research and opportunities) and Phase 3 (optional playbook) are in place.
+Implementation choices are recorded in D-045 to D-049.
 
 ## Layout
 
@@ -23,7 +23,8 @@ D-045, D-046 and D-047.
 | `sourcing.py` | `source_maps` task (Maps search or place IDs) and CSV import. |
 | `screening.py`, `scoring.py` | `screen` and `screen_followup` tasks; the screening schema, grounding, score, coverage and route. |
 | `research.py`, `opportunities.py` | `research` task; the research output schema, claim and opportunity checks, scoring and merging. |
-| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / work / status`. |
+| `playbooks.py`, `playbooks.yaml` | Playbook router and `playbook` task; the seven versioned playbook guidance texts. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / work / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -101,6 +102,54 @@ A company routed to research gets a `research` task automatically. For companies
 
 `dentrebair engine status` lists each company's opportunities with score, coverage and enrichment eligibility.
 
+## Optional playbook (Phase 3)
+
+Code chooses the playbook. The model can only recommend one; the recommendation is stored in
+`engine_opportunities.recommended_playbook` and has no effect. Routing runs after research, and again whenever
+the operator marks an exception.
+
+**Gap kinds (D-048).** Each gap has a `kind`. The routing table in `engine.playbooks.routing` sends:
+
+| Gap kind | Playbook |
+|---|---|
+| problem_awareness | PB-01 |
+| recent_change | PB-02 |
+| deadline | PB-06 |
+| root_cause | PB-03 |
+| proof_of_capability | PB-04 |
+| revenue_impact | PB-05 |
+| economic_justification | PB-07 |
+
+Other kinds go to no playbook. A private gap is stored as `validation_required` with no search query.
+
+**Which opportunity.** Candidates are tried in this order:
+1. enrichment-eligible opportunities;
+2. operator exceptions: `dentrebair engine exception --opportunity ID --reason "..."`;
+3. automatically, the best below-threshold opportunity with an open, critical, public gap. It is marked as an
+   engine exception and needs human review before outreach.
+
+**Which playbook.** Gaps must be critical or material, open, of a routable kind, without a fresh run (30 days),
+and within budget. They are grouped by playbook, and the groups are ranked by most severe gap, then more critical
+gaps, then more material gaps, then lower estimated cost, then the fixed order. One activation per company per
+campaign; a second request is refused.
+
+**The `playbook` task.**
+- PB-01, PB-02 and PB-06 search up to 2 times, using the queries research proposed. Results are grounded as in
+  research.
+- PB-03, PB-04, PB-05 and PB-07 analyse stored evidence with no searches.
+- One model call returns findings tied to the gap labels.
+
+Code then checks the output:
+- It rejects a run whose playbook or opportunity ID doesn't match.
+- Findings about other things are queued in `engine_unrelated_signals`.
+- Findings are grounded like research claims.
+- A gap is resolved only by a grounded, company-evidenced finding that is not a hypothesis. A deadline also needs
+  an official or company source.
+- If only the company can answer, the task ends `needs_private_info` and the gaps become `validation_required`.
+
+Runs are stored in `engine_playbook_runs` with the version, the prompt hash, cost and duration. Findings go to
+`engine_claims` with the `playbook` role.
+
 ## Budgets
 
 Each campaign has two money pools:
@@ -109,6 +158,9 @@ Each campaign has two money pools:
 
 Within the research pool, each company gets $0.25 and 6 web searches. Each stage also has a per-company search
 ceiling: screening 0, research 2, playbook 2, verification 1, buyer 1.
+
+$0.05 of each company's money is held back for verification and buyer discovery; the optional playbook stage
+cannot spend it (AT-54).
 
 A reservation is checked in this order: pool, company money, company searches, then the stage ceiling. Because the
 global limits come first, they win over stage ceilings.
@@ -156,5 +208,7 @@ DataForSEO adapters run against `httpx.MockTransport` with response shapes taken
 2026-12-08.
 
 `tests/test_engine_research.py` covers AT-12 to AT-21, AT-61, AT-63 and AT-64.
+
+`tests/test_engine_playbooks.py` covers AT-22 to AT-30, AT-54, AT-59, AT-60 and the D-048 exceptions.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

@@ -240,6 +240,7 @@ engine:
     campaign_usd: 1.00         # research pool: every stage but sourcing (D-025)
     sourcing_usd: 0.50         # Apify sourcing pool per campaign (D-040)
     company_searches: 6        # web searches per company (D-042)
+    company_reserve_usd: 0.05  # kept back from each company's money for verification and buyer; the playbook stage cannot spend it (AT-54)
     stage_searches: {screening: 0, research: 2, playbook: 2, verification: 1, buyer: 1}
   provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)
   task_attempts: 3             # runs per task before dead letter
@@ -268,3 +269,16 @@ engine:
     max_tokens: 16000
     max_sources: {google_review: 10, trustpilot_review: 10, maps_review: 5, job_posting: 5, owner_update: 5, search_result: 10}
     merge_similarity: 0.5        # token overlap of process and constraint for merging opportunities (FR-05)
+  playbooks:                   # Phase 3: optional playbook (CR-001 §9, D-041, D-048, D-049)
+    routing: {problem_awareness: PB-01, recent_change: PB-02, deadline: PB-06, root_cause: PB-03,
+              proof_of_capability: PB-04, revenue_impact: PB-05, economic_justification: PB-07}   # other gap kinds: none
+    searching: [PB-01, PB-02, PB-06]          # the others are zero-search analysis templates (AT-25)
+    order: [PB-01, PB-02, PB-06, PB-03, PB-04, PB-05, PB-07]   # last tie-break
+    max_activations: 1           # per company per campaign in the pilot (AT-26)
+    max_searches: 2              # per searching activation; also capped by the playbook stage ceiling
+    results_per_query: 5
+    estimated_usd: {search: 0.05, template: 0.02}   # for the budget filter only; actual cost is what is charged
+    fresh_days: 30               # a completed run of the same playbook on the same opportunity is reused (AT-30)
+    auto_exception: true         # D-048 (c): try the best below-threshold opportunity with a critical public gap
+    model_tier: light
+    max_tokens: 12000

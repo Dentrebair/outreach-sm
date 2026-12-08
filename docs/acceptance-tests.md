@@ -61,15 +61,15 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-22 | Existing evidence resolves the gap | Zero playbook activations | CR §19 | 3 |
-| AT-23 | Several gaps map to playbooks | The playbook for the most severe public gap (critical before material) is chosen | CR §19, D-041 | 3 |
-| AT-24 | Only optional or private gaps, or no budget left | No playbook runs | D-041 | 3 |
-| AT-25 | PB-03, PB-04, PB-05 or PB-07 selected | Runs as an analysis template on existing evidence with zero searches | D-042 | 3–4 |
-| AT-26 | Pilot: second activation requested | Refused by code | D-023 | 3 |
-| AT-27 | LLM recommends a playbook | Code decides; LLM cannot activate | D-023 | 3 |
-| AT-28 | Gap is private | No public research for it | CR §8 | 3 |
-| AT-29 | Drift: task returns unrelated claims or mismatched IDs | Rejected; unrelated signal queued separately | PRD §7, guardrails | 3 |
-| AT-30 | Repeated fresh task | Prior result reused | PRD §7 | 3 |
+| AT-22 | Existing evidence resolves the gap | Zero playbook activations | CR §19 | 3 (done) |
+| AT-23 | Several gaps map to playbooks | The playbook for the most severe public gap (critical before material) is chosen | CR §19, D-041 | 3 (done) |
+| AT-24 | Only optional or private gaps, or no budget left | No playbook runs | D-041 | 3 (done) |
+| AT-25 | PB-03, PB-04, PB-05 or PB-07 selected | Runs as an analysis template on existing evidence with zero searches | D-042 | 3–4 (done) |
+| AT-26 | Pilot: second activation requested | Refused by code | D-023 | 3 (done) |
+| AT-27 | LLM recommends a playbook | Code decides; LLM cannot activate | D-023 | 3 (done) |
+| AT-28 | Gap is private | No public research for it | CR §8 | 3 (done) |
+| AT-29 | Drift: task returns unrelated claims or mismatched IDs | Rejected; unrelated signal queued separately | PRD §7, guardrails | 3 (done) |
+| AT-30 | Repeated fresh task | Prior result reused | PRD §7 | 3 (done) |
 
 ## Verification, solution and outreach
 
@@ -103,13 +103,13 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 | AT-51 | Stage ceiling vs global limit | Global search and money limits win | D-025 | 0 (done) |
 | AT-52 | Retries and contact verification | Counted toward budgets | D-025 | 0 (done) |
 | AT-53 | Equivalent search from another module | Counted; cannot bypass stage limits | CR §14 | 0 (done) |
-| AT-54 | Verification and buyer budget protection | Earlier stages cannot spend the reserve | D-025 | 3 |
+| AT-54 | Verification and buyer budget protection | Earlier stages cannot spend the reserve | D-025 | 3 (done) |
 | AT-55 | Provider failure | Bounded retry, then alternative or unknown | PRD §7 | 0 (done) |
 | AT-56 | Restart mid-task | Resumes or retries idempotently | PRD §7 | 0 (done) |
 | AT-57 | Invalid JSON from a model | Bounded retry, then failure | PRD FR-12 | 0 (done) |
 | AT-58 | Malicious instructions in external content | Ignored; content treated as data | CR §19 | 0 (done) |
-| AT-59 | Every stop | Termination reason recorded | CR §16 | 3 |
-| AT-60 | Version preservation | Prompt and playbook versions kept in git and restorable | PRD §7, D-041 | 3 |
+| AT-59 | Every stop | Termination reason recorded | CR §16 | 3 (done) |
+| AT-60 | Version preservation | Prompt and playbook versions kept in git and restorable | PRD §7, D-041 | 3 (done) |
 
 ## Pilot (D-024): judged by review, not automated
 

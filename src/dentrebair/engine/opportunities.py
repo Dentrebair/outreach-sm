@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
@@ -24,7 +25,7 @@ from pydantic import Field
 
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.config import OPPORTUNITY_DIMENSIONS, ResearchConfig
-from dentrebair.engine.enums import Basis, Classification, GapSeverity, Lens, OpportunityCategory
+from dentrebair.engine.enums import Basis, Classification, GapKind, GapSeverity, Lens, OpportunityCategory, PlaybookId
 from dentrebair.engine.identity import canonical_domain
 from dentrebair.engine.scoring import weighted
 
@@ -79,6 +80,8 @@ class GapOut(StrictModel):
     item: str = Field(min_length=3, max_length=200)
     severity: GapSeverity
     reason: str = Field(max_length=300)
+    kind: GapKind | None = None                     # D-048: code routes the kind to a playbook; None is never routed
+    query: str | None = Field(default=None, max_length=160)   # one public search that could close it
 
 
 class OpportunityOut(StrictModel):
@@ -99,6 +102,7 @@ class OpportunityOut(StrictModel):
     archetypes: list[str] = Field(default_factory=list, max_length=4)
     dimensions: OppDimensions
     gaps: list[GapOut] = Field(default_factory=list, max_length=11)
+    recommended_playbook: PlaybookId | None = None  # stored only; code decides whether any playbook runs (AT-27)
 
 
 class NothingSolid(StrictModel):
@@ -161,12 +165,13 @@ class GroundedClaim:
         return self.basis != Basis.INDUSTRY_ASSUMPTION and not self.contradicted
 
 
-def ground_claims(out: ResearchOutput, *, sources: dict[str, dict], registry: dict[str, str],
+def ground_claims(claims: Sequence[ClaimOut], *, sources: dict[str, dict], registry: dict[str, str],
                   company_domain: str | None) -> tuple[dict[str, GroundedClaim], list[str]]:
-    """`sources`: E-label -> evidence row. `registry`: R-label -> industry assumption text."""
+    """`sources`: E-label -> evidence row. `registry`: R-label -> industry assumption text.
+    Used for research claims and for playbook findings alike."""
     kept: dict[str, GroundedClaim] = {}
     notes: list[str] = []
-    for c in out.claims:
+    for c in claims:
         if c.key in kept:
             notes.append(f"{c.key}: duplicate key ignored")
             continue
