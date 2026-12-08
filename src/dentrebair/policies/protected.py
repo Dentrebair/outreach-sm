@@ -6,7 +6,7 @@ from dentrebair.config import PolicyConfig
 # Always protected, regardless of config contents.
 ALWAYS_PROTECTED = (
     "qualification.automation_threshold", "qualification.gates", "evidence", "contacts.eligible_verification_statuses",
-    "contacts.max_verification_age_days", "sending", "permissions", "jurisdictions", "protected_keys",
+    "contacts.max_verification_age_days", "sending", "permissions", "jurisdictions", "protected_keys", "engine",
 )
 
 

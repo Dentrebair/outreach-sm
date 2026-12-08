@@ -1,0 +1,66 @@
+"""Structured model calls for the engine, through the existing gateway (bounded validation retries, model
+escalation, telemetry), charged to the engine budget.
+
+The legacy gateway reserves with `ensure("cost_usd", estimate)` before each attempt and reports with
+`charge("cost_usd", actual)` after it. `LedgerBudget` maps those onto engine reservations; an attempt that errors
+before reporting a cost is charged its estimate (D-025: retries count). Invalid JSON is retried by the gateway up
+to `models.max_validation_retries`, then `WorkerFailed` is raised and the task ends `invalid_model_output`.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any, TypeVar
+
+from dentrebair.agents.llm import LLMGateway, WorkerResult
+from dentrebair.engine.base import StrictModel
+from dentrebair.engine.budget import EngineBudget, Reservation, Spend
+from dentrebair.engine.untrusted import UntrustedText, build_prompt
+
+M = TypeVar("M", bound=StrictModel)
+
+
+class LedgerBudget:
+    """Duck-types the legacy Budget (`ensure` / `charge`) for one structured call."""
+
+    def __init__(self, budget: EngineBudget, spend: Spend, worker: str):
+        self.budget, self.spend, self.worker = budget, spend, worker
+        self.open: Reservation | None = None
+        self.charged = Decimal("0")
+
+    def ensure(self, kind: str, amount: float = 1.0) -> None:
+        if kind != "cost_usd":
+            return                     # token and call counts are not limits here; money and searches are
+        self._close_open("no cost reported: charged at estimate")
+        self.open = self.budget.reserve(self.spend, Decimal(str(amount)))
+
+    def charge(self, kind: str, amount: float, detail: str | None = None) -> None:
+        if kind != "cost_usd":
+            return
+        if self.open is None:          # a charge with no reservation still counts
+            r = self.budget.reserve(self.spend, Decimal("0"))
+            self.budget.settle(r, Decimal(str(amount)), detail=f"model:{self.worker}:{detail or ''}")
+        else:
+            self.budget.settle(self.open, Decimal(str(amount)), detail=f"model:{self.worker}:{detail or ''}")
+            self.open = None
+        self.charged += Decimal(str(amount))
+
+    def _close_open(self, note: str) -> None:
+        if self.open is not None:
+            self.budget.settle(self.open, self.open.usd, detail=f"model:{self.worker}:{note}")
+            self.charged += self.open.usd
+            self.open = None
+
+    def close(self) -> None:
+        self._close_open("call ended without a reported cost: charged at estimate")
+
+
+def structured(gateway: LLMGateway, budget: EngineBudget, spend: Spend, *, worker: str, instructions: str,
+               sources: list[UntrustedText], payload: str, output_model: type[M], tier: str, max_tokens: int,
+               prompt_version: str, **kwargs: Any) -> WorkerResult[M]:
+    system, user = build_prompt(instructions, sources, payload)
+    ledger = LedgerBudget(budget, spend, worker)
+    try:
+        return gateway.structured(worker=worker, system=system, user=user, output_model=output_model, tier=tier,
+                                  max_tokens=max_tokens, prompt_version=prompt_version, budget=ledger, **kwargs)
+    finally:
+        ledger.close()

@@ -1,0 +1,89 @@
+"""Stages, states and termination reasons. The SQL CHECK lists in migrations/012 mirror these (pinned by a test)."""
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class Stage(StrEnum):
+    SOURCING = "sourcing"
+    SCREENING = "screening"
+    RESEARCH = "research"
+    PLAYBOOK = "playbook"
+    VERIFICATION = "verification"
+    BUYER = "buyer"
+
+
+class CampaignStatus(StrEnum):
+    DRAFT = "draft"
+    RUNNING = "running"
+    PAUSED = "paused"
+    STOPPED = "stopped"
+    COMPLETED = "completed"
+
+
+class TaskStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    STOPPED_BUDGET = "stopped_budget"
+    STOPPED_NO_PROGRESS = "stopped_no_progress"
+    NEEDS_PRIVATE_INFO = "needs_private_info"
+    FAILED = "failed"
+    DEAD_LETTER = "dead_letter"
+    CANCELLED = "cancelled"
+
+
+class TerminationReason(StrEnum):
+    """Why a research task stopped. Every non-queued, non-running task has one (CR-001 §16)."""
+
+    COMPLETED = "completed"
+    COMPANY_BUDGET_EXHAUSTED = "company_budget_exhausted"
+    CAMPAIGN_BUDGET_EXHAUSTED = "campaign_budget_exhausted"
+    SOURCING_BUDGET_EXHAUSTED = "sourcing_budget_exhausted"
+    STAGE_SEARCH_CEILING = "stage_search_ceiling"
+    COMPANY_SEARCH_LIMIT = "company_search_limit"
+    CAMPAIGN_NOT_RUNNING = "campaign_not_running"
+    NO_PROGRESS = "no_progress"
+    NEEDS_PRIVATE_INFO = "needs_private_info"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    INVALID_MODEL_OUTPUT = "invalid_model_output"
+    MAX_ATTEMPTS_EXCEEDED = "max_attempts_exceeded"
+    CANCELLED_BY_OPERATOR = "cancelled_by_operator"
+
+
+class CompanyState(StrEnum):
+    NEW = "new"
+    SCREENED = "screened"
+    RESEARCHED = "researched"
+    MONITOR = "monitor"
+    REJECTED = "rejected"
+
+
+class CompanyReason(StrEnum):
+    """Why a company was rejected or put on monitor (D-042)."""
+
+    DEPRIORITISED = "deprioritised"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    INACTIVE = "inactive"
+    DUPLICATE = "duplicate"
+    EXCLUDED = "excluded"
+
+
+class BudgetLevel(StrEnum):
+    """Which limit refused a reservation. Campaign and company limits are checked before stage ceilings,
+    so the global search and money limits win (D-025)."""
+
+    CAMPAIGN = "campaign"
+    SOURCING = "sourcing"
+    COMPANY = "company"
+    COMPANY_SEARCHES = "company_searches"
+    STAGE_SEARCHES = "stage_searches"
+
+
+BUDGET_TERMINATION = {
+    BudgetLevel.CAMPAIGN: TerminationReason.CAMPAIGN_BUDGET_EXHAUSTED,
+    BudgetLevel.SOURCING: TerminationReason.SOURCING_BUDGET_EXHAUSTED,
+    BudgetLevel.COMPANY: TerminationReason.COMPANY_BUDGET_EXHAUSTED,
+    BudgetLevel.COMPANY_SEARCHES: TerminationReason.COMPANY_SEARCH_LIMIT,
+    BudgetLevel.STAGE_SEARCHES: TerminationReason.STAGE_SEARCH_CEILING,
+}

@@ -1,6 +1,6 @@
 # Dentrebair Opportunity Intelligence Engine: build plan
 
-Status: **all decisions approved** (2026-12-08; minimum project value deliberately unset, D-037). **Stack (D-044): the Python app is evolved, not rewritten**; module paths below are Python modules under `src/dentrebair/engine/` and schemas are Pydantic strict models. Nothing of the new pipeline is built yet; Phase 0 starts when the operator authorises it.
+Status: **all decisions approved** (2026-12-08; minimum project value deliberately unset, D-037). **Stack (D-044): the Python app is evolved, not rewritten**; module paths below are Python modules under `src/dentrebair/engine/` and schemas are Pydantic strict models. **Phase 0 (foundation) is built** (2026-12-08): `src/dentrebair/engine/`, migration `012_engine_foundation.sql`, tests in `tests/test_engine_foundation.py`; implementation choices in D-045 (tables prefixed `engine_`, each phase adds its own tables). Phase 1 starts when the operator authorises it.
 Inputs: `PRD.md` (v1.1), `PLAYBOOKS.md`, `AI_GUARDRAILS.md`, `CLAUDE.md`, operator decisions in `docs/decisions.md`,
 CR-001 (`docs/prd-cr-001-cost-optimized-pipeline.md`) and the acceptance-test catalogue (`docs/acceptance-tests.md`).
 
@@ -149,7 +149,7 @@ application, never by a model. Mismatched company or opportunity IDs fail valida
 
 | Phase | Builds | Done when | Depends on |
 |---|---|---|---|
-| 0 Foundation gaps | `engine/` package, strict Pydantic base model, migrations for the new tables, provider interfaces with mocks for Apify and DataForSEO, budget reservation before each paid call on the existing ledger, termination reasons; reuse existing jobs, audit, config and security utilities (D-044) | budget, restart, idempotency and injection tests pass | — |
+| 0 Foundation gaps (**done 2026-12-08**) | `engine/` package, strict Pydantic base model, migrations for the new tables, provider interfaces with mocks for Apify and DataForSEO, budget reservation before each paid call on the existing ledger, termination reasons; reuse existing jobs, audit, config and security utilities (D-044) | budget, restart, idempotency and injection tests pass | — |
 | 1 Source and screen | static archetype registry with Maps search terms (D-030), Apify Maps sourcing and Indeed (D-040), CSV import, identity, dedupe on place ID and domain, homepage fetch, conditional DataForSEO reviews, three-dimension screening (D-043), master configuration and carried-over data | screened companies flow through on fixtures and one live run | 0 |
 | 2 Research and opportunities | evidence store, claims with lens tags, up to 2 research searches, opportunity discovery and merging, gap grading | several independent opportunities per company; zero allowed | 1 |
 | 3 Optional playbook | PB-01, PB-02, PB-06 as research tasks and PB-03, PB-04, PB-05, PB-07 as analysis templates (your prompts merged: D-008), gap-severity router (D-041), task contract, stop rules, 0–1 task in the pilot; prompts versioned in git (editor deferred) | bounded execution proven: limits, early stop, drift and repeat tests pass | 2 |

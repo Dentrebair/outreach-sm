@@ -10,6 +10,7 @@ protected_keys:
   - sending
   - permissions
   - jurisdictions
+  - engine.budgets
 
 models:
   # Tier -> ordered candidates. The first is used; later entries are escalation/fallback.
@@ -231,3 +232,15 @@ monitoring:
       budget_usd: 10            # your Exa credits; counted from the cost Exa reports on each search
       hard_stop: true           # refuse searches that would pass the budget (research stops cleanly)
     # OpenRouter and ReachHunt are measured against their live balances (no budget needed here).
+
+# New pipeline (src/dentrebair/engine, D-042, D-044). Budgets are copied onto each campaign when it is created.
+engine:
+  budgets:
+    company_usd: 0.25          # D-025
+    campaign_usd: 1.00         # research pool: every stage but sourcing (D-025)
+    sourcing_usd: 0.50         # Apify sourcing pool per campaign (D-040)
+    company_searches: 6        # web searches per company (D-042)
+    stage_searches: {screening: 0, research: 2, playbook: 2, verification: 1, buyer: 1}
+  provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)
+  task_attempts: 3             # runs per task before dead letter
+  lease_seconds: 600

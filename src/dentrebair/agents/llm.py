@@ -60,7 +60,11 @@ def validate_output(raw: str, model_cls: type[T], semantic: SemanticValidator | 
     except (json.JSONDecodeError, ValueError) as exc:
         return None, [f"output is not valid JSON: {exc}"]
     try:
-        obj = model_cls.model_validate(data)
+        if model_cls.model_config.get("strict"):
+            # Strict models (engine, D-044) accept enums, dates and UUIDs as strings from JSON input only.
+            obj = model_cls.model_validate_json(json.dumps(data))
+        else:
+            obj = model_cls.model_validate(data)
     except ValidationError as exc:
         return None, [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:15]]
     errors = semantic(obj) if semantic else []

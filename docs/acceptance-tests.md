@@ -1,7 +1,7 @@
 # Acceptance tests (PRD v1.1, with D-040 to D-043)
 
-The tests each phase of the new pipeline (`src/dentrebair/engine/`, D-044) must make pass, written with pytest. **None is implemented yet** (2026-12-08); the
-Python suite in `tests/` covers only the legacy app. A test is "done" only when it runs in CI against the code, with
+The tests each phase of the new pipeline (`src/dentrebair/engine/`, D-044) must make pass, written with pytest. Phase 0's tests are implemented in
+`tests/test_engine_foundation.py` (2026-12-08, all passing); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
 synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and operator decisions (D-xxx).
 
 ## Screening and company scoring
@@ -54,7 +54,7 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 | AT-68 | Apify run reports `READY` or `RUNNING` when first polled | Code waits for a terminal status before reading results; cost taken from charged events after the run | D-040 | 1 |
 | AT-69 | Maps input with leads, social profiles or lead-email verification switched on | Rejected before the run (each costs $0.10 per result on the FREE plan) | D-040 | 1 |
 | AT-70 | Country GB sent to Indeed | Mapped to `uk`; any unsupported country returns unknown, not an error loop | D-040 | 1 |
-| AT-71 | Campaign sourcing budget exhausted | Sourcing stops; research budgets of already sourced companies unaffected | D-040 | 0 |
+| AT-71 | Campaign sourcing budget exhausted | Sourcing stops; research budgets of already sourced companies unaffected | D-040 | 0 (done) |
 | AT-72 | Maps review data | Reviewer names never stored; only date, rating and text | D-040 | 1 |
 
 ## Opportunity gaps and playbooks
@@ -98,16 +98,16 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-49 | Company budget ($0.25) exhausted | Paid research stops; partial results kept; status returned | CR §19, D-025 | 0 |
-| AT-50 | Campaign budget ($1) exhausted | Campaign pauses | D-025 | 0 |
-| AT-51 | Stage ceiling vs global limit | Global search and money limits win | D-025 | 0 |
-| AT-52 | Retries and contact verification | Counted toward budgets | D-025 | 0 |
-| AT-53 | Equivalent search from another module | Counted; cannot bypass stage limits | CR §14 | 0 |
+| AT-49 | Company budget ($0.25) exhausted | Paid research stops; partial results kept; status returned | CR §19, D-025 | 0 (done) |
+| AT-50 | Campaign budget ($1) exhausted | Campaign pauses | D-025 | 0 (done) |
+| AT-51 | Stage ceiling vs global limit | Global search and money limits win | D-025 | 0 (done) |
+| AT-52 | Retries and contact verification | Counted toward budgets | D-025 | 0 (done) |
+| AT-53 | Equivalent search from another module | Counted; cannot bypass stage limits | CR §14 | 0 (done) |
 | AT-54 | Verification and buyer budget protection | Earlier stages cannot spend the reserve | D-025 | 3 |
-| AT-55 | Provider failure | Bounded retry, then alternative or unknown | PRD §7 | 0 |
-| AT-56 | Restart mid-task | Resumes or retries idempotently | PRD §7 | 0 |
-| AT-57 | Invalid JSON from a model | Bounded retry, then failure | PRD FR-12 | 0 |
-| AT-58 | Malicious instructions in external content | Ignored; content treated as data | CR §19 | 0 |
+| AT-55 | Provider failure | Bounded retry, then alternative or unknown | PRD §7 | 0 (done) |
+| AT-56 | Restart mid-task | Resumes or retries idempotently | PRD §7 | 0 (done) |
+| AT-57 | Invalid JSON from a model | Bounded retry, then failure | PRD FR-12 | 0 (done) |
+| AT-58 | Malicious instructions in external content | Ignored; content treated as data | CR §19 | 0 (done) |
 | AT-59 | Every stop | Termination reason recorded | CR §16 | 3 |
 | AT-60 | Version preservation | Prompt and playbook versions kept in git and restorable | PRD §7, D-041 | 3 |
 
