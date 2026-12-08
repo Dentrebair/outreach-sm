@@ -1,7 +1,7 @@
 # New pipeline engine (`src/dentrebair/engine/`)
 
-The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation) is in place;
-no stage logic exists yet. Implementation choices are recorded in D-045.
+The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation) and Phase 1
+(source and screen) are in place. Implementation choices are recorded in D-045 and D-046.
 
 ## Layout
 
@@ -15,7 +15,13 @@ no stage logic exists yet. Implementation choices are recorded in D-045.
 | `tasks.py` | Durable research tasks: idempotent enqueue, leased claims, restart recovery, outcomes. |
 | `untrusted.py` | Screens external text and wraps it as data before it reaches any prompt. |
 | `llm.py` | Structured model calls through the existing OpenRouter gateway, charged to the engine budget. |
-| `providers/` | Interfaces for Places (Apify Maps), Jobs (Apify Indeed), Reviews (DataForSEO) and Search (Exa), plus mocks. Live adapters arrive in Phase 1. |
+| `providers/` | Interfaces for Places (Apify Maps), Jobs (Apify Indeed), Reviews (DataForSEO) and Search (Exa); mocks in `mocks.py`, live adapters in `apify.py`, `dataforseo.py`, `exa.py`. |
+| `registry.yaml`, `registry.py` | Static archetype registry (D-030): 18 industries with Maps search terms, 8 archetypes. Industry assumptions, never company facts. |
+| `identity.py` | Canonical domains, name matching, duplicate and possible-duplicate lookups (AT-10). |
+| `evidence.py` | Evidence records and converters from Maps, Indeed, homepage and reviews. |
+| `sourcing.py` | `source_maps` task (Maps search or place IDs) and CSV import. |
+| `screening.py`, `scoring.py` | `screen` and `screen_followup` tasks; the screening schema, grounding, score, coverage and route. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / work / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -29,6 +35,45 @@ The new tables are:
 
 `budget_ledger` gains engine columns. Engine rows have `scope='engine'` and an `entry` of `reserve`, `release` or
 `actual`, so `SUM(amount)` is always committed spend plus open reservations.
+
+## Tables (migration 013)
+
+- `engine_companies` gains the company record (website, phone, address, city, coordinates, Maps categories, the stored
+  Maps record), the inferred industry and archetypes, and `identity_status` (`confirmed` or `needs_review`).
+- `engine_evidence`: one row per stored excerpt, with source type, URL, publisher, date, retrieval status and a content
+  hash. Reviews keep date, rating and text only.
+- `engine_company_assessments`: versioned screening results with per-dimension scores, the computed score and
+  coverage, the route and notes on anything that could not be collected.
+
+## Source and screen (Phase 1)
+
+1. **Source.** `dentrebair engine source --term "freight forwarder" --city Dubai --country AE --max 5` creates and
+   starts a campaign and queues a Maps search, which is charged to the sourcing pool (about $0.008 per place).
+   `dentrebair engine import FILE --campaign ID` takes a CSV with name and country plus either a place ID or a website
+   whose domain resolves.
+   - Duplicates (same place ID or domain) are linked to the campaign, not created again.
+   - Possible duplicates (same phone, or similar name in the same city) are created as `needs_review` and not screened.
+2. **Screen.** `dentrebair engine work` runs the queue. For each new company the `screen` task collects:
+   - jobs from Indeed, keeping only postings whose employer and location match;
+   - the homepage, where a failed fetch stores nothing;
+   - the lowest-rated Google reviews, only when the company has 10 or more reviews including a 1 or 2 star;
+   - Trustpilot reviews by domain.
+
+   It then makes one model call (`prompts/engine_screening.md`). Screening makes no web search.
+3. **Decide (code).** Each dimension score must cite evidence. Momentum counts only with evidence dated in the last
+   90 days. The score is normalised over the known weights (V20, C20, M15).
+   - Score 60 or more, with viability and complexity known: the company becomes `screened` (research next).
+   - Score below 60: rejected, `deprioritised`.
+   - Viability or complexity unknown, with a cited promising signal: one targeted search in a `screen_followup` task
+     (research stage), then screened again. If still unknown, the company goes to `monitor` with a review date 90
+     days out.
+   - Viability or complexity unknown, with no signal: rejected, `insufficient_evidence`.
+   - Listed as permanently closed: rejected, `inactive`.
+4. `dentrebair engine status` shows spend by stage, task counts and each company's route and score.
+
+Provider credentials: `APIFY_TOKEN`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD`, plus the existing `OPENROUTER_API_KEY`
+and `SEARCH_API_KEY` (Exa). A provider without credentials is left out, and the data it would supply is recorded as
+unknown.
 
 ## Budgets
 
@@ -79,5 +124,9 @@ inside the gateway (`models.max_validation_retries`), then the task ends `failed
 - the state guards;
 - strict-schema behaviour;
 - concurrent reservations.
+
+`tests/test_engine_screening.py` covers acceptance tests AT-01 to AT-11, AT-65 to AT-70 and AT-72. The Apify and
+DataForSEO adapters run against `httpx.MockTransport` with response shapes taken from real responses sampled on
+2026-12-08.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

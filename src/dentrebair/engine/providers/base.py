@@ -69,18 +69,31 @@ class PlaceIds(StrictModel):
     place_ids: list[str] = Field(min_length=1, max_length=50)
 
 
+class OwnerUpdate(StrictModel):
+    published_at: dt.date | None
+    text: str
+
+
 class Place(StrictModel):
     place_id: str
     name: str
     categories: list[str]
+    description: str | None = None
     address: str | None
     city: str | None
     country: str | None
+    latitude: float | None = None
+    longitude: float | None = None
     phone: str | None
     website: str | None
+    maps_url: str | None = None
     rating: float | None
     review_count: int | None
     stars: StarCounts | None
+    review_tags: list[str] = Field(default_factory=list)
+    owner_updates: list[OwnerUpdate] = Field(default_factory=list)
+    permanently_closed: bool = False
+    temporarily_closed: bool = False
     newest_reviews: list[Review] = Field(max_length=5)
     is_mock: bool
 
@@ -99,13 +112,16 @@ class PlacesProvider(Provider, Protocol):
 class JobsRequest(StrictModel):
     company_name: str = Field(min_length=2)
     country: str = Field(min_length=2, max_length=2)
+    city: str | None = None
 
 
 class JobPosting(StrictModel):
     title: str
     employer: str
-    location: str | None
+    location: str | None                # city
+    country: str | None = None
     posted_at: dt.date | None
+    expired: bool = False
     url: str
     description_excerpt: str
     is_mock: bool
@@ -113,6 +129,7 @@ class JobPosting(StrictModel):
 
 class Jobs(StrictModel):
     jobs: list[JobPosting]
+    supported: bool = True              # False: the provider does not cover this country (AT-70)
     is_mock: bool
 
 
@@ -124,6 +141,8 @@ class JobsProvider(Provider, Protocol):
 class ReviewsRequest(StrictModel):
     source: Literal["google_lowest", "trustpilot"]
     place_id: str | None = None
+    latitude: float | None = None       # DataForSEO needs a location even with a place ID (checked live 2026-12-08)
+    longitude: float | None = None
     domain: str | None = None
     limit: int = Field(ge=1, le=50)
 

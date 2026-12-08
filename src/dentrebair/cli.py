@@ -360,6 +360,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--campaign")
     s.set_defaults(fn=cmd_metrics)
 
+    from dentrebair.engine.cli import add_parser as add_engine_parser
+    add_engine_parser(sub)
+
     a = p.parse_args(argv)
     a.fn(a)
 

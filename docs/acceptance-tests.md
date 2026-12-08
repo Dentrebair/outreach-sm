@@ -1,26 +1,26 @@
 # Acceptance tests (PRD v1.1, with D-040 to D-043)
 
 The tests each phase of the new pipeline (`src/dentrebair/engine/`, D-044) must make pass, written with pytest. Phase 0's tests are implemented in
-`tests/test_engine_foundation.py` (2026-12-08, all passing); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
+`tests/test_engine_foundation.py` and Phase 1's in `tests/test_engine_screening.py` (2026-12-08, all passing); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
 synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and operator decisions (D-xxx).
 
 ## Screening and company scoring
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-01 | Company has limited public information | Unknown dimensions stay null; no automatic negative score | CR §19, D-022 | 1 |
-| AT-02 | No dimension assessed | Company score is null, not 0 | D-022 | 1 |
-| AT-03 | Score 65; viability and complexity evidenced | Proceeds to research | CR §19, D-022, D-043 | 1 |
-| AT-04 | Score 55; viability and complexity evidenced | Deprioritised; no further paid research; reason recorded | D-022, D-043 | 1 |
-| AT-05 | Viability or complexity missing, with a specific promising signal | Exactly one targeted search, then research, or monitor/manual review if still missing | D-022, D-043 | 1 |
-| AT-06 | Viability or complexity missing, without a promising signal | Insufficient evidence; stop; reason recorded | D-022, D-043 | 1 |
-| AT-07 | Few or no reviews; plain website | Score unaffected by review count or site quality | CR §3, D-015 | 1 |
-| AT-65 | No dated activity in the last 90 days (no matched jobs, owner updates or recent reviews) | Momentum is null, not low; company can still proceed on viability and complexity | D-043 | 1 |
-| AT-66 | Solution fit, existing expenditure or buyer accessibility offered at screening | Rejected by the schema; assessed later in the opportunity score and ranking | D-043 | 1 |
-| AT-08 | 10+ Maps reviews with at least one 1★ or 2★ | DataForSEO lowest-rated reviews pulled at screening; with no 1★/2★ or fewer than 10 reviews, not pulled | D-015, D-041 | 1 |
-| AT-09 | Any company at screening | Zero web searches; evidence from the Maps record, Indeed, homepage and conditional reviews only | D-041, D-042 | 1 |
-| AT-10 | Duplicate and similarly named companies | Deduplicated by Maps place ID and canonical domain; ambiguous matches to manual review | PRD §7, D-042 | 1 |
-| AT-11 | Invented or unreachable URL | Rejected; never stored as evidence | PRD §7 | 1 |
+| AT-01 | Company has limited public information | Unknown dimensions stay null; no automatic negative score | CR §19, D-022 | 1 (done) |
+| AT-02 | No dimension assessed | Company score is null, not 0 | D-022 | 1 (done) |
+| AT-03 | Score 65; viability and complexity evidenced | Proceeds to research | CR §19, D-022, D-043 | 1 (done) |
+| AT-04 | Score 55; viability and complexity evidenced | Deprioritised; no further paid research; reason recorded | D-022, D-043 | 1 (done) |
+| AT-05 | Viability or complexity missing, with a specific promising signal | Exactly one targeted search, then research, or monitor/manual review if still missing | D-022, D-043 | 1 (done) |
+| AT-06 | Viability or complexity missing, without a promising signal | Insufficient evidence; stop; reason recorded | D-022, D-043 | 1 (done) |
+| AT-07 | Few or no reviews; plain website | Score unaffected by review count or site quality | CR §3, D-015 | 1 (done) |
+| AT-65 | No dated activity in the last 90 days (no matched jobs, owner updates or recent reviews) | Momentum is null, not low; company can still proceed on viability and complexity | D-043 | 1 (done) |
+| AT-66 | Solution fit, existing expenditure or buyer accessibility offered at screening | Rejected by the schema; assessed later in the opportunity score and ranking | D-043 | 1 (done) |
+| AT-08 | 10+ Maps reviews with at least one 1★ or 2★ | DataForSEO lowest-rated reviews pulled at screening; with no 1★/2★ or fewer than 10 reviews, not pulled | D-015, D-041 | 1 (done) |
+| AT-09 | Any company at screening | Zero web searches; evidence from the Maps record, Indeed, homepage and conditional reviews only | D-041, D-042 | 1 (done) |
+| AT-10 | Duplicate and similarly named companies | Deduplicated by Maps place ID and canonical domain; ambiguous matches to manual review | PRD §7, D-042 | 1 (done) |
+| AT-11 | Invented or unreachable URL | Rejected; never stored as evidence | PRD §7 | 1 (done) |
 
 ## Intelligence, evidence and opportunities
 
@@ -50,12 +50,12 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
-| AT-67 | Indeed name search returns jobs from other employers, or from the same name in another region | Discarded; only employer-and-location matches stored as evidence | D-038, D-040 | 1 |
-| AT-68 | Apify run reports `READY` or `RUNNING` when first polled | Code waits for a terminal status before reading results; cost taken from charged events after the run | D-040 | 1 |
-| AT-69 | Maps input with leads, social profiles or lead-email verification switched on | Rejected before the run (each costs $0.10 per result on the FREE plan) | D-040 | 1 |
-| AT-70 | Country GB sent to Indeed | Mapped to `uk`; any unsupported country returns unknown, not an error loop | D-040 | 1 |
+| AT-67 | Indeed name search returns jobs from other employers, or from the same name in another region | Discarded; only employer-and-location matches stored as evidence | D-038, D-040 | 1 (done) |
+| AT-68 | Apify run reports `READY` or `RUNNING` when first polled | Code waits for a terminal status before reading results; cost taken from charged events after the run | D-040 | 1 (done) |
+| AT-69 | Maps input with leads, social profiles or lead-email verification switched on | Rejected before the run (each costs $0.10 per result on the FREE plan) | D-040 | 1 (done) |
+| AT-70 | Country GB sent to Indeed | Mapped to `uk`; any unsupported country returns unknown, not an error loop | D-040 | 1 (done) |
 | AT-71 | Campaign sourcing budget exhausted | Sourcing stops; research budgets of already sourced companies unaffected | D-040 | 0 (done) |
-| AT-72 | Maps review data | Reviewer names never stored; only date, rating and text | D-040 | 1 |
+| AT-72 | Maps review data | Reviewer names never stored; only date, rating and text | D-040 | 1 (done) |
 
 ## Opportunity gaps and playbooks
 

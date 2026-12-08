@@ -1,6 +1,7 @@
 """The only place engine task and company states change (plan §4). Model output never changes state."""
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import psycopg
@@ -18,7 +19,7 @@ TERMINAL_TASK = frozenset(set(TaskStatus) - {T.QUEUED, T.RUNNING})
 
 C = CompanyState
 COMPANY_TRANSITIONS: dict[CompanyState, frozenset[CompanyState]] = {
-    C.NEW: frozenset({C.SCREENED, C.REJECTED}),
+    C.NEW: frozenset({C.SCREENED, C.MONITOR, C.REJECTED}),        # new -> monitor: still unevidenced after the targeted search (D-046)
     C.SCREENED: frozenset({C.RESEARCHED, C.MONITOR, C.REJECTED}),
     C.RESEARCHED: frozenset({C.MONITOR, C.REJECTED}),
     C.MONITOR: frozenset({C.SCREENED}),
@@ -49,13 +50,13 @@ def audit(conn: psycopg.Connection, actor: str, action: str, target_type: str, t
 
 
 def transition_company(conn: psycopg.Connection, company_id: str, target: CompanyState, *, actor: str,
-                       reason: CompanyReason | None = None) -> None:
+                       reason: CompanyReason | None = None, review_on: dt.date | None = None) -> None:
     row = conn.execute("SELECT state FROM engine_companies WHERE id=%s FOR UPDATE", (company_id,)).fetchone()
     if row is None:
         raise InvalidTransition(f"company {company_id} not found")
     current = CompanyState(row["state"])
     check_company(current, target, reason)
-    conn.execute("UPDATE engine_companies SET state=%s, termination_reason=%s, updated_at=now() WHERE id=%s",
-                 (target.value, reason.value if reason else None, company_id))
+    conn.execute("UPDATE engine_companies SET state=%s, termination_reason=%s, review_on=%s, updated_at=now() WHERE id=%s",
+                 (target.value, reason.value if reason else None, review_on if target == C.MONITOR else None, company_id))
     audit(conn, actor, "engine:company_state", "engine_company", company_id,
           {"from": current.value, "to": target.value, "reason": reason.value if reason else None})

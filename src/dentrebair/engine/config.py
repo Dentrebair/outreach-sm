@@ -24,8 +24,34 @@ class BudgetDefaults(StrictModel):
         return self
 
 
+DIMENSIONS = ("commercial_viability", "operational_complexity", "momentum")
+
+
+class ScreeningConfig(StrictModel):
+    weights: dict[str, int]
+    required: list[str]
+    proceed_score: Decimal = Field(ge=0, le=100)
+    min_coverage: Decimal = Field(ge=0, le=1)
+    momentum_window_days: int = Field(ge=1)
+    monitor_review_days: int = Field(ge=1)
+    google_reviews_min_count: int = Field(ge=0)
+    model_tier: str
+    max_tokens: int = Field(ge=200)
+    homepage_chars: int = Field(ge=500)
+    indeed_limit: int = Field(ge=1, le=50)
+
+    @model_validator(mode="after")
+    def _dimensions(self) -> "ScreeningConfig":
+        if set(self.weights) != set(DIMENSIONS) or any(w <= 0 for w in self.weights.values()):
+            raise ValueError(f"screening weights must be positive and cover exactly {DIMENSIONS} (D-043)")
+        if not set(self.required) <= set(DIMENSIONS):
+            raise ValueError("required dimensions must be screening dimensions")
+        return self
+
+
 class EngineConfig(StrictModel):
     budgets: BudgetDefaults
+    screening: ScreeningConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)

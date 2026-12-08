@@ -244,3 +244,15 @@ engine:
   provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)
   task_attempts: 3             # runs per task before dead letter
   lease_seconds: 600
+  screening:                   # D-043; thresholds configurable (CR-001 §3)
+    weights: {commercial_viability: 20, operational_complexity: 20, momentum: 15}
+    required: [commercial_viability, operational_complexity]
+    proceed_score: 60
+    min_coverage: 0.70
+    momentum_window_days: 90
+    monitor_review_days: 90
+    google_reviews_min_count: 10   # D-041: pull lowest-rated Google reviews only with 10+ reviews and a 1 or 2 star
+    model_tier: light
+    max_tokens: 1800
+    homepage_chars: 6000
+    indeed_limit: 10

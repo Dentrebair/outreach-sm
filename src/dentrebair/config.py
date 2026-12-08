@@ -53,6 +53,11 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://localhost/dentrebair"
 
+    # New pipeline providers (D-040, D-039). Sent as headers only, never in URLs.
+    apify_token: SecretStr | None = None
+    dataforseo_login: str | None = None
+    dataforseo_password: SecretStr | None = None
+
     # Email enrichment: disabled | reachhunt | mock (mock is for development and never eligible for live sending)
     enrichment_provider: str = "disabled"
     reachhunt_api_key: SecretStr | None = None

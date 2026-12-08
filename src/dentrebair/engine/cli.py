@@ -1,0 +1,120 @@
+"""`dentrebair engine ...`: source, import, work and status for the new pipeline (Phase 1). Nothing here sends."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from dentrebair.config import get_policy
+
+
+def _runtime(db):
+    from dentrebair.engine.runtime import build_engine
+    from dentrebair.telemetry.usage import UsageRecorder
+    return build_engine(db, usage=UsageRecorder(db, get_policy()))
+
+
+def _campaign(db, cfg, a) -> str:
+    from dentrebair.engine.repo import create_campaign
+    from dentrebair.engine.tasks import start_campaign
+    if a.campaign:
+        return a.campaign
+    cid = create_campaign(db, a.name or f"{a.term} in {a.city}", cfg, actor=a.actor)
+    start_campaign(db, cid, a.actor)
+    return cid
+
+
+def cmd_source(a) -> None:
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.sourcing import maps_search_task
+    from dentrebair.engine.tasks import enqueue
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    cid = _campaign(db, EngineConfig.load(), a)
+    tid, created = enqueue(db, maps_search_task(cid, term=a.term, city=a.city, country=a.country, max_places=a.max))
+    print(json.dumps({"campaign": cid, "task": tid, "created": created}, indent=2))
+
+
+def cmd_import(a) -> None:
+    from dentrebair.engine.sourcing import import_csv
+    from dentrebair.persistence.db import get_db
+    report = import_csv(get_db(), a.campaign, Path(a.file).read_text(encoding="utf-8"))
+    print(json.dumps(report.__dict__, indent=2))
+
+
+def cmd_work(a) -> None:
+    from dentrebair.engine.tasks import recover_stale, run_one
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    rt = _runtime(db)
+    print("providers:", json.dumps(rt.providers))
+    recovered = recover_stale(db, rt.budget)
+    if recovered:
+        print(f"recovered {len(recovered)} stale task(s)")
+    for _ in range(a.max_tasks):
+        out = run_one(db, rt.gateway, rt.handlers, lease_seconds=rt.cfg.lease_seconds, campaign_id=a.campaign)
+        if out is None:
+            print("queue empty")
+            return
+        tid, status = out
+        t = db.one("SELECT kind, termination_reason, result, last_error FROM engine_research_tasks WHERE id=%s", (tid,))
+        summary = {k: v for k, v in (t["result"] or {}).items() if k not in ("notes",)}
+        print(f"{t['kind']:<16} {status.value:<14} {t['termination_reason'] or '':<22} {json.dumps(summary, default=str)[:300]}")
+        if t["last_error"] and status.value != "completed":
+            print(f"  error: {t['last_error'][:300]}")
+    print(f"stopped after {a.max_tasks} tasks")
+
+
+def cmd_status(a) -> None:
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    camps = db.all("SELECT * FROM engine_research_campaigns WHERE (%s::uuid IS NULL OR id=%s::uuid) ORDER BY created_at DESC LIMIT 5",
+                   (a.campaign, a.campaign))
+    for k in camps:
+        spent = {r["stage"]: float(r["s"]) for r in db.all(
+            "SELECT stage, SUM(amount) AS s FROM budget_ledger WHERE scope='engine' AND kind='cost_usd' AND engine_campaign_id=%s "
+            "GROUP BY stage", (k["id"],))}
+        tasks = {r["status"]: r["n"] for r in db.all(
+            "SELECT status, count(*) AS n FROM engine_research_tasks WHERE campaign_id=%s GROUP BY status", (k["id"],))}
+        print(f"\n{k['name']} ({k['id']}) {k['status']}{' - ' + k['pause_reason'] if k['pause_reason'] else ''}")
+        print(f"  spend by stage (USD): {json.dumps(spent)}; research pool {k['budget_usd']}, sourcing pool {k['sourcing_budget_usd']}")
+        print(f"  tasks: {json.dumps(tasks)}")
+        rows = db.all(
+            "SELECT c.name, c.state, c.termination_reason, c.identity_status, c.industry, a.score, a.coverage, a.route "
+            "FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
+            "LEFT JOIN LATERAL (SELECT * FROM engine_company_assessments x WHERE x.company_id=c.id ORDER BY version DESC LIMIT 1) a ON TRUE "
+            "WHERE cc.campaign_id=%s ORDER BY a.score DESC NULLS LAST, c.name", (k["id"],))
+        for r in rows:
+            score = "-" if r["score"] is None else f"{r['score']}"
+            print(f"  {r['name'][:40]:<40} {r['state']:<9} {r['route'] or '':<22} score {score:<5} cov {r['coverage'] or '-'} "
+                  f"{r['termination_reason'] or ''} {'(identity: review)' if r['identity_status'] != 'confirmed' else ''}")
+
+
+def add_parser(sub: argparse._SubParsersAction) -> None:
+    e = sub.add_parser("engine", help="new pipeline: source, import, work, status (Phase 1: source and screen)")
+    es = e.add_subparsers(dest="engine_cmd", required=True)
+    s = es.add_parser("source", help="queue a Google Maps search (creates and starts a campaign unless --campaign is given)")
+    s.add_argument("--term", required=True)
+    s.add_argument("--city", required=True)
+    s.add_argument("--country", required=True, help="two-letter code, e.g. AE")
+    s.add_argument("--max", type=int, default=5, help="places to read (each about $0.01)")
+    s.add_argument("--campaign")
+    s.add_argument("--name")
+    s.add_argument("--actor", default="cli-operator")
+    s.set_defaults(fn=cmd_source)
+    s = es.add_parser("import", help="import companies from CSV (name, country, website | place_id, city, phone)")
+    s.add_argument("file")
+    s.add_argument("--campaign", required=True)
+    s.set_defaults(fn=cmd_import)
+    s = es.add_parser("work", help="run queued tasks until the queue is empty")
+    s.add_argument("--campaign")
+    s.add_argument("--max-tasks", type=int, default=50)
+    s.set_defaults(fn=cmd_work)
+    s = es.add_parser("status", help="campaign spend, tasks and screened companies")
+    s.add_argument("--campaign")
+    s.set_defaults(fn=cmd_status)
+
+
+if __name__ == "__main__":
+    sys.exit("run as: dentrebair engine ...")
