@@ -1,6 +1,8 @@
 """Stage 3 deterministic qualification: regression scenarios 2-9 plus scope-maths properties."""
 from __future__ import annotations
 
+from dentrebair.schemas.campaign import CampaignParams
+
 import itertools
 import random
 
@@ -127,10 +129,14 @@ def test_scenario_3_resolution_evidence_overrides_current_label(policy):
     assert r.decision == Decision.REJECT
 
 
-def test_scenario_3_old_evidence_fails_recency(policy):
-    r = decide(policy, world(0.9, evidence={"E1": ev(age_days=900)}))
-    assert r.decision == Decision.REJECT
-    assert any("older than" in x for x in r.reasons)
+def test_old_evidence_still_qualifies_but_ranks_after_recent(policy):
+    """The window (365 in this world, 30 by default) ranks; it never rejects a current, verified problem."""
+    old = decide(policy, world(0.9, evidence={"E1": ev(age_days=900)}))
+    new = decide(policy, world(0.9, evidence={"E1": ev(age_days=10)}))
+    assert old.decision == new.decision == Decision.QUALIFIED
+    assert new.priority >= 1.0 > old.priority                 # every recent-evidence company comes first
+    gate = next(g for g in old.gates if g.name == "sufficient_evidence")
+    assert gate.passed and "ranked after" in gate.reason
 
 
 def test_historical_evidence_cannot_support_current_challenge(policy):
@@ -138,8 +144,9 @@ def test_historical_evidence_cannot_support_current_challenge(policy):
     assert r.decision == Decision.REJECT
 
 
-def test_undated_evidence_requires_review(policy):
-    assert decide(policy, world(0.9, evidence={"E1": ev(age_days=None)})).decision == Decision.REVIEW_REQUIRED
+def test_undated_evidence_qualifies_in_second_tier(policy):
+    r = decide(policy, world(0.9, evidence={"E1": ev(age_days=None)}))
+    assert r.decision == Decision.QUALIFIED and r.priority < 1.0
 
 
 def test_unverified_quote_cannot_establish_challenge(policy):
@@ -298,3 +305,24 @@ def test_low_credibility_with_optimistic_below_threshold_is_rejected_not_reviewe
     r = decide(policy, world(0, f1_range=(0.05, 0.12, 0.35), credibility=Level.LOW))
     assert r.scope.optimistic_pct <= 50
     assert r.decision == Decision.REJECT and any("optimistic" in x for x in r.reasons)
+
+
+def test_no_date_limit_counts_old_and_undated_evidence(policy):
+    """Small businesses get few reviews: with no window (the default), age alone never rejects; resolved problems still do."""
+    for age in (900, None):
+        w = world(0.9, evidence={"E1": ev(age_days=age)})
+        w.recency_days = None
+        r = decide(policy, w)
+        gate = next(g for g in r.gates if g.name == "sufficient_evidence")
+        assert gate.passed and "no date limit" in gate.reason, gate.reason
+        assert r.decision == Decision.QUALIFIED, r.reasons
+    w = world(0.9, evidence={"E1": ev(age_days=900, temporal=TemporalStatus.RESOLVED)})
+    w.recency_days = None
+    assert decide(policy, w).decision == Decision.REJECT
+
+
+def test_campaign_default_prefers_30_days():
+    from dentrebair.orchestrator.master_config import MasterConfig
+    assert CampaignParams(industry="x").evidence_recency_days == 30
+    assert MasterConfig().research_days == 30 and MasterConfig().timeframe() == "prefer evidence from the last 30 days"
+    assert MasterConfig(research_days="").timeframe() == "no date preference"

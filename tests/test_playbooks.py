@@ -289,3 +289,73 @@ def test_playbook_pages_generate_review_confirm_and_preview(db, settings, policy
     assert "PAUSED" in client.get("/playbooks").text
     prospect_page = client.get(f"/prospects/{pid}").text
     assert "alternative design" in prospect_page and "Playbook" in prospect_page
+
+
+# ---------------------------------------------------------------- research focus, length, categories, master config
+def test_playbook_email_length_is_checked_by_code_and_told_to_the_writer(db, settings, policy):
+    llm = gateway(playbook_selector=pick("P1"))
+    rt, cid, pid = setup(db, settings, policy, llm)
+    pbk.create_playbook(rt, "Short", {**OPS, "email_min_words": 40, "email_max_words": 60}, "op")
+    assert Orchestrator(rt).process_prospect(pid) == S.DRAFT_NEEDS_OPERATOR       # the scripted email is ~90 words
+    assert "the body must be 40-60 words" in systems(llm, "outreach_drafter")
+    ev = db.one("SELECT evaluation::text AS e FROM messages")["e"]
+    assert "must be 40-60" in ev
+
+
+@pytest.mark.parametrize("lo,hi", [(30, 80), (50, 170), (50, 55), (60, None)])
+def test_playbook_email_length_must_stay_in_bounds(db, settings, policy, lo, hi):
+    rt, _, _ = setup(db, settings, policy, gateway())
+    with pytest.raises(pbk.PlaybookError, match="email length"):
+        pbk.create_playbook(rt, "x", {**OPS, "email_min_words": lo, "email_max_words": hi}, "op")
+
+
+def test_research_is_told_what_every_active_playbook_looks_for(db, settings, policy):
+    llm = gateway(playbook_selector=pick("P1"))
+    rt, cid, pid = setup(db, settings, policy, llm)
+    pbk.create_playbook(rt, "Triggers", {**OPS, "research_focus": "- TRIGGER-FOCUS: new branches and hiring for admin roles"}, "op")
+    pbk.create_playbook(rt, "Leakage", {**FIN, "research_focus": "- LEAK-FOCUS: reviews about unanswered enquiries"}, "op")
+    Orchestrator(rt).process_prospect(pid)
+    for worker in ("research_planner", "investigator"):
+        user = next(c["user"] for c in llm.calls if c["worker"] == worker)
+        assert "TRIGGER-FOCUS" in user and "LEAK-FOCUS" in user
+
+
+def test_a_company_that_does_not_qualify_still_gets_a_playbook_category(db, settings, policy):
+    from tests.test_pipeline import investigator
+    llm = gateway(investigator=investigator(operational=False), playbook_selector=lambda u: {
+        "playbook": "P1", "reason": "diagnostic fit", "challenge_refs": []})
+    rt, cid, pid = setup(db, settings, policy, llm)
+    pid_pb = pbk.create_playbook(rt, "Diagnostic", OPS, "op")
+    assert Orchestrator(rt).process_prospect(pid) == S.REJECTED
+    sel = next(c for c in llm.calls if c["worker"] == "playbook_selector")
+    assert "(none: categorise the company" in sel["user"] and "Other findings" in sel["user"]
+    assert str(rt.repo.get_prospect(pid)["playbook_version_id"]) == pbk.current_version(db, pid_pb).id
+    row = rt.repo.list_prospects(cid)[0]
+    assert (row["playbook_name"], row["playbook_reason"]) == ("Diagnostic", "diagnostic fit")
+    from dentrebair.persistence.excel import build_workbook
+    ws = build_workbook(rt, cid)["Companies"]
+    header = [c.value for c in ws[1]]
+    assert ws.cell(2, header.index("Playbook") + 1).value == "Diagnostic v1"
+
+
+def test_generated_playbook_keeps_length_and_research_focus(db, settings, policy):
+    rt, _, _ = setup(db, settings, policy, gateway(playbook_builder={
+        **built(), "research_focus": "- complaints about delays on Reddit", "email_min_words": 50, "email_max_words": 80}))
+    v = pbk.current_version(db, pbk.confirm_draft(rt, pbk.generate_draft(rt, INSTRUCTION, "op"), "op"))
+    assert (v.word_range, v.research_focus) == ((50, 80), "- complaints about delays on Reddit")
+
+
+def test_master_configuration_prefills_campaigns_and_reaches_scope_design(db, settings, policy):
+    llm = gateway()
+    rt, cid, pid = setup(db, settings, policy, llm)
+    client = TestClient(create_app(rt))
+    assert "Master configuration" in client.get("/playbooks").text
+    token = client.cookies.get("csrf")
+    form = {"csrf": token, "target_countries": "All countries", "industries": "All relevant industries", "company_size": "1-50 employees",
+            "research_days": "30", "services_offered": "SERVICES-X: AI automation and integration", "companies_per_campaign": "20"}
+    assert client.post("/playbooks/config", data=form, follow_redirects=False).status_code == 303
+    assert client.post("/playbooks/config", data={**form, "research_days": "3"}).status_code == 400
+    page = client.get("/campaigns/new").text
+    assert 'value="All relevant industries"' in page and 'name="geography" value=""' in page and 'value="30"' in page
+    Orchestrator(rt).process_prospect(pid)
+    assert "SERVICES-X" in next(c["user"] for c in llm.calls if c["worker"] == "solution_designer")

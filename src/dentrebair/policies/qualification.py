@@ -11,6 +11,10 @@ Decision rules (spec section 3C):
 
 The threshold comparison is strict (>), so exactly 50% never qualifies. The priority score is
 computed only after the decision and can never change it.
+
+The recency window is a preference, not a gate: a current, verified problem qualifies whatever the age of its evidence,
+but only evidence inside the window earns the +1 priority tier, so every company with recent evidence is handled before
+any company whose evidence is older or undated.
 """
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ class QualificationInput:
     process: ProcessModel
     solution: SolutionDesign
     evidence: dict[str, EvidenceRecord]
-    recency_days: int
+    recency_days: int | None          # None: no date limit
     threshold: float
     has_seasonal_signal: bool = False
     today: date | None = None
@@ -77,13 +81,13 @@ def qualify(inp: QualificationInput, policy: PolicyConfig) -> QualificationResul
     cited = [ev[r] for r in ch.evidence_refs if r in ev and ev[r].usable]
     current = [e for e in cited if e.temporal_status not in (TemporalStatus.HISTORICAL, TemporalStatus.RESOLVED)]
     recent = [e for e in current if e.is_recent(inp.recency_days, inp.today)]
-    undated = [e for e in current if e.observed_date is None]
+    fresh = bool(recent)
     if recent:
-        g = _gate("sufficient_evidence", True, f"{len(recent)} verified item(s) within {inp.recency_days} days")
-    elif undated:
-        g = _gate("sufficient_evidence", False, "verified evidence exists but its date is unknown; recency unproven", review=True)
+        g = _gate("sufficient_evidence", True, f"{len(recent)} verified item(s)"
+                  + (f" within {inp.recency_days} days" if inp.recency_days else " (no date limit)"))
     elif current:
-        g = _gate("sufficient_evidence", False, f"verified evidence is older than {inp.recency_days} days")
+        g = _gate("sufficient_evidence", True, f"{len(current)} verified item(s), none dated within {inp.recency_days} days: "
+                  "qualifies, ranked after companies with recent evidence")
     else:
         g = _gate("sufficient_evidence", False, "no verified, current evidence for the challenge")
     gates.append(g)
@@ -183,7 +187,8 @@ def qualify(inp: QualificationInput, policy: PolicyConfig) -> QualificationResul
         w = policy.get("qualification.priority_weights")
         ev_strength = sum(e.confidence for e in cited) / len(cited) if cited else 0.0
         urgency = 1.0 if inp.has_seasonal_signal else 0.5
-        priority = round(w["scope"] * (scope.conservative_pct or 0) / 100 + w["evidence"] * ev_strength + w["urgency"] * urgency, 4)
+        priority = round(w["scope"] * (scope.conservative_pct or 0) / 100 + w["evidence"] * ev_strength + w["urgency"] * urgency
+                         + (1.0 if fresh else 0.0), 4)      # recent-evidence tier first (weights sum to 1)
 
     return QualificationResult(challenge_ref=ch.ref, decision=decision, reasons=reasons, gates=gates, scope=scope,
                                algorithm=algorithm, redundant_components=redundant, priority=priority)

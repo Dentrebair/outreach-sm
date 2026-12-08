@@ -23,7 +23,7 @@ HEADER_FONT = Font(bold=True, color="FFFFFF")
 
 SHEETS = {
     "Companies": ["Company name", "Website", "LinkedIn", "Geography", "Industry", "Size", "Growth signals", "Priority", "Status",
-                  "Status reason"],
+                  "Status reason", "Playbook", "Why this playbook"],
     "Opportunities": ["Company", "Challenge", "Evidence URLs", "Process", "Root cause", "Second-order effects", "Simplification",
                       "Algorithm applicability", "Automation scope (central %)", "Automation scope (conservative %)", "Solution",
                       "Outcomes", "Qualification", "Qualification reasons"],
@@ -58,7 +58,8 @@ def build_workbook(rt, campaign_id: str) -> Workbook:
         signals = "; ".join(f"{s.get('type')}: {s.get('summary')}" for s in p["growth_signals"] or [])
         ws["Companies"].append([p["company_name"], p["website"], p["company_linkedin"], p["geography"] or p["country"], p["industry"],
                                 p["size_estimate"], signals, float(p["priority"]) if p["priority"] is not None else None,
-                                p["state"], p["status_reason"]])
+                                p["state"], p["status_reason"],
+                                f"{p['playbook_name']} v{p['playbook_version']}" if p.get("playbook_name") else None, p.get("playbook_reason")])
 
         ev = {e["ref"]: e for e in rt.repo.list_evidence(str(p["id"]))}
         for o in rt.repo.opportunities_for(str(p["id"])):

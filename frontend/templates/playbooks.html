@@ -6,6 +6,23 @@ agent picks the active playbook whose scenarios fit it best, designs two differe
 stronger one. Qualification (&gt; 50%), evidence checks, length limits and your approval still apply to every email.</p>
 <p><a href="/playbooks/new"><button>New playbook</button></a></p>
 
+<details class="card" id="config"><summary><b>Master configuration</b> <span class="muted">· {{ cfg.target_countries }} · {{ cfg.industries }} · {{ cfg.company_size }} ·
+{{ cfg.timeframe() }} · {{ cfg.companies_per_campaign }} companies per campaign</span></summary>
+<form method="post" action="/playbooks/config"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="grid">
+<div><label>Target countries</label><input type="text" name="target_countries" value="{{ cfg.target_countries }}"></div>
+<div><label>Industries</label><input type="text" name="industries" value="{{ cfg.industries }}"></div>
+<div><label>Company size</label><input type="text" name="company_size" value="{{ cfg.company_size }}"></div>
+<div><label>Preferred evidence age (days)</label><input type="number" name="research_days" value="{{ cfg.research_days or '' }}" min="7" max="1825" placeholder="No preference"></div>
+<div><label>Companies to research per campaign</label><input type="number" name="companies_per_campaign" value="{{ cfg.companies_per_campaign }}" min="1" max="500"></div>
+</div>
+<label>Services offered</label><textarea name="services_offered" rows="2">{{ cfg.services_offered }}</textarea>
+<p class="muted">New campaigns are prefilled from this. Services offered are given to the playbook builder and the scope-design
+step so proposals stay within what Dentrebair sells. Countries are still subject to the country rules in config
+(for example Germany is blocked and some countries need review). Preferred evidence age ranks companies: those with evidence this recent
+are handled first; older or undated evidence still qualifies.</p>
+<p><button class="secondary">Save configuration</button></p></form></details>
+
 {% if pending %}<div class="card"><b>Waiting for your review</b><ul>{% for d in pending %}
 <li><a href="/playbooks/drafts/{{ d.id }}">{{ d.instructions[:140] }}{% if d.instructions|length > 140 %}…{% endif %}</a> <span class="muted">{{ d.created_at.strftime('%m-%d %H:%M') }}</span></li>{% endfor %}</ul></div>{% endif %}
 

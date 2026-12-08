@@ -124,7 +124,11 @@ class Repo:
 
     def list_prospects(self, campaign_id: str, states: list[str] | None = None) -> list[dict]:
         sql = ("SELECT p.*, c.name AS company_name, c.website, c.domain, c.country, c.linkedin_url AS company_linkedin, "
-               "c.industry, c.geography, c.size_estimate, c.identity_verified FROM prospects p JOIN companies c ON c.id=p.company_id "
+               "c.industry, c.geography, c.size_estimate, c.identity_verified, pb.name AS playbook_name, pv.version AS playbook_version, "
+               "(SELECT a.payload->>'reason' FROM artifacts a WHERE a.prospect_id=p.id AND a.kind='playbook_choice' "
+               " ORDER BY a.version DESC LIMIT 1) AS playbook_reason "
+               "FROM prospects p JOIN companies c ON c.id=p.company_id "
+               "LEFT JOIN playbook_versions pv ON pv.id=p.playbook_version_id LEFT JOIN playbooks pb ON pb.id=pv.playbook_id "
                "WHERE p.campaign_id=%s")
         params: list[Any] = [campaign_id]
         if states:

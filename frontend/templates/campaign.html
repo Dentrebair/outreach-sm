@@ -26,8 +26,8 @@
 <h2>Parameters</h2><pre>{{ c.params | tojson(indent=2) }}</pre>
 <h2>Pipeline</h2>
 <p>{% for r in counts %}<a href="?state={{ r.state }}" class="badge">{{ r.state }} {{ r.n }}</a> {% endfor %} {% if filter_state %}<a href="?">clear filter</a>{% endif %}</p>
-<table><tr><th>Company</th><th>Website</th><th>State</th><th>Priority</th><th>Reason</th><th>Updated</th></tr>
+<table><tr><th>Company</th><th>Website</th><th>State</th><th>Playbook</th><th>Priority</th><th>Reason</th><th>Updated</th></tr>
 {% for p in prospects %}<tr><td><a href="/prospects/{{ p.id }}">{{ p.company_name }}</a></td><td>{{ p.website or '' }}</td><td>{{ p.state }}</td>
-<td>{{ '%.3f' % p.priority if p.priority is not none else '' }}</td><td>{{ (p.status_reason or '')[:220] }}</td><td>{{ p.updated_at.strftime('%m-%d %H:%M') }}</td></tr>
-{% else %}<tr><td colspan="6" class="muted">No prospects.</td></tr>{% endfor %}</table>
+<td>{% if p.playbook_name %}{{ p.playbook_name }}{% elif p.playbook_reason %}<span class="muted">none fits</span>{% endif %}</td><td>{{ '%.3f' % p.priority if p.priority is not none else '' }}{% if p.priority is not none %}<br><span class="muted">{{ 'recent evidence' if p.priority >= 1 else 'older evidence' }}</span>{% endif %}</td><td>{{ (p.status_reason or '')[:220] }}</td><td>{{ p.updated_at.strftime('%m-%d %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">No prospects.</td></tr>{% endfor %}</table>
 {% endblock %}

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from dentrebair.agents.base import run_worker
 from dentrebair.agents.investigation.stage import knowledge_hints
+from dentrebair.agents.investigation.research import plan_queries
 from dentrebair.agents.llm import WorkerFailed
 from dentrebair.integrations.search.base import SearchQuery
 from dentrebair.integrations.search.fetch import registrable_domain
@@ -52,7 +53,9 @@ def discover(rt, campaign: dict, actor: str = "system", search: bool = True) -> 
                        f"Companies still needed: {needed}\n\nValidated research hints (not evidence):\n"
                        f"{knowledge_hints(rt, params.industry, ['research_strategy', 'source_type'])}")
             plan = run_worker(rt, "discovery_query_planner", payload, SearchQueryPlan, budget).output
-            queries = list(dict.fromkeys(plan.queries))
+            queries, skipped = plan_queries(plan.queries, "", skip_terms=list(rt.policy.get("research.skip_query_terms") or []),
+                                            similarity=1.0)   # places and industries differ by one word: only exact rewordings are repeats
+            stats["skipped_queries"] = len(skipped)
             country = _country(params)
 
             def _search(q: str):
@@ -105,7 +108,8 @@ def discover(rt, campaign: dict, actor: str = "system", search: bool = True) -> 
                     company_id, _ = rt.repo.upsert_company(name=cand.name, website=website, linkedin_url=cand.linkedin_url,
                                                            country=cand.country or _country(params),
                                                            geography=", ".join(params.geography), industry=params.industry)
-                    elsewhere = rt.repo.company_investigated_elsewhere(company_id, cid, params.evidence_recency_days)
+                    elsewhere = rt.repo.company_investigated_elsewhere(
+                        company_id, cid, int(rt.policy.get("research.reinvestigate_after_days", 365)))
                     pid, created = rt.repo.add_prospect(cid, company_id, S.NEW.value, [s.model_dump(mode="json") for s in cand.signals])
                     if not created:
                         stats["duplicates"] += 1

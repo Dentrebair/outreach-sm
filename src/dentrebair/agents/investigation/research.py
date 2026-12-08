@@ -37,6 +37,55 @@ def classify_source(url: str, company_domain: str | None) -> str:
     return "other"
 
 
+_STOP = {"the", "a", "an", "and", "or", "of", "for", "in", "on", "at", "to", "with", "by", "from", "about", "is", "are",
+         "its", "their", "company", "business", "inc", "ltd", "llc", "pvt", "private", "limited"}
+
+
+def _query_shape(query: str, company: str) -> tuple[frozenset[str], frozenset[str]]:
+    """(site filters, topic words) of a query: the company's name and filler words removed, plurals folded."""
+    sites = frozenset(m.lower().rstrip("/") for m in re.findall(r"site:(\S+)", query, re.IGNORECASE))
+    text = re.sub(r"site:\S+", " ", query.lower())
+    name = {w for w in re.findall(r"[a-z0-9]+", company.lower())}
+    words = set()
+    for w in re.findall(r"[a-z0-9]+", text):
+        if w in _STOP or w in name:
+            continue
+        words.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return sites, frozenset(words)
+
+
+def plan_queries(candidates: list[str], company: str, *, already_run: list[str] = (), skip_terms: list[str] = (),
+                 similarity: float = 0.6) -> tuple[list[str], list[str]]:
+    """Drop queries that would waste a search: ones about skipped topics (news, press, funding: small businesses rarely
+    appear there) and near-repeats of a query already kept or already run. Two queries are near-repeats when they filter
+    the same sites and their topic words overlap by `similarity` or more (Jaccard). Returns (kept, dropped)."""
+    skip = [re.compile(rf"\b{re.escape(t.lower())}\b") for t in skip_terms if t.strip()]
+    seen = [_query_shape(q, company) for q in already_run]
+    kept, dropped = [], []
+    for q in candidates:
+        q = " ".join(q.split())
+        if not q:
+            continue
+        if any(rx.search(q.lower()) for rx in skip):
+            dropped.append(q)
+            continue
+        sites, words = _query_shape(q, company)
+        dup = False
+        for s2, w2 in seen:
+            if s2 != sites:
+                continue
+            union = words | w2
+            if not union or len(words & w2) / len(union) >= similarity:
+                dup = True
+                break
+        if dup:
+            dropped.append(q)
+            continue
+        seen.append((sites, words))
+        kept.append(q)
+    return kept, dropped
+
+
 def run_searches(tools: ToolBox, queries: list[str], budget: Budget, country: str | None = None,
                  count: int = 8) -> list[SearchResult]:
     seen: set[str] = set()

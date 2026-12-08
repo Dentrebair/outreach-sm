@@ -33,15 +33,17 @@ def _norm_url(u: str) -> str:
 
 def check_draft(draft: EmailDraft, *, allowed_urls: set[str], valid_refs: set[str], solution_names: set[str],
                 supported_text: str, company_name: str, policy: PolicyConfig,
-                estimate_numbers: set[str] | None = None) -> list[RuleViolation]:
-    """allowed_urls: URLs of verified, current evidence; supported_text: evidence excerpts + outcome text."""
+                estimate_numbers: set[str] | None = None, word_range: tuple[int, int] | None = None) -> list[RuleViolation]:
+    """allowed_urls: URLs of verified, current evidence; supported_text: evidence excerpts + outcome text.
+    word_range: a playbook's own body length (validated to 40-160 words when the playbook was saved)."""
     from dentrebair.execution.render import IMAGE_MARKER, plain_body
     cfg = policy.get("outreach")
+    lo, hi = word_range or (cfg["min_words"], cfg["max_words"])
     v: list[RuleViolation] = []
     text = plain_body(draft.body)
     wc = word_count(text)
-    if not cfg["min_words"] <= wc <= cfg["max_words"]:
-        v.append(RuleViolation(rule="length", detail=f"body has {wc} words; must be {cfg['min_words']}-{cfg['max_words']}"))
+    if not lo <= wc <= hi:
+        v.append(RuleViolation(rule="length", detail=f"body has {wc} words; must be {lo}-{hi}"))
 
     subj = draft.subject.strip()
     if not 3 <= len(subj) <= cfg["subject_max_chars"]:

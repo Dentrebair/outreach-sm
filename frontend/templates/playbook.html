@@ -14,12 +14,14 @@
 {{ section('Automation scope', v.scope_instructions) }}
 {{ section('Email', v.email_instructions) }}
 {{ section('Image', v.image_instructions) }}
+{{ section('Research focus', v.research_focus) }}
+<h3>Email length</h3><p>{{ (v.email_min_words ~ '–' ~ v.email_max_words ~ ' words') if v.email_min_words else 'Default (' ~ words ~ ' words)' }}</p>
 </div>
 
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="playbook_id" value="{{ pb.id }}">
 <label>Change this playbook</label>
-<textarea name="instructions" rows="6" required>{{ instructions }}</textarea>
+<textarea name="instructions" rows="14" required>{{ instructions }}</textarea>
 <p class="muted">Edit your instruction and generate. You review the new version before it replaces v{{ v.version }}.</p>
 <p><button class="secondary">Generate new version</button></p></form>
 
@@ -61,5 +63,5 @@ $0.03–0.10; capped per preview.</p>
 {% for ver in versions %}<details class="card"><summary><b>v{{ ver.version }}</b> · {{ ver.created_at.strftime('%Y-%m-%d %H:%M') }} by {{ ver.created_by }}</summary>
 {% if ver.operator_instructions %}<p><b>Your instruction</b></p><pre>{{ ver.operator_instructions }}</pre>{% endif %}
 <p><b>When to use</b></p><pre>{{ ver.when_to_use }}</pre>
-{{ section('Automation scope', ver.scope_instructions) }}{{ section('Email', ver.email_instructions) }}{{ section('Image', ver.image_instructions) }}</details>{% endfor %}
+{{ section('Automation scope', ver.scope_instructions) }}{{ section('Email', ver.email_instructions) }}{{ section('Image', ver.image_instructions) }}{{ section('Research focus', ver.research_focus) }}</details>{% endfor %}
 {% endblock %}

@@ -40,7 +40,7 @@ workers:
   solution_designer:         {tier: reasoning, max_tokens: 8000}
   contact_identifier:        {tier: light, max_tokens: 3000}
   playbook_selector:         {tier: light, max_tokens: 800}
-  playbook_builder:          {tier: reasoning, max_tokens: 3000}
+  playbook_builder:          {tier: reasoning, max_tokens: 5000}
   outreach_drafter:          {tier: reasoning, max_tokens: 1500}
   outreach_evaluator:        {tier: evaluator, max_tokens: 2500}
   infographic_brief:         {tier: reasoning, max_tokens: 2000}
@@ -72,9 +72,16 @@ research:
   user_agent: "DentrebairResearchBot/0.1 (+business research; respects robots.txt)"
   respect_robots_txt: true
   # Never fetched directly (platform terms / access restrictions). Search snippets only.
-  blocked_fetch_domains: ["linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com"]
+  # trustpilot.com: robots.txt disallows all crawlers and pages return 403 (checked 2026-12-08).
+  blocked_fetch_domains: ["linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com", "trustpilot.com"]
   max_challenges_to_reconstruct: 2
   search_cache_days: 7
+  # Company research skips queries containing these (SMBs/MSMEs rarely appear in news, press or funding coverage),
+  # and drops near-repeats of a query already planned or run, before any search is paid for.
+  # A company researched in another campaign within this many days is not researched again (independent of the
+  # campaign's preferred evidence age, which only ranks companies).
+  reinvestigate_after_days: 365
+  skip_query_terms: ["news", "press release", "press", "funding", "investors", "raises", "acquisition"]
 
 evidence:
   default_recency_days: 365
