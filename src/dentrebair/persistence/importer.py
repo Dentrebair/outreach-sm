@@ -206,7 +206,7 @@ def _leads(row: dict) -> list[dict]:
 def import_rows(rt, campaign_id: str, rows: list[dict], actor: str = "operator") -> dict:
     stats = {"rows": len(rows), "companies_added": 0, "already_in_campaign": 0, "duplicate_elsewhere": 0, "already_contacted": 0,
              "contacts_added": 0, "emails_unverified": 0, "invalid_emails": 0, "unmatched_contacts": 0}
-    recency = int(rt.repo.get_campaign(campaign_id)["params"].get("evidence_recency_days", 365))
+    recency = int(rt.policy.get("research.reinvestigate_after_days", 365))
     seen: dict[str, str] = {}          # company name key -> company_id (this file)
     for row in rows:
         iso = country_code(row.get("country"))

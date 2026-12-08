@@ -1,24 +1,23 @@
-{% extends "base.html" %}{% block title %}{{ p.company_name }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ p.company_name }}{% endblock %}
 {% macro cls(c) %}<span class="badge {{ 'b-ok' if c in ('VERIFIED_FACT','REPORTED_EXPERIENCE') else 'b-warn' if c == 'SUPPORTED_INFERENCE' else 'b-bad' }}">{{ c }}</span>{% endmacro %}
 {% block content %}
-<h1>{{ p.company_name }} <span class="badge">{{ p.state }}</span></h1>
-<p class="muted">{{ p.website }} · {{ p.country or '' }} · identity {{ 'verified' if p.identity_verified else 'unverified' }} · <a href="/campaigns/{{ p.campaign_id }}">campaign</a></p>
-{% if p.status_reason %}<div class="card"><b>Status reason:</b> {{ p.status_reason }}</div>{% endif %}
+<header class="page-head"><div><p class="crumb"><a href="/campaigns/{{ p.campaign_id }}">Campaign</a></p><h1>{{ p.company_name }}</h1>
+<p class="page-sub"><span class="badge">{{ state(p.state) }}</span><span>{{ p.website }}</span>{% if p.country %}<span>{{ p.country }}</span>{% endif %}<span>Identity {{ 'verified' if p.identity_verified else 'unverified' }}</span></p></div></header>
+{% if p.status_reason %}<div class="well"><b>Status reason:</b> {{ p.status_reason }}</div>{% endif %}
 
-<div class="card"><b>Operator actions</b>
-<form method="post" action="/prospects/{{ p.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label>Note / reason</label><input type="text" name="note">
-<label>Rejection category</label><select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
-<p><button name="action" value="research" class="secondary">Request more research</button>
+<form class="card form-stack" method="post" action="/prospects/{{ p.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><h2>Operator actions</h2>
+<div class="fields"><div class="field"><label for="p-note">Note / reason</label><input id="p-note" type="text" name="note"></div>
+<div class="field"><label for="p-cat">Rejection category</label><select id="p-cat" name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select></div></div>
+<div class="actions"><button name="action" value="research" class="secondary">Request more research</button>
 <button name="action" value="reject" class="danger">Reject</button>
 <button name="action" value="resume" class="secondary">Resume from checkpoint</button>
 <button name="action" value="retry_contacts" class="secondary">Retry contact research</button>
-<button name="action" value="close" class="secondary">Close</button></p></form></div>
+<button name="action" value="close" class="secondary">Close</button></div></form>
 
 {% if inv %}<h2>Investigation</h2><div class="card">{{ inv.summary }}</div>
-<table><tr><th>Ref</th><th>Challenge</th><th>Class</th><th>Temporal</th><th>Operational</th><th>Evidence</th></tr>
+<div class="table-scroll"><table><tr><th>Ref</th><th>Challenge</th><th>Class</th><th>Temporal</th><th>Operational</th><th>Evidence</th></tr>
 {% for c in inv.challenges %}<tr><td>{{ c.ref }}</td><td>{{ c.statement }}<br><span class="muted">{{ c.affected_process }}</span></td><td>{{ cls(c.classification) }}</td>
-<td>{{ c.temporal_status }}</td><td>{{ 'yes' if c.is_operational else 'no (policy choice)' }}</td><td>{{ c.evidence_refs|join(', ') }}</td></tr>{% endfor %}</table>
+<td>{{ c.temporal_status }}</td><td>{{ 'yes' if c.is_operational else 'no (policy choice)' }}</td><td>{{ c.evidence_refs|join(', ') }}</td></tr>{% endfor %}</table></div>
 <h3>Existing technology</h3><ul>{% for t in inv.existing_technology %}<li>{{ t.name }}: {{ t.function_covered }} {{ cls(t.classification) }}</li>{% else %}<li class="muted">none found</li>{% endfor %}</ul>
 {% if inv.open_questions %}<h3>Open questions</h3><ul>{% for q in inv.open_questions %}<li>{{ q.question }} {% if q.decision_relevant %}<span class="badge b-warn">decision-relevant</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% endif %}
@@ -31,45 +30,48 @@
 <h2>Opportunity {{ o.challenge_ref }}{% if o.design_variant and o.design_variant != 'primary' %} ({{ o.design_variant }} design){% endif %} <span class="badge {{ 'b-ok' if o.decision == 'QUALIFIED' else 'b-warn' if o.decision in ('REVIEW_REQUIRED','ALGORITHM_ONLY') else 'b-bad' }}">{{ o.decision }}</span>{% if o.invalidated %} <span class="badge">invalidated</span>{% endif %}</h2>
 <div class="card"><b>{{ o.challenge }}</b><br>Automation scope: central <b>{{ o.scope_central }}%</b>, conservative <b>{{ o.scope_conservative }}%</b>, optimistic {{ o.scope_optimistic }}% (threshold &gt; {{ threshold }}%)
 <ul>{% for r in o.decision_reasons %}<li>{{ r }}</li>{% endfor %}</ul></div>
-<h3>Mandatory gates</h3><table><tr><th>Gate</th><th>Result</th><th>Reason</th></tr>
-{% for g in o.gates %}<tr><td>{{ g.name }}</td><td class="{{ 'ok' if g.passed else 'warn' if g.review else 'bad' }}">{{ 'pass' if g.passed else 'review' if g.review else 'fail' }}</td><td>{{ g.reason }}</td></tr>{% endfor %}</table>
+<h3>Mandatory gates</h3><div class="table-scroll"><table><tr><th>Gate</th><th>Result</th><th>Reason</th></tr>
+{% for g in o.gates %}<tr><td>{{ g.name }}</td><td class="{{ 'ok' if g.passed else 'warn' if g.review else 'bad' }}">{{ 'pass' if g.passed else 'review' if g.review else 'fail' }}</td><td>{{ g.reason }}</td></tr>{% endfor %}</table></div>
 {% if x.process and x.process.objective is defined %}<h3>Process: {{ x.process.process_name }}</h3>
-<p><b>Objective</b> {{ x.process.objective }} · <b>Trigger</b> {{ x.process.trigger }}</p>
-<table><tr><th>Ref</th><th>Activity</th><th>Role</th><th>Basis</th><th>Manual</th><th>Already automated</th>{% if x.qual.scope %}<th>Remaining min/mo</th><th>Newly automatable</th><th>Note</th>{% endif %}</tr>
+<p><b>Objective</b> {{ x.process.objective }}</p>
+<p><b>Trigger</b> {{ x.process.trigger }}</p>
+<div class="table-scroll"><table><tr><th>Ref</th><th>Activity</th><th>Role</th><th>Basis</th><th>Manual</th><th>Already automated</th>{% if x.qual.scope %}<th>Remaining min/mo</th><th>Newly automatable</th><th>Note</th>{% endif %}</tr>
 {% set acts = {} %}{% if x.qual.scope %}{% for a in x.qual.scope.activities %}{% set _ = acts.update({a.activity_ref: a}) %}{% endfor %}{% endif %}
 {% for a in x.process.activities %}<tr><td>{{ a.ref }}</td><td>{{ a.name }}</td><td>{{ a.role }}</td><td>{{ a.basis }} {{ a.evidence_refs|join(',') }}</td><td>{{ 'yes' if a.is_manual else 'no' }}</td>
 <td>{{ (a.existing_automation_fraction*100)|round|int }}% {{ a.existing_automation_tech|join(', ') }}</td>
-{% if x.qual.scope %}{% set s = acts.get(a.ref) %}<td>{{ s.remaining if s }}</td><td>{{ s.newly_automatable if s }}</td><td class="muted">{{ s.excluded_reason or '' if s }}</td>{% endif %}</tr>{% endfor %}</table>
+{% if x.qual.scope %}{% set s = acts.get(a.ref) %}<td>{{ s.remaining if s }}</td><td>{{ s.newly_automatable if s }}</td><td class="muted">{{ s.excluded_reason or '' if s }}</td>{% endif %}</tr>{% endfor %}</table></div>
 <p><b>Root cause</b> ({{ x.process.root_cause.classification }}): {{ x.process.root_cause.statement }}</p>
 <h3>First and second-order effects</h3><ul>{% for e in x.process.effects %}<li>[{{ e.order }}] {{ e.department }}: {{ e.description }} {{ cls(e.classification) }}</li>{% endfor %}</ul>{% endif %}
 {% if x.solution and x.solution.automation is defined %}<h3>Solution</h3>
 <ul>{% for s in x.solution.simplification %}<li><b>{{ s.stage }}</b> {{ s.description }}{% if s.control_preserved %} (keeps: {{ s.control_preserved }}){% endif %}</li>{% endfor %}
 {% for c in x.solution.automation %}<li><b>{{ c.name }}</b> ({{ c.activity_refs|join(', ') }}): {{ c.description }}{% if c.uses_ai %} <span class="badge">AI: {{ c.ai_justification }}</span>{% endif %}{% if c.name in x.qual.redundant_components %} <span class="badge b-bad">redundant with existing tools</span>{% endif %}</li>{% endfor %}</ul>
-<p><b>Algorithm</b>: {{ x.solution.algorithm.recommended_algorithm or 'none needed' }} {% if x.qual.algorithm %}(rubric {{ x.qual.algorithm.total }}, {{ 'qualifies' if x.qual.algorithm.qualifies else 'does not qualify' }}){% endif %} · baseline: {{ x.solution.algorithm.simpler_baseline or '-' }}</p>
+<p><b>Algorithm</b>: {{ x.solution.algorithm.recommended_algorithm or 'none needed' }} {% if x.qual.algorithm %}(rubric {{ x.qual.algorithm.total }}, {{ 'qualifies' if x.qual.algorithm.qualifies else 'does not qualify' }}){% endif %}</p>
+<p><b>Baseline</b>: {{ x.solution.algorithm.simpler_baseline or '-' }}</p>
 <p><b>Outcomes</b>: {% for oc in x.solution.expected_outcomes %}{{ oc.description }} ({{ oc.measure }}); {% endfor %}</p>
 <p><b>Smallest useful implementation</b>: {{ x.solution.smallest_useful_implementation }}</p>
-<p><b>Human decision points</b>: {{ x.solution.human_decision_points|join('; ') }} · <b>Unknowns</b>: {{ x.solution.remaining_unknowns|join('; ') }}</p>
+<p><b>Human decision points</b>: {{ x.solution.human_decision_points|join('; ') }}</p>
+<p><b>Unknowns</b>: {{ x.solution.remaining_unknowns|join('; ') }}</p>
 {% if x.qual.scope and x.qual.scope.issues %}<p class="warn">Scope issues: {{ x.qual.scope.issues|join('; ') }}</p>{% endif %}{% endif %}
 <form method="post" action="/feedback" class="card"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="target_type" value="opportunity">
 <input type="hidden" name="target_id" value="{{ o.id }}"><input type="hidden" name="next" value="/prospects/{{ p.id }}"><b>Correct this opportunity</b>
 <label>Category</label><select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
-<label>Which steps were wrong? (used to find the earliest upstream failure)</label>{% for pt in points %}<label style="display:inline;font-weight:400"><input type="checkbox" name="points" value="{{ pt }}"> {{ pt }}</label> {% endfor %}
+<p class="muted">Which steps were wrong? (used to find the earliest upstream failure)</p><div class="checks">{% for pt in points %}<label class="check"><input type="checkbox" name="points" value="{{ pt }}"> {{ pt }}</label>{% endfor %}</div>
 <label>Comment</label><input type="text" name="comment"><p><button class="secondary">Record correction</button></p></form>
 {% endfor %}
 
 <h2>Evidence ({{ evidence|length }})</h2>
-<table><tr><th>Ref</th><th>Claim and quote</th><th>Class</th><th>Temporal</th><th>Date</th><th>Source</th></tr>
+<div class="table-scroll"><table><tr><th>Ref</th><th>Claim and quote</th><th>Class</th><th>Temporal</th><th>Date</th><th>Source</th></tr>
 {% for e in evidence %}<tr><td>{{ e.ref }}</td><td>{{ e.claim }}<div class="quote">“{{ e.excerpt }}”</div>{% if not e.excerpt_verified %}<span class="badge b-bad">quote not found in source</span>{% endif %}</td>
-<td>{{ cls(e.classification) }}</td><td>{{ e.temporal_status }}</td><td>{{ e.observed_date or '?' }}</td>
-<td><a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.source_type }}</a>{% if e.injection_flags %} <span class="badge b-bad">injection removed</span>{% endif %}{% if e.fetch_status == 'FIXTURE' %} <span class="badge">fixture</span>{% endif %}</td></tr>{% endfor %}</table>
+<td>{{ cls(e.classification) }}</td><td>{{ e.temporal_status }}</td><td class="nowrap">{{ e.observed_date or '?' }}</td>
+<td><a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.source_type }}</a>{% if e.injection_flags %} <span class="badge b-bad">injection removed</span>{% endif %}{% if e.fetch_status == 'FIXTURE' %} <span class="badge">fixture</span>{% endif %}</td></tr>{% endfor %}</table></div>
 
-<h2>Contacts</h2><table><tr><th>Name</th><th>Role</th><th>Seniority</th><th>Employment</th><th>Activity 7/30/90</th><th>Email</th></tr>
+<h2>Contacts</h2><div class="table-scroll"><table><tr><th>Name</th><th>Role</th><th>Seniority</th><th>Employment</th><th>Activity 7/30/90</th><th>Email</th></tr>
 {% for c in contacts %}<tr><td>{{ c.full_name }}{% if c.linkedin_url %} <a href="{{ c.linkedin_url }}" target="_blank" rel="noopener noreferrer">in</a>{% endif %}</td><td>{{ c.role }}</td><td>{{ c.seniority }}</td><td>{{ c.employment_status }}</td>
-<td>{{ c.activity.d7 }}/{{ c.activity.d30 }}/{{ c.activity.d90 }}</td><td>{{ c.email or '' }} {% if c.verification_status %}<span class="badge {{ 'b-ok' if c.verification_status == 'VALID' else 'b-bad' }}">{{ c.verification_status }}{{ ' (mock)' if c.is_mock }}</span>{% endif %}</td></tr>{% endfor %}</table>
+<td>{{ c.activity.d7 }}/{{ c.activity.d30 }}/{{ c.activity.d90 }}</td><td>{{ c.email or '' }} {% if c.verification_status %}<span class="badge {{ 'b-ok' if c.verification_status == 'VALID' else 'b-bad' }}">{{ c.verification_status }}{{ ' (mock)' if c.is_mock }}</span>{% endif %}</td></tr>{% endfor %}</table></div>
 
-<h2>Messages</h2><ul>{% for m in messages %}<li><a href="/messages/{{ m.id }}">{{ m.subject }}</a> → {{ m.recipient }} <span class="badge">{{ m.status }}</span></li>{% else %}<li class="muted">none</li>{% endfor %}</ul>
-<h2>Workflow history</h2><table><tr><th>When</th><th>From</th><th>To</th><th>Actor</th><th>Reason</th></tr>
-{% for e in events %}<tr><td>{{ e.at.strftime('%m-%d %H:%M:%S') }}</td><td>{{ e.from_state }}</td><td>{{ e.to_state }}</td><td>{{ e.actor }}</td><td>{{ (e.reason or '')[:300] }}</td></tr>{% endfor %}</table>
-<table><tr><th>Stage run</th><th>Status</th><th>Attempt</th><th>Trace</th><th>Error</th></tr>
-{% for r in runs %}<tr><td>{{ r.stage }}</td><td>{{ r.status }}</td><td>{{ r.attempt }}</td><td class="muted">{{ r.trace_id or '' }}</td><td>{{ (r.error or '')[:200] }}</td></tr>{% endfor %}</table>
+<h2>Messages</h2><ul>{% for m in messages %}<li><a href="/messages/{{ m.id }}">{{ m.subject }}</a> to {{ m.recipient }} <span class="badge">{{ state(m.status) }}</span></li>{% else %}<li class="muted">None yet.</li>{% endfor %}</ul>
+<h2>Workflow history</h2><div class="table-scroll"><table><tr><th>When</th><th>From</th><th>To</th><th>Actor</th><th>Reason</th></tr>
+{% for e in events %}<tr><td>{{ e.at.strftime('%m-%d %H:%M:%S') }}</td><td>{{ e.from_state }}</td><td>{{ e.to_state }}</td><td>{{ e.actor }}</td><td>{{ (e.reason or '')[:300] }}</td></tr>{% endfor %}</table></div>
+<div class="table-scroll"><table><tr><th>Stage run</th><th>Status</th><th>Attempt</th><th>Trace</th><th>Error</th></tr>
+{% for r in runs %}<tr><td>{{ r.stage }}</td><td>{{ r.status }}</td><td>{{ r.attempt }}</td><td class="muted">{{ r.trace_id or '' }}</td><td>{{ (r.error or '')[:200] }}</td></tr>{% endfor %}</table></div>
 {% endblock %}

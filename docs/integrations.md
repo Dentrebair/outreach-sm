@@ -38,6 +38,25 @@ From Exa's API docs (read 2026-12-07: docs.exa.ai/reference/search, rate limits,
 - **Cost.** $7 per 1,000 searches plus $1 per 1,000 highlighted pages, about $0.017 per 10-result search (`budgets.search_cost_per_query`). Starter rate limit 10 requests/second.
 - **Not yet verified live.** Run `dentrebair check search` (and `--query 'site:linkedin.com/in dentrebair'`) once the key is set; it prints the real field names, the first result and the reported cost.
 
+## DataForSEO (Google and Trustpilot reviews), not yet wired into the pipeline
+
+Verified live on 2026-12-08 with one real task each (credentials `DATAFORSEO_LOGIN` / `DATAFORSEO_PASSWORD`, HTTP Basic):
+- **Account must be verified** in the DataForSEO panel first; until then every call returns HTTP 403, code 40104.
+  Right after verification, Trustpilot `task_get` still returned 40104 for a short while, then worked.
+- **Prices** (from `GET /v3/appendix/user_data`, which is free): Google reviews and Trustpilot reviews `task_post`
+  cost $0.00075 (normal) / $0.0015 (priority 2) per request. Observed: Google `depth: 20` charged $0.003 (blocks of 10);
+  Trustpilot `depth: 20` charged $0.0015 (blocks of 20). `task_get` and `tasks_ready` are free.
+- **Flow**: `POST /v3/business_data/{google|trustpilot}/reviews/task_post` (array of tasks) → task `status_code` 20100;
+  `GET .../task_get/{id}` returns 40602 "Task In Queue" until ready (priority 2 took 10-20 s), then 20000.
+- **Google** request: `keyword` (name + area), `location_name` (e.g. `London,England,United Kingdom`), `language_code`,
+  `depth`, `sort_by` (`newest`, `highest_rating`, `lowest_rating`, `relevant`), `priority`. Result: `title`, `place_id`,
+  `cid`, `reviews_count`, `rating{value, votes_count}`, `items[]` with `review_text`, `original_review_text`,
+  `original_language`, `timestamp` (`2026-12-07 14:05:55 +00:00`), `rating{value}`, `review_url`, `review_id`,
+  `owner_answer`, `owner_timestamp`. Star-only reviews have an empty `review_text`.
+- **Trustpilot** request: `domain` (must have a Trustpilot page), `depth`, `sort_by` (`recency`, `relevance`; no rating
+  sort), `priority`. Items: `review_text`, `title`, `timestamp`, `rating{value}`, `url`, `verified`, `language`,
+  `user_profile{...}`, `responses[]`.
+
 ## Brave Search (alternative, `SEARCH_PROVIDER=brave`)
 
 - The docs confirm: `GET https://api.search.brave.com/res/v1/web/search`, header `X-Subscription-Token`, parameters `q`, `count`, `country` and `freshness`.

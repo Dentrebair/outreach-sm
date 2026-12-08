@@ -1,12 +1,11 @@
 {% extends "base.html" %}{% block title %}New playbook{% endblock %}
 {% block content %}
-<p><a href="/playbooks">← Playbooks</a></p>
-<h1>New playbook</h1>
+<header class="page-head"><div><p class="crumb"><a href="/playbooks">Playbooks</a></p><h1>New playbook</h1></div></header>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Your instruction</label>
-<textarea name="instructions" rows="8" required placeholder="e.g. Target companies where finance staff chase payments and reconcile by hand. Propose automating invoice follow-up and bank reconciliation on top of Tally or Zoho Books. In the email, open with cash tied up in late payments and write to the finance head.">{{ instructions }}</textarea>
-<p class="muted">Write what you want in plain words. The agent turns it into a playbook: a name, the scenarios it fits, and
-instructions for the automation scope, the email and the image. You review it before anything is saved. Takes about 20–40 seconds.</p>
+<textarea name="instructions" rows="14" required placeholder="e.g. Target companies where finance staff chase payments and reconcile by hand. Propose automating invoice follow-up and bank reconciliation on top of Tally or Zoho Books. In the email, open with cash tied up in late payments and write to the finance head.">{{ instructions }}</textarea>
+<p class="note">Write what you want in plain words. The agent turns it into a playbook: a name, the scenarios it fits, and
+instructions for the automation scope, the email and the image. You review it before anything is saved. Takes about 20 to 40 seconds.</p>
 <p><button>Generate playbook</button></p></form>
 {% endblock %}

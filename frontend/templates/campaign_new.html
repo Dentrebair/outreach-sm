@@ -1,32 +1,37 @@
 {% extends "base.html" %}{% block title %}New campaign{% endblock %}
 {% block content %}
-<h1>New campaign</h1>
-<form method="post" action="/campaigns" class="card" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="card" style="background:#f3f7fb"><b>Companies and contacts file (optional)</b>
-<p class="muted">Upload an .xlsx or .csv with one row per company or per contact. Columns: company name, website, country,
+<header class="page-head"><div><p class="crumb"><a href="/">Campaigns</a></p><h1>New campaign</h1>
+<p class="page-sub">Prefilled from the <a href="/playbooks#config">master configuration</a>; changes here apply to this campaign only.</p></div></header>
+
+<form method="post" action="/campaigns" class="form-stack" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}">
+<fieldset class="well"><legend>Companies and contacts file (optional)</legend>
+<p class="note">Upload an .xlsx or .csv with one row per company or per contact. Columns: company name, website, country,
 industry, size, and optionally contact name, title, email, LinkedIn. <a href="/import-template.xlsx">Download the template</a>.
 With a file, the agent researches only these companies. Without one, it searches the web for companies that match below.</p>
-<input type="file" name="file" accept=".xlsx,.csv">
-<label style="font-weight:400"><input type="checkbox" name="start_now" value="true" checked> Start researching right away, one company at a time</label></div>
-<div class="grid">
-<div><label>Name</label><input type="text" name="name" required></div>
-<div><label>Industry / focus</label><input type="text" name="industry" required placeholder="e.g. packaged food manufacturing"></div>
-<div><label>Business category</label><input type="text" name="business_category"></div>
-<div><label>Geography (comma separated, ISO codes first)</label><input type="text" name="geography" placeholder="IN, Bengaluru"></div>
-<div><label>Company size</label><input type="text" name="company_size" placeholder="20-200 employees"></div>
-<div><label>Business maturity</label><input type="text" name="business_maturity" placeholder="established, growing"></div>
-<div><label>Target opportunity</label><input type="text" name="target_opportunity" placeholder="order processing bottlenecks"></div>
-<div><label>Seasonal event</label><input type="text" name="seasonal_event" placeholder="Diwali demand peak"></div>
-<div><label>Number of prospects</label><input type="number" name="prospect_count" value="20" min="1" max="500"></div>
-<div><label>Evidence recency (days)</label><input type="number" name="evidence_recency_days" value="365"></div>
-<div><label>Max research cost per prospect (USD)</label><input type="number" step="0.01" name="max_research_cost_per_prospect" value="1.50"></div>
-<div><label>Max campaign cost (USD)</label><input type="number" step="0.01" name="max_campaign_cost" value="40"></div>
-<div><label>Sending mode</label><select name="sending_mode">{% for m in modes %}<option {% if m == 'APPROVAL_REQUIRED' %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
-<div><label>Campaign daily send limit (≤ 60)</label><input type="number" name="daily_send_limit" value="60" min="0" max="60"></div>
-</div>
-{% if playbooks %}<div class="card" style="background:#f3f7fb"><b>Playbooks</b>
-<p class="muted">The agent picks the best-fitting playbook for each company. Leave all unticked to offer every active playbook,
+<input type="file" name="file" accept=".xlsx,.csv" aria-label="Companies and contacts file">
+<label class="check"><input type="checkbox" name="start_now" value="true" checked> Start researching right away, one company at a time</label></fieldset>
+
+<fieldset><legend class="visually-hidden">Campaign settings</legend><div class="fields">
+<div class="field"><label for="f-name">Name</label><input id="f-name" type="text" name="name" required></div>
+<div class="field"><label for="f-industry">Industry / focus</label><input id="f-industry" type="text" name="industry" required value="{{ cfg.industries }}" placeholder="e.g. packaged food manufacturing"></div>
+<div class="field"><label for="f-category">Business category</label><input id="f-category" type="text" name="business_category"></div>
+<div class="field"><label for="f-geo">Geography (comma separated, ISO codes first; blank = all countries)</label><input id="f-geo" type="text" name="geography" value="{{ cfg.geography() }}" placeholder="IN, Bengaluru"></div>
+<div class="field"><label for="f-size">Company size</label><input id="f-size" type="text" name="company_size" value="{{ cfg.company_size }}" placeholder="20-200 employees"></div>
+<div class="field"><label for="f-maturity">Business maturity</label><input id="f-maturity" type="text" name="business_maturity" placeholder="established, growing"></div>
+<div class="field"><label for="f-target">Target opportunity</label><input id="f-target" type="text" name="target_opportunity" value="{{ cfg.services_offered }}" placeholder="order processing bottlenecks"></div>
+<div class="field"><label for="f-season">Seasonal event</label><input id="f-season" type="text" name="seasonal_event" placeholder="Diwali demand peak"></div>
+<div class="field"><label for="f-count">Companies to research</label><input id="f-count" type="number" name="prospect_count" value="{{ cfg.companies_per_campaign }}" min="1" max="500"></div>
+<div class="field"><label for="f-recency">Preferred evidence age (days)</label><input id="f-recency" type="number" name="evidence_recency_days" value="{{ cfg.research_days or '' }}" min="7" max="1825" placeholder="No preference"></div>
+<div class="field"><label for="f-cost-p">Max research cost per prospect (USD)</label><input id="f-cost-p" type="number" step="0.01" name="max_research_cost_per_prospect" value="1.50"></div>
+<div class="field"><label for="f-cost-c">Max campaign cost (USD)</label><input id="f-cost-c" type="number" step="0.01" name="max_campaign_cost" value="40"></div>
+<div class="field"><label for="f-mode">Sending mode</label><select id="f-mode" name="sending_mode">{% for m in modes %}<option {% if m == 'APPROVAL_REQUIRED' %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-limit">Campaign daily send limit (≤ 60)</label><input id="f-limit" type="number" name="daily_send_limit" value="60" min="0" max="60"></div>
+</div></fieldset>
+
+{% if playbooks %}<fieldset class="well"><legend>Playbooks</legend>
+<p class="note">The agent picks the best-fitting playbook for each company. Leave all unticked to offer every active playbook,
 or tick the ones this campaign may use. <a href="/playbooks">Manage playbooks</a></p>
-{% for pb in playbooks %}<label style="font-weight:400"><input type="checkbox" name="playbooks" value="{{ pb.playbook_id }}"> {{ pb.name }} <span class="muted">— {{ pb.when_to_use[:120] }}</span></label>{% endfor %}</div>{% endif %}
+<div class="checks">{% for pb in playbooks %}<label class="check"><input type="checkbox" name="playbooks" value="{{ pb.playbook_id }}"> <span>{{ pb.name }}<span class="sub muted">{{ pb.when_to_use[:120] }}</span></span></label>{% endfor %}</div></fieldset>{% endif %}
+
 <p><button>Create campaign</button></p></form>
 {% endblock %}

@@ -1,13 +1,12 @@
 {% extends "base.html" %}{% block title %}Review playbook{% endblock %}
 {% macro section(title, text) %}<h3>{{ title }}</h3>{% if text %}<pre>{{ text }}</pre>{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}{% endmacro %}
 {% block content %}
-<p><a href="{{ '/playbooks/' ~ pb.id if pb else '/playbooks' }}">← {{ pb.name if pb else 'Playbooks' }}</a></p>
-<h1>Review: {{ pb.name ~ ' v' ~ (current.version + 1) if pb else p.name }}
-{% if d.status != 'PENDING' %} <span class="badge">{{ d.status|lower }}</span>{% endif %}</h1>
+<header class="page-head"><div><p class="crumb"><a href="{{ '/playbooks/' ~ pb.id if pb else '/playbooks' }}">{{ pb.name if pb else 'Playbooks' }}</a></p><h1>Review: {{ pb.name ~ ' v' ~ (current.version + 1) if pb else p.name }}
+</h1>{% if d.status != 'PENDING' %}<p class="page-sub"><span class="badge">{{ d.status|capitalize }}</span></p>{% endif %}</div></header>
 
 <div class="card"><b>Your instruction</b><pre>{{ d.instructions }}</pre></div>
 
-{% if p.conflicts %}<div class="banner warn"><b>Left out</b> (enforced in code):<ul>{% for c in p.conflicts %}<li>{{ c }}</li>{% endfor %}</ul></div>{% endif %}
+{% if p.conflicts %}<div class="banner warn"><b>Left out</b> (the system enforces otherwise or cannot produce it):<ul>{% for c in p.conflicts %}<li>{{ c }}</li>{% endfor %}</ul></div>{% endif %}
 
 <div class="card">
 <h3>When to use</h3><p class="muted">The agent compares each researched company with these scenarios to decide whether this playbook fits.</p>
@@ -15,22 +14,24 @@
 {{ section('Automation scope', p.scope_instructions) }}
 {{ section('Email', p.email_instructions) }}
 {{ section('Image', p.image_instructions) }}
+{{ section('Research focus', p.research_focus) }}
+<h3>Email length</h3><p>{{ (p.email_min_words ~ ' to ' ~ p.email_max_words ~ ' words') if p.email_min_words else 'Default (' ~ words ~ ' words)' }}</p>
 </div>
 
 {% if d.status == 'PENDING' %}
-<form class="inline" method="post" action="/playbooks/drafts/{{ d.id }}/confirm"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="actions"><form class="inline" method="post" action="/playbooks/drafts/{{ d.id }}/confirm"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button>{{ 'Confirm as v' ~ (current.version + 1) if pb else 'Confirm and activate' }}</button></form>
-<form class="inline" method="post" action="/playbooks/drafts/{{ d.id }}/discard"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Discard</button></form>
+<form class="inline" method="post" action="/playbooks/drafts/{{ d.id }}/discard"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Discard</button></form></div>
 
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="playbook_id" value="{{ pb.id if pb else '' }}">
 <label>Not right? Change your instruction and generate again</label>
-<textarea name="instructions" rows="6">{{ d.instructions }}</textarea>
+<textarea name="instructions" rows="14">{{ d.instructions }}</textarea>
 <p><button class="secondary">Generate again</button></p></form>
 {% endif %}
 
 {% if current %}<details class="card"><summary>Current version (v{{ current.version }}) for comparison</summary>
 <h3>When to use</h3><pre>{{ current.when_to_use }}</pre>
-{{ section('Automation scope', current.scope_instructions) }}{{ section('Email', current.email_instructions) }}{{ section('Image', current.image_instructions) }}
+{{ section('Automation scope', current.scope_instructions) }}{{ section('Email', current.email_instructions) }}{{ section('Image', current.image_instructions) }}{{ section('Research focus', current.research_focus) }}
 </details>{% endif %}
 {% endblock %}

@@ -1,13 +1,18 @@
-{% extends "base.html" %}{% block title %}Campaigns{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Campaigns{% endblock %}
 {% block content %}
-<h1>Campaigns <a href="/campaigns/new"><button>New campaign</button></a></h1>
-<div class="grid">
-  <div class="card"><b>{{ pending }}</b> message(s) need review · <a href="/outreach?status=APPROVAL_REQUIRED">open approvals</a></div>
-  <div class="card">Critical controls: {% if attestation and attestation.value.passed %}<span class="badge b-ok">passed {{ attestation.updated_at.strftime('%Y-%m-%d') }}</span>{% else %}<span class="badge b-bad">not attested</span>{% endif %}
-    · AUTO_SEND {% if auto and auto.value.active %}<span class="badge b-warn">activated</span>{% else %}<span class="badge">off</span>{% endif %}</div>
-</div>
-<table><tr><th>Name</th><th>Status</th><th>Mode</th><th>Prospects</th><th>Awaiting approval</th><th>Created</th></tr>
-{% for c in campaigns %}<tr><td><a href="/campaigns/{{ c.id }}">{{ c.name }}</a></td><td>{{ c.status }}</td><td>{{ c.mode }}</td>
-<td>{{ c.prospects }}</td><td>{{ c.awaiting }}</td><td>{{ c.created_at.strftime('%Y-%m-%d') }}</td></tr>
-{% else %}<tr><td colspan="6" class="muted">No campaigns yet.</td></tr>{% endfor %}</table>
+<header class="page-head"><div><h1>Campaigns</h1></div>
+<div class="actions"><a class="btn" href="/campaigns/new">New campaign</a></div></header>
+
+<dl class="stats">
+  <div class="stat"><dt>Messages that need review</dt><dd class="stat-value">{{ pending }}</dd><dd><a href="/outreach?status=APPROVAL_REQUIRED">Open approvals</a></dd></div>
+  <div class="stat"><dt>Critical controls</dt><dd>{% if attestation and attestation.value.passed %}<span class="badge b-ok">Passed {{ attestation.updated_at.strftime('%Y-%m-%d') }}</span>{% else %}<span class="badge b-bad">Not attested</span>{% endif %}</dd></div>
+  <div class="stat"><dt>Auto send</dt><dd>{% if auto and auto.value.active %}<span class="badge b-warn">Activated</span>{% else %}<span class="badge">Off</span>{% endif %}</dd></div>
+</dl>
+
+<section>
+<div class="table-scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Mode</th><th class="num">Prospects</th><th class="num">Awaiting approval</th><th>Created</th></tr></thead><tbody>
+{% for c in campaigns %}<tr><td><a href="/campaigns/{{ c.id }}">{{ c.name }}</a></td><td>{{ state(c.status) }}</td><td>{{ state(c.mode) }}</td>
+<td class="num">{{ c.prospects }}</td><td class="num">{{ c.awaiting }}</td><td class="nowrap">{{ c.created_at.strftime('%Y-%m-%d') }}</td></tr>
+{% else %}<tr><td colspan="6" class="empty">No campaigns yet. <a href="/campaigns/new">Create the first one</a> to start researching companies.</td></tr>{% endfor %}</tbody></table></div>
+</section>
 {% endblock %}

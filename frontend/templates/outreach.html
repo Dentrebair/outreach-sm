@@ -1,8 +1,9 @@
-{% extends "base.html" %}{% block title %}Outreach{% endblock %}
-{% block content %}<h1>Outreach</h1>
-<p>{% for s in ['APPROVAL_REQUIRED','NEEDS_OPERATOR','APPROVED','QUEUED','SENT','REJECTED','CANCELLED'] %}<a class="badge" href="?status={{ s }}">{{ s }}</a> {% endfor %}<a href="?">all</a></p>
-<table><tr><th>Company</th><th>Recipient</th><th>Sender</th><th>Subject</th><th>Status</th><th>Evaluation</th><th>Updated</th></tr>
-{% for m in rows %}<tr><td>{{ m.company }}</td><td>{{ m.full_name }}<br><span class="muted">{{ m.recipient }}</span></td><td>{{ m.sender }}</td>
-<td><a href="/messages/{{ m.id }}">{{ m.subject }}</a></td><td>{{ m.status }}</td><td>{{ 'pass' if m.evaluation_passed else 'fail/none' }}</td><td>{{ m.updated_at.strftime('%m-%d %H:%M') }}</td></tr>
-{% else %}<tr><td colspan="7" class="muted">Nothing here.</td></tr>{% endfor %}</table>
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Outreach{% endblock %}
+{% block content %}{% set current = request.query_params.get('status') %}
+<header class="page-head"><div><h1>Outreach</h1></div></header>
+<nav class="filters" aria-label="Filter by status">{% for s in ['APPROVAL_REQUIRED','NEEDS_OPERATOR','APPROVED','QUEUED','SENT','REJECTED','CANCELLED'] %}<a href="?status={{ s }}"{% if current == s %} aria-current="true"{% endif %}>{{ state(s) }}</a>{% endfor %}<a href="?"{% if not current %} aria-current="true"{% endif %}>All</a></nav>
+<div class="table-scroll"><table><thead><tr><th>Company</th><th>Recipient</th><th>Sender</th><th>Subject</th><th>Status</th><th>Evaluation</th><th>Updated</th></tr></thead><tbody>
+{% for m in rows %}<tr><td>{{ m.company }}</td><td>{{ m.full_name }}<span class="sub">{{ m.recipient }}</span></td><td class="muted">{{ m.sender }}</td>
+<td class="wide"><a href="/messages/{{ m.id }}">{{ m.subject }}</a></td><td>{{ state(m.status) }}</td><td>{{ 'Pass' if m.evaluation_passed else 'Fail or none' }}</td><td class="nowrap muted">{{ m.updated_at.strftime('%m-%d %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="7" class="empty">Nothing here{% if current %} with this status{% endif %}. Emails appear once research has drafted them; <a href="/">open a campaign</a> to run research.</td></tr>{% endfor %}</tbody></table></div>
 {% endblock %}

@@ -1,0 +1,3 @@
+{# Display helpers only: values sent by forms are never passed through these. #}
+{% macro state(s) %}{{ (s if s is not none else '')|string|replace('_', ' ')|capitalize }}{% endmacro %}
+{% macro badge(s, tone='') %}<span class="badge{{ ' ' ~ tone if tone }}">{{ state(s) }}</span>{% endmacro %}

@@ -14,7 +14,8 @@ class CampaignParams(BaseModel):
     target_opportunity: str = ""
     seasonal_event: str = ""
     prospect_count: int = Field(default=20, ge=1, le=500)
-    evidence_recency_days: int = Field(default=365, ge=7, le=1825)
+    # Preferred evidence age: companies with evidence this recent are handled first; older evidence still qualifies.
+    evidence_recency_days: int | None = Field(default=30, ge=7, le=1825)
     max_research_cost_per_prospect: float = Field(default=1.5, gt=0)
     max_campaign_cost: float = Field(default=40.0, gt=0)
     max_search_queries_per_prospect: int | None = None

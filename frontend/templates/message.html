@@ -1,46 +1,66 @@
-{% extends "base.html" %}{% block title %}{{ m.subject }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ m.subject }}{% endblock %}
 {% block content %}
-<h1>{{ m.subject }} <span class="badge">{{ m.status }}</span></h1>
-<p>To <b>{{ m.full_name }}</b> ({{ m.role }}, {{ m.company }}, {{ m.country or '?' }}) &lt;{{ m.recipient }}&gt; · from <b>{{ m.sender }}</b> · version {{ m.version }} · <a href="/prospects/{{ m.prospect_id }}">opportunity &amp; evidence</a></p>
+<header class="page-head"><div><p class="crumb"><a href="/outreach?status=APPROVAL_REQUIRED">Approvals</a></p><h1>{{ m.subject }}</h1>
+<p class="page-sub"><span class="badge">{{ state(m.status) }}</span>Version {{ m.version }}<a href="/prospects/{{ m.prospect_id }}">Opportunity &amp; evidence</a></p></div></header>
 {% if dry %}<div class="banner warn">Dry run: sending records the message but does not contact the recipient.</div>{% endif %}
-<div class="grid">
-<div class="card"><h3>Message as it will be sent</h3><p><b>Subject:</b> {{ m.subject }}</p>
-<div style="border:1px solid var(--line);padding:12px;background:#fff">{{ preview | safe }}</div>
-{% if infographic_enabled and not m.image_sha256 %}<p class="{{ 'muted' if m.image_waived else 'warn' }}">{{ 'Sending text-only (image removed by operator).' if m.image_waived else 'No approved infographic yet.' }}</p>{% endif %}</div>
-<div class="card"><h3>Pre-send checks</h3><table>{% for c in checks %}<tr><td class="{{ 'ok' if c.passed else 'bad' }}">{{ '✓' if c.passed else '✗' }}</td><td>{{ c.name }}</td><td class="muted">{{ c.detail }}</td></tr>{% endfor %}</table>
-{% if approval %}<p class="ok">Approved by {{ approval.approved_by }} ({{ approval.approval_kind }}) for content {{ approval.content_hash[:12] }}…</p>{% endif %}</div>
+
+<div class="split">
+<article class="sheet" aria-label="Message as it will be sent">
+  <dl class="sheet-head">
+    <dt>To</dt><dd><b>{{ m.full_name }}</b> &lt;{{ m.recipient }}&gt;<br><span class="muted">{{ m.role }}, {{ m.company }}, {{ m.country or '?' }}</span></dd>
+    <dt>From</dt><dd>{{ m.sender }}</dd>
+    <dt>Subject</dt><dd>{{ m.subject }}</dd>
+  </dl>
+  <div class="sheet-body">{{ preview | safe }}</div>
+  {% if infographic_enabled and not m.image_sha256 %}<p class="{{ 'muted' if m.image_waived else 'warn' }}">{{ 'Sending text-only (image removed by operator).' if m.image_waived else 'No approved infographic yet.' }}</p>{% endif %}
+</article>
+<section aria-labelledby="checks-head">
+  <h2 id="checks-head">Pre-send checks</h2>
+  <table class="compact"><tbody>{% for c in checks %}<tr><td class="{{ 'ok' if c.passed else 'bad' }}" aria-label="{{ 'Passed' if c.passed else 'Failed' }}">{{ '✓' if c.passed else '✗' }}</td><td>{{ c.name }}<span class="sub">{{ c.detail }}</span></td></tr>{% endfor %}</tbody></table>
+  {% if approval %}<p class="ok">Approved by {{ approval.approved_by }} ({{ approval.approval_kind }}) for content {{ approval.content_hash[:12] }}…</p>{% endif %}
+</section>
 </div>
+
+<section>
 <h2>Independent evaluation</h2>
-{% if m.evaluation %}<div class="card"><b>{{ 'PASSED' if m.evaluation.passed else 'FAILED' }}</b> · {{ m.evaluation.word_count }} words · evaluator {{ m.evaluation.evaluator_model or '-' }}
+{% if m.evaluation %}<div class="well"><p><span class="badge {{ 'b-ok' if m.evaluation.passed else 'b-bad' }}">{{ 'Passed' if m.evaluation.passed else 'Failed' }}</span> {{ m.evaluation.word_count }} words, evaluator {{ m.evaluation.evaluator_model or '-' }}</p>
 {% if m.evaluation.failed_dimensions %}<p class="bad">Failed: {{ m.evaluation.failed_dimensions|join(', ') }}</p>{% endif %}
-<ul>{% for v in m.evaluation.deterministic_violations %}<li class="bad">{{ v.rule }}: {{ v.detail }}</li>{% endfor %}</ul>
-{% if m.evaluation.llm_evaluation %}<table>{% for k, v in m.evaluation.llm_evaluation.items() if v is mapping %}<tr><td>{{ k }}</td><td>{{ v.score }}/5</td><td class="muted">{{ v.note }}</td></tr>{% endfor %}</table>
+{% if m.evaluation.deterministic_violations %}<ul>{% for v in m.evaluation.deterministic_violations %}<li class="bad">{{ v.rule }}: {{ v.detail }}</li>{% endfor %}</ul>{% endif %}
+{% if m.evaluation.llm_evaluation %}<table class="compact"><tbody>{% for k, v in m.evaluation.llm_evaluation.items() if v is mapping %}<tr><td>{{ k|replace('_', ' ')|capitalize }}</td><td class="num">{{ v.score }}/5</td><td class="muted">{{ v.note }}</td></tr>{% endfor %}</tbody></table>
 {% for e in m.evaluation.llm_evaluation.factual_errors %}<p class="bad">Factual error: {{ e }}</p>{% endfor %}{% endif %}</div>{% else %}<p class="muted">Not evaluated.</p>{% endif %}
+</section>
 
-{% if attempts %}<h2>Infographic attempts</h2>
-<table><tr><th>Image</th><th>Review</th><th>Status</th><th>Size</th><th>Cost</th></tr>
-{% for a in attempts %}<tr><td><a href="/messages/{{ m.id }}/image?asset={{ a.id }}" target="_blank"><img src="/messages/{{ m.id }}/image?asset={{ a.id }}" style="width:260px"></a></td>
-<td>{% if a.passed %}<span class="ok">passed</span>{% else %}<span class="bad">failed</span>{% endif %}
-<ul>{% for p in (a.evaluation or {}).get('problems', []) %}<li class="bad">{{ p }}</li>{% endfor %}</ul>
-<details><summary class="muted">text read from image</summary><pre>{{ (a.evaluation or {}).get('rendered_text', '') }}</pre></details></td>
-<td>{{ a.status }}</td><td>{{ (a.size / 1024) | round | int }} KB</td><td>{{ '$%.3f' % a.cost_usd if a.cost_usd is not none else '' }}</td></tr>{% endfor %}</table>{% endif %}
+{% if attempts %}<section><h2>Infographic attempts</h2>
+<div class="table-scroll"><table><thead><tr><th>Image</th><th>Review</th><th>Status</th><th class="num">Size</th><th class="num">Cost</th></tr></thead><tbody>
+{% for a in attempts %}<tr><td><a href="/messages/{{ m.id }}/image?asset={{ a.id }}" target="_blank"><img class="thumb" src="/messages/{{ m.id }}/image?asset={{ a.id }}" alt="Infographic attempt {{ loop.index }}" width="256" height="256"></a></td>
+<td>{% if a.passed %}<span class="ok">Passed</span>{% else %}<span class="bad">Failed</span>{% endif %}
+{% if (a.evaluation or {}).get('problems') %}<ul>{% for p in (a.evaluation or {}).get('problems', []) %}<li class="bad">{{ p }}</li>{% endfor %}</ul>{% endif %}
+<details><summary class="muted">Text read from image</summary><pre>{{ (a.evaluation or {}).get('rendered_text', '') }}</pre></details></td>
+<td>{{ state(a.status) }}</td><td class="num">{{ (a.size / 1024) | round | int }} KB</td><td class="num">{{ '$%.3f' % a.cost_usd if a.cost_usd is not none else '' }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
 
+<section>
 <h2>Review</h2>
-<form method="post" action="/messages/{{ m.id }}/action" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label>Subject</label><input type="text" name="subject" value="{{ m.subject }}"><label>Body (formatting: **bold**, "- " bullets, [text](url) links, a line with [[infographic]] for the image; signature and opt-out footer are added automatically)</label>
-<textarea name="body">{{ m.body }}</textarea>
-<p class="muted">Saving an edit creates a new version, invalidates any approval and re-runs the independent evaluation.</p>
+<form method="post" action="/messages/{{ m.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="m-subject">Subject</label><input id="m-subject" type="text" name="subject" value="{{ m.subject }}"></div>
+<div class="field"><label for="m-body">Body</label><textarea id="m-body" name="body" aria-describedby="m-body-help">{{ m.body }}</textarea>
+<p class="note" id="m-body-help">Formatting: **bold**, "- " bullets, [text](url) links, a line with [[infographic]] for the image; signature and opt-out footer are added automatically. Saving an edit creates a new version, invalidates any approval and re-runs the independent evaluation.</p></div>
 <p><button name="action" value="edit" class="secondary">Save edit</button></p>
-<label><input type="checkbox" name="jurisdiction_ack" value="true"> I have checked that contacting this recipient complies with the rules of their jurisdiction</label>
-<label>Note (for reject / research)</label><input type="text" name="note">
-<p><button name="action" value="approve">Approve exact version</button>
-<button name="action" value="send">Send now (runs all checks)</button>
+<hr>
+<label class="check"><input type="checkbox" name="jurisdiction_ack" value="true"> I have checked that contacting this recipient complies with the rules of their jurisdiction</label>
+<div class="field"><label for="m-note">Note (for reject / research)</label><input id="m-note" type="text" name="note"></div>
+<div class="actions"><button name="action" value="approve">Approve exact version</button>
+<button name="action" value="send" class="secondary">Send now (runs all checks)</button>
 <button name="action" value="research" class="secondary">Request more research</button>
 {% if infographic_enabled %}<button name="action" value="regenerate_image" class="secondary">Regenerate infographic</button>
 {% if not m.image_waived %}<button name="action" value="remove_image" class="secondary">Send text-only (no image)</button>{% endif %}{% endif %}
-<button name="action" value="reject" class="danger">Reject</button></p></form>
-<h2>Versions</h2><table><tr><th>v</th><th>Edited by</th><th>Hash</th><th>When</th></tr>{% for v in versions %}<tr><td>{{ v.version }}</td><td>{{ v.edited_by }}</td><td class="muted">{{ v.content_hash[:16] }}</td><td>{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</table>
-<h2>Delivery</h2><table><tr><th>Status</th><th>Dry run</th><th>Attempts</th><th>Accepted</th><th>Sent copy UID</th><th>Last error</th></tr>
-{% for o in outbox %}<tr><td>{{ o.status }}</td><td>{{ o.dry_run }}</td><td>{{ o.attempts }}</td><td>{{ o.accepted_at or '' }}</td><td>{{ o.provider_sent_uid or '' }}</td><td>{{ o.last_error or '' }}</td></tr>{% else %}<tr><td colspan="6" class="muted">Not sent.</td></tr>{% endfor %}</table>
-<p class="muted">ACCEPTED means Hostinger accepted the message for delivery; it does not confirm delivery. Bounces are detected from returned-mail notices.</p>
+<button name="action" value="reject" class="danger">Reject</button></div></form>
+</section>
+
+<section><h2>Versions</h2>
+<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></section>
+
+<section><h2>Delivery</h2>
+<div class="table-scroll"><table><thead><tr><th>Status</th><th>Dry run</th><th class="num">Attempts</th><th>Accepted</th><th>Sent copy UID</th><th>Last error</th></tr></thead><tbody>
+{% for o in outbox %}<tr><td>{{ state(o.status) }}</td><td>{{ 'Yes' if o.dry_run else 'No' }}</td><td class="num">{{ o.attempts }}</td><td>{{ o.accepted_at or '' }}</td><td class="mono">{{ o.provider_sent_uid or '' }}</td><td>{{ o.last_error or '' }}</td></tr>{% else %}<tr><td colspan="6" class="empty">Not sent yet. Approve the exact version above, then send.</td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Accepted means Hostinger accepted the message for delivery; it does not confirm delivery. Bounces are detected from returned-mail notices.</p></section>
 {% endblock %}

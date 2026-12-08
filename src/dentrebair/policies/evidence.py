@@ -65,7 +65,9 @@ class EvidenceRecord:
         """Can support an evidential claim."""
         return self.excerpt_verified and self.classification.is_evidential
 
-    def is_recent(self, recency_days: int, today: date | None = None) -> bool | None:
+    def is_recent(self, recency_days: int | None, today: date | None = None) -> bool | None:
+        if recency_days is None:
+            return True                 # no date limit
         if self.observed_date is None:
             return None
         today = today or date.today()

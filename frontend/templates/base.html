@@ -1,17 +1,41 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Dentrebair{% endblock %} · Dentrebair</title><link rel="stylesheet" href="/static/app.css">{% block head %}{% endblock %}</head>
+<title>{% block title %}Dentrebair{% endblock %} · Dentrebair</title>
+<meta name="description" content="Dentrebair operator console: research campaigns, outreach approvals, sending controls and usage.">
+<link rel="preconnect" href="https://api.fontshare.com"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="/static/app.css">{% block head %}{% endblock %}</head>
 <body>
-<header>
-  <span class="brand">Dentrebair</span>
-  <a href="/">Campaigns</a><a href="/outreach?status=APPROVAL_REQUIRED">Approvals</a><a href="/contacts">Contacts</a>
-  <a href="/playbooks">Playbooks</a><a href="/mailboxes">Mailboxes &amp; controls</a><a href="/usage">Usage{% if usage_alerts %} <span class="badge b-warn">{{ usage_alerts|length }}</span>{% endif %}</a><a href="/learning">Learning &amp; evaluation</a>
-  <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces ↗</a>
-  <span class="status">mode {{ env_mode }} · live sending {{ "ON" if live else "OFF (dry run)" }}</span>
-</header>
-<main>
+{% set path = request.url.path %}
+<div class="shell">
+<aside class="sidebar">
+  <a class="wordmark" href="/" aria-label="Dentrebair, campaigns"><img src="/static/dentrebair-logo.png" alt="Dentrebair" width="180" height="47"></a>
+  <nav class="nav" aria-label="Main">
+    <div class="nav-group">
+      <a href="/"{% if path == '/' or path.startswith('/campaigns') or path.startswith('/prospects') %} aria-current="page"{% endif %}>Campaigns</a>
+      <a href="/outreach?status=APPROVAL_REQUIRED"{% if path.startswith('/outreach') or path.startswith('/messages') %} aria-current="page"{% endif %}>Approvals</a>
+      <a href="/contacts"{% if path.startswith('/contacts') %} aria-current="page"{% endif %}>Contacts</a>
+      <a href="/playbooks"{% if path.startswith('/playbooks') %} aria-current="page"{% endif %}>Playbooks</a>
+      <a href="/mailboxes"{% if path.startswith('/mailboxes') %} aria-current="page"{% endif %}>Mailboxes &amp; controls</a>
+      <a href="/usage"{% if path.startswith('/usage') %} aria-current="page"{% endif %}>Usage{% if usage_alerts %} <span class="count" aria-label="{{ usage_alerts|length }} open alerts">{{ usage_alerts|length }}</span>{% endif %}</a>
+    </div>
+    <div class="nav-group nav-quiet">
+      <a href="/learning"{% if path.startswith('/learning') %} aria-current="page"{% endif %}>Learning &amp; evaluation</a>
+      <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces</a>
+    </div>
+  </nav>
+  <div class="sending" role="status">
+    <p class="sending-state{{ ' is-live' if live }}">{{ "Live sending on" if live else "Live sending off (dry run)" }}</p>
+    <p class="muted">Mode: {{ (env_mode or '')|replace('_', ' ')|capitalize }}</p>
+  </div>
+</aside>
+<main class="main"><div class="page">
+{% if emergency or usage_alerts %}<div class="notices">
 {% if emergency %}<div class="banner bad">Emergency stop is active: no messages will be sent and campaigns will not run.</div>{% endif %}
 {% if usage_alerts %}{% set a = usage_alerts[0] %}<div class="banner warn">Usage alert: {{ a.service }} has used {{ a.percent }}% of its budget
-({{ "{:,.2f}".format(a.used|float) }} of {{ "{:,.2f}".format(a.budget|float) }} {{ a.unit }}){% if usage_alerts|length > 1 %} · {{ usage_alerts|length - 1 }} more{% endif %}. <a href="/usage">Review</a></div>{% endif %}
+({{ "{:,.2f}".format(a.used|float) }} of {{ "{:,.2f}".format(a.budget|float) }} {{ a.unit }}){% if usage_alerts|length > 1 %}, and {{ usage_alerts|length - 1 }} more{% endif %}. <a href="/usage">Review</a></div>{% endif %}
+</div>{% endif %}
 {% block content %}{% endblock %}
-</main></body></html>
+</div></main>
+</div></body></html>

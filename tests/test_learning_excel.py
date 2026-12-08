@@ -55,10 +55,12 @@ def test_prompt_deploy_requires_evaluation_and_approval(db, settings, policy):
     rt.db.run("UPDATE improvement_proposals SET status='EVALUATED' WHERE id=%s", (pid,))   # as if the benchmark passed
     decide_proposal(rt, pid, True, "operator")
     version = deploy_proposal(rt, pid, "operator")
+    from dentrebair.agents.prompts import load_file_prompt
+    base = load_file_prompt("investigator").version
     active = rt.prompts.get("investigator")
-    assert active.version == version == "v2" and active.text == new
+    assert active.version == version == f"v{int(base.lstrip('v')) + 1}" and active.text == new
     rollback_prompt(rt, "investigator", "operator")
-    assert rt.prompts.get("investigator").version == "v1"
+    assert rt.prompts.get("investigator").version == base
 
 
 def test_feedback_attribution_and_prioritisation(db, settings, policy):

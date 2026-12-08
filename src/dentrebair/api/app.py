@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 
 from dentrebair.agents.learning.attribution import CATEGORY_CHAINS, FAILURE_POINTS
 from dentrebair.agents.learning.loop import (ProtectedChangeError, decide_proposal, deploy_proposal, evaluate_proposal, failure_summary,
@@ -23,6 +24,7 @@ from dentrebair.execution import mailboxes as mbx
 from dentrebair.execution.brand import signature_logo
 from dentrebair.execution import messages as msg
 from dentrebair.execution.service import ExecutionService
+from dentrebair.orchestrator import master_config
 from dentrebair.orchestrator import operator as ops
 from dentrebair.orchestrator.runtime import Runtime, build_runtime
 from dentrebair.execution.render import render as render_email
@@ -112,20 +114,21 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.get("/campaigns/new", response_class=HTMLResponse)
     def new_campaign(request: Request, user: str = Depends(operator)):
-        return render(request, "campaign_new.html", modes=[m.value for m in OutreachMode], playbooks=pbk.active_versions(runtime().db))
+        return render(request, "campaign_new.html", modes=[m.value for m in OutreachMode], playbooks=pbk.active_versions(runtime().db),
+                      cfg=master_config.load(runtime().repo))
 
     @app.post("/campaigns", dependencies=[Depends(csrf)])
     async def create_campaign(request: Request, name: str = Form(...), industry: str = Form(...), business_category: str = Form(""),
                         geography: str = Form(""), company_size: str = Form(""), business_maturity: str = Form(""),
                         target_opportunity: str = Form(""), seasonal_event: str = Form(""), prospect_count: int = Form(20),
-                        evidence_recency_days: int = Form(365), max_research_cost_per_prospect: float = Form(1.5),
+                        evidence_recency_days: str = Form(""), max_research_cost_per_prospect: float = Form(1.5),
                         max_campaign_cost: float = Form(40), sending_mode: str = Form("APPROVAL_REQUIRED"), daily_send_limit: int = Form(60),
                         file: UploadFile | None = File(None), start_now: bool = Form(False), user: str = Depends(operator)):
         data = await read_upload(file) if file is not None and file.filename else None
         allowed = [str(x) for x in (await request.form()).getlist("playbooks")]
         params = CampaignParams(industry=industry, business_category=business_category, geography=geography, company_size=company_size,
                                 business_maturity=business_maturity, target_opportunity=target_opportunity, seasonal_event=seasonal_event,
-                                prospect_count=prospect_count, evidence_recency_days=evidence_recency_days,
+                                prospect_count=prospect_count, evidence_recency_days=int(evidence_recency_days) if evidence_recency_days.strip() not in ("", "0") else None,
                                 max_research_cost_per_prospect=max_research_cost_per_prospect, max_campaign_cost=max_campaign_cost,
                                 sending_mode=sending_mode, daily_send_limit=daily_send_limit,
                                 discover_new_companies=data is None, playbooks=allowed)
@@ -399,7 +402,17 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         base = r.db.one("SELECT COUNT(*) AS companies FROM prospects WHERE playbook_version_id IS NULL AND state NOT IN ('NEW','DISCOVERED','VERIFIED')")
         pending = r.db.all("SELECT id, instructions, created_at FROM playbook_drafts WHERE status='PENDING' AND playbook_id IS NULL "
                            "ORDER BY created_at DESC LIMIT 10")
-        return render(request, "playbooks.html", playbooks=rows, base=base, pending=pending)
+        return render(request, "playbooks.html", playbooks=rows, base=base, pending=pending, cfg=master_config.load(r.repo))
+
+    @app.post("/playbooks/config", dependencies=[Depends(csrf)])
+    async def master_config_save(request: Request, user: str = Depends(operator)):
+        form = await request.form()
+        try:
+            cfg = master_config.MasterConfig(**{k: str(form.get(k, "")).strip() for k in master_config.MasterConfig.model_fields})
+        except ValidationError as exc:
+            raise HTTPException(400, "; ".join(f"{e['loc'][0]}: {e['msg']}" for e in exc.errors()))
+        master_config.save(runtime().repo, cfg, user)
+        return back("/playbooks#config")
 
     @app.get("/playbooks/new", response_class=HTMLResponse)
     def playbook_new(request: Request, user: str = Depends(operator)):

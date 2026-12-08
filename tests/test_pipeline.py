@@ -351,3 +351,62 @@ def test_resume_does_not_reexamine_sources_that_yielded_no_evidence(db, settings
     assert rt.db.one("SELECT outcome FROM prospect_sources WHERE url=%s", (TEAM,))["outcome"] == "NOT_ABOUT_COMPANY"
     orch.process_prospect(pid)
     assert team_extractions() == 1                                       # not examined again on resume
+
+
+def test_research_skips_news_and_near_repeat_queries(db, settings, policy):
+    """SMB research: news/press/funding searches and rewordings of a query already planned or run are never paid for."""
+    seen: list[str] = []
+    planner = {"queries": ["Acme Foods latest news", "Acme Foods customer reviews complaint", "Acme Foods funding round",
+                           "Acme Foods supplier delays", "site:reddit.com Acme Foods reviews"], "rationale": "x"}
+
+    def investigator_with_followups(user):
+        seen.append(user)
+        out = investigator()(user)
+        out["open_questions"] = [{"question": "is the delay current?", "decision_relevant": True,
+                                  "suggested_queries": ["Acme Foods supplier delay", "Acme Foods press release",
+                                                        "Acme Foods purchase approval email"]}]
+        return out
+
+    rt, cid, pid = setup(db, settings, policy, gateway(research_planner=planner, investigator=investigator_with_followups))
+    final = Orchestrator(rt).process_prospect(pid)
+    assert final == S.AWAITING_APPROVAL, rt.repo.get_prospect(pid)["status_reason"]
+    q = rt.repo.latest_artifact(pid, "research_queries")["payload"]
+    searched, skipped = q["searched"], q["skipped"]
+    assert "Acme Foods latest news" in skipped and "Acme Foods funding round" in skipped and "Acme Foods press release" in skipped
+    assert "Acme Foods customer reviews complaint" in skipped          # rewording of the baseline "reviews complaints"
+    assert "Acme Foods supplier delay" in skipped                      # follow-up repeating a query already run
+    assert "site:reddit.com Acme Foods reviews" in searched            # same words, different site: a different search
+    assert "Acme Foods purchase approval email" in searched
+    assert len(searched) == len(set(searched))
+    ran = {r["query"] for r in rt.db.all("SELECT query FROM search_cache")}
+    assert not [s for s in skipped if s in ran], (skipped, ran)
+    assert "Already searched" in seen[0] and '"Acme Foods" reviews complaints' in seen[0]
+
+
+def test_plan_queries_rules():
+    from dentrebair.agents.investigation.research import plan_queries
+    kept, dropped = plan_queries(['"Acme" hiring operations', "Acme operations hiring", "Acme jobs site:naukri.com",
+                                  "Acme jobs site:indeed.com", "Acme newsletter signup", "Acme news"], "Acme",
+                                 skip_terms=["news"])
+    assert kept == ['"Acme" hiring operations', "Acme jobs site:naukri.com", "Acme jobs site:indeed.com", "Acme newsletter signup"]
+    assert dropped == ["Acme operations hiring", "Acme news"]          # word order ignored; "newsletter" is not "news"
+
+
+def test_discovery_query_filter_keeps_different_places():
+    from dentrebair.agents.investigation.research import plan_queries
+    kept, dropped = plan_queries(["bakery Chennai orders delayed", "bakery Coimbatore orders delayed",
+                                  "Chennai bakery order delayed", "Chennai bakery opening news"], "", skip_terms=["news"], similarity=1.0)
+    assert kept == ["bakery Chennai orders delayed", "bakery Coimbatore orders delayed"]
+    assert dropped == ["Chennai bakery order delayed", "Chennai bakery opening news"]
+
+
+def test_discovery_skips_news_queries(db, settings, policy):
+    from dentrebair.agents.discovery.stage import discover
+    llm = ScriptedGateway({"discovery_query_planner": {"queries": ["Chennai bakery orders delayed", "Chennai bakery news"], "rationale": "x"},
+                           "discovery_candidate_extractor": {"candidates": []}})
+    rt = make_rt(db, settings, policy, llm=llm, sources=[{"url": "https://bake.example/", "title": "bakery", "text": "orders"}])
+    params = CampaignParams(industry="bakery", geography=["IN"], prospect_count=1)
+    cid = rt.repo.create_campaign("d", params.model_dump(mode="json"), "DRY_RUN", 0)
+    stats = discover(rt, rt.repo.get_campaign(cid))
+    assert stats["queries"] == 1 and stats["skipped_queries"] == 1
+    assert [r["query"] for r in rt.db.all("SELECT query FROM search_cache")] == ["Chennai bakery orders delayed"]

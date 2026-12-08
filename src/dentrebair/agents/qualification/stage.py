@@ -8,6 +8,7 @@ from dentrebair.agents.investigation.stage import knowledge_hints
 from dentrebair.algorithms.catalogue import describe_catalogue
 from dentrebair.config import automation_threshold
 from dentrebair.agents.llm import WorkerFailed
+from dentrebair.orchestrator import master_config
 from dentrebair.orchestrator.budget import Budget, BudgetExceeded
 from dentrebair.policies.qualification import QualificationInput, qualify
 from dentrebair.schemas.campaign import CampaignParams
@@ -74,7 +75,9 @@ def design_and_qualify(rt, prospect: dict, params: CampaignParams, report: Inves
     records = evidence_records(rt.repo.list_evidence(str(prospect["id"])))
     challenge = next(c for c in report.challenges if c.ref == pm.challenge_ref)
     tech = [t.model_dump(mode="json") for t in report.existing_technology]
+    services = master_config.load(rt.repo).services_offered
     payload = (f"Company: {prospect['company_name']} | industry: {params.industry}\n"
+               f"Dentrebair offers: {services}. Keep the proposal within these.\n"
                f"Challenge: {compact(challenge)}\n\nProcess model:\n{compact(pm)}\n\nExisting technology:\n{compact(tech)}\n\n"
                f"Algorithm catalogue (choose the simplest that works, or none):\n{describe_catalogue()}\n\n"
                f"Validated automation patterns (hints only):\n{knowledge_hints(rt, params.industry, ['automation_pattern', 'algorithm'])}\n\n"

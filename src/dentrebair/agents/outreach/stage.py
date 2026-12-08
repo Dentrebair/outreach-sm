@@ -92,7 +92,7 @@ def evaluate_draft(rt, ctx: OutreachContext, draft: EmailDraft, contact: dict, e
     """recipient_checks=False only for previews, which have no real recipient; nothing previewed is ever sent."""
     violations = check_draft(draft, allowed_urls=ctx.allowed_urls, valid_refs=set(ctx.citable), solution_names=ctx.solution_names,
                              supported_text=ctx.supported_text, company_name=ctx.prospect["company_name"], policy=rt.policy,
-                             estimate_numbers=ctx.estimate_numbers)
+                             estimate_numbers=ctx.estimate_numbers, word_range=ctx.playbook.word_range if ctx.playbook else None)
     failed: list[str] = []
     # deterministic dimensions
     t = automation_threshold(rt.settings, rt.policy)

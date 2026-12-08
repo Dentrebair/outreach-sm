@@ -1,21 +1,37 @@
 {% extends "base.html" %}{% block title %}Playbooks{% endblock %}
-{% block content %}<h1>Playbooks</h1>
-<p class="muted">Write an instruction in plain words; the agent turns it into a playbook (the scenarios it fits, and
+{% block content %}<header class="page-head"><div><h1>Playbooks</h1></div><div class="actions"><a class="btn" href="/playbooks/new">New playbook</a></div></header>
+<p class="note">Write an instruction in plain words; the agent turns it into a playbook (the scenarios it fits, and
 instructions for the automation scope, the email and the image) and you confirm it. After researching a company, the
 agent picks the active playbook whose scenarios fit it best, designs two different automation scopes and emails the
 stronger one. Qualification (&gt; 50%), evidence checks, length limits and your approval still apply to every email.</p>
-<p><a href="/playbooks/new"><button>New playbook</button></a></p>
 
-{% if pending %}<div class="card"><b>Waiting for your review</b><ul>{% for d in pending %}
+<details class="card" id="config"><summary><b>Master configuration</b> <span class="muted">{{ cfg.target_countries }}; {{ cfg.industries }}; {{ cfg.company_size }};
+{{ cfg.timeframe() }}; {{ cfg.companies_per_campaign }} companies per campaign</span></summary>
+<form method="post" action="/playbooks/config"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="fields">
+<div><label>Target countries</label><input type="text" name="target_countries" value="{{ cfg.target_countries }}"></div>
+<div><label>Industries</label><input type="text" name="industries" value="{{ cfg.industries }}"></div>
+<div><label>Company size</label><input type="text" name="company_size" value="{{ cfg.company_size }}"></div>
+<div><label>Preferred evidence age (days)</label><input type="number" name="research_days" value="{{ cfg.research_days or '' }}" min="7" max="1825" placeholder="No preference"></div>
+<div><label>Companies to research per campaign</label><input type="number" name="companies_per_campaign" value="{{ cfg.companies_per_campaign }}" min="1" max="500"></div>
+</div>
+<label>Services offered</label><textarea name="services_offered" rows="2">{{ cfg.services_offered }}</textarea>
+<p class="note">New campaigns are prefilled from this. Services offered are given to the playbook builder and the scope-design
+step so proposals stay within what Dentrebair sells. Countries are still subject to the country rules in config
+(for example Germany is blocked and some countries need review). Preferred evidence age ranks companies: those with evidence this recent
+are handled first; older or undated evidence still qualifies.</p>
+<p><button class="secondary">Save configuration</button></p></form></details>
+
+{% if pending %}<div class="well"><b>Waiting for your review</b><ul>{% for d in pending %}
 <li><a href="/playbooks/drafts/{{ d.id }}">{{ d.instructions[:140] }}{% if d.instructions|length > 140 %}…{% endif %}</a> <span class="muted">{{ d.created_at.strftime('%m-%d %H:%M') }}</span></li>{% endfor %}</ul></div>{% endif %}
 
-<table><tr><th>Playbook</th><th>Status</th><th>When to use</th><th class="num">Companies chosen for</th><th class="num">Qualified</th>
+<div class="table-scroll"><table><tr><th>Playbook</th><th>Status</th><th>When to use</th><th class="num">Companies chosen for</th><th class="num">Qualified</th>
 <th class="num">Emails drafted</th><th class="num">Sent</th><th class="num">Replies</th></tr>
-{% for p in playbooks %}<tr><td><a href="/playbooks/{{ p.id }}"><b>{{ p.name }}</b></a><br><span class="muted">v{{ p.version }}, updated {{ p.updated_at.strftime('%Y-%m-%d') }}</span></td>
+{% for p in playbooks %}<tr><td class="wide"><a href="/playbooks/{{ p.id }}"><b>{{ p.name }}</b></a><span class="sub">v{{ p.version }}, updated {{ p.updated_at.strftime('%Y-%m-%d') }}</span></td>
 <td><span class="badge {{ 'b-ok' if p.status == 'ACTIVE' else 'b-warn' if p.status == 'PAUSED' else '' }}">{{ p.status }}</span></td>
-<td style="white-space:pre-line">{{ p.when_to_use[:400] }}{% if p.when_to_use|length > 400 %}…{% endif %}</td>
+<td class="prose-pre reason">{{ p.when_to_use[:400] }}{% if p.when_to_use|length > 400 %}…{% endif %}</td>
 <td class="num">{{ p.companies }}</td><td class="num">{{ p.qualified }}</td><td class="num">{{ p.drafted }}</td><td class="num">{{ p.sent }}</td><td class="num">{{ p.replies }}</td></tr>
-{% else %}<tr><td colspan="8" class="muted">No playbooks yet. Until you add one, every company uses the base prompts.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="8" class="empty">No playbooks yet. Until you add one, every company uses the base prompts.</td></tr>{% endfor %}
 <tr><td class="muted">Base prompts (no playbook)</td><td></td><td class="muted">Used when no playbook is active, none fits, or a campaign allows none.</td>
-<td class="num">{{ base.companies }}</td><td colspan="4"></td></tr></table>
+<td class="num">{{ base.companies }}</td><td colspan="4"></td></tr></table></div>
 {% endblock %}
