@@ -300,3 +300,35 @@ engine:
     # Dentrebair's own delivery price is not published, so implementation cost stays unknown and payback is not
     # computed unless the operator sets these (USD; low, base, high). See D-050.
     implementation_cost_usd: null
+  buyers:                      # Phase 5: buyer discovery (FR-10, CR-001 §13, D-038, D-052)
+    model_tier: light
+    max_tokens: 6000
+    max_searches: 1            # D-042: buyer stage at most 1 search, plus email verification
+    results_per_query: 5
+    page_paths: ["/team", "/our-team", "/about", "/about-us", "/contact", "/contact-us"]
+    max_pages: 2               # company pages that returned text; fetched with the safe fetcher, no search cost
+    page_chars: 6000
+    roles:                     # who owns the affected outcome and budget; never the founder by default (CR-001 §13)
+      problem_resolution: {who: "operations head, or the owner in a small company", query: "operations manager OR head of operations"}
+      cost_optimization: {who: "operations head or finance head", query: "operations manager OR finance manager"}
+      capacity_expansion: {who: "operations head", query: "operations manager OR head of operations"}
+      customer_experience: {who: "customer service or operations head", query: "customer service manager OR operations manager"}
+      revenue_recovery: {who: "commercial or sales head", query: "sales manager OR commercial manager"}
+      capability_unlock: {who: "owner or general manager", query: "general manager OR managing director"}
+      risk_reduction: {who: "compliance owner", query: "compliance manager OR quality manager"}
+      requirement_fulfilment: {who: "compliance owner", query: "compliance manager OR quality manager"}
+      decision_acceleration: {who: "finance head or general manager", query: "finance manager OR general manager"}
+      investment_optimization: {who: "finance head or owner", query: "finance manager OR chief financial officer"}
+  outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
+    model_tier: light
+    max_tokens: 6000
+    max_words: 80              # FR-11 default; longer drafts are blocked (AT-43)
+    strong_evidence_score: 8   # L3 needs the evidence-quality dimension at 8 or more
+    urgency_terms: ["urgent", "urgently", "asap", "immediately", "deadline", "last chance", "act now", "before it's too late",
+                    "running out", "limited time", "don't miss", "time is running out"]
+    roi_terms: ["roi", "return on investment", "payback", "pays for itself", "guaranteed", "guarantee"]
+    ranking:                   # plan §9.5: after the 30-day tier, 0.7 best opportunity + 0.2 qualification + 0.1 buyer access
+      opportunity: 0.7
+      qualification: 0.2
+      buyer_access: 0.1
+      recent_days: 30

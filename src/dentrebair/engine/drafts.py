@@ -1,0 +1,482 @@
+"""Outreach drafts, human review and export (Phase 5: FR-07, FR-11, CR-001 §10 and §13, D-002, D-027, D-052).
+
+The draft task (after buyer discovery) sets Desire, Urgency, Trust and readiness by code (engine.sales), then one
+model call writes one proposition matched to the readiness level. Code checks every version of the text, the model's
+and the operator's alike (AT-43):
+  * at most `max_words` words in the body (default 80);
+  * it cites at least one approved claim, and only approved claims (confirmed, outreach-eligible, company-specific);
+  * every number in subject and body appears in a cited claim or in the cited proof's verbatim figures;
+  * links only to the cited proof; no urgency language unless urgency is evidenced; no ROI or guarantee language
+    unless economics were computed; an L1 draft asks a question (a hypothesis, not a claimed problem).
+A draft that fails is blocked: it can be edited, never approved.
+
+Review (web page or functions below): an edit makes a new version and voids the approval (AT-44). Approval binds the
+SHA-256 of recipient, subject and body, and needs a recipient (a verified address, or one the operator entered
+themself, shown as operator-supplied and never as verified: AT-41). Suppression and claim validity are rechecked at
+approval and at export. Nothing here sends; sending is Phase 5b (D-002).
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import hashlib
+import io
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from pydantic import Field
+
+from dentrebair.agents.llm import LLMGateway
+from dentrebair.agents.prompts import load_file_prompt
+from dentrebair.engine import llm as engine_llm
+from dentrebair.engine import sales
+from dentrebair.engine.base import StrictModel
+from dentrebair.engine.budget import EngineBudget
+from dentrebair.engine.config import EngineConfig
+from dentrebair.engine.economics import numbers_in
+from dentrebair.engine.enums import DraftStatus, OpportunityReason, OpportunityState, Readiness, Stage, TaskStatus, TerminationReason
+from dentrebair.engine.research import _company_lines, retry_note
+from dentrebair.engine.states import audit, transition_opportunity
+from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
+from dentrebair.execution.suppression import is_suppressed
+from dentrebair.persistence.db import Database, J
+
+WORKER = "engine_draft"
+URL_RE = re.compile(r"https?://[^\s)>\]]+")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+class DraftError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- model-facing schema
+class Arguments(StrictModel):
+    desire: str = Field(max_length=300)          # the outcome, in the company's terms
+    urgency: str = Field(max_length=300)         # the evidenced timing, or "none evidenced"
+    trust: str = Field(max_length=300)           # the proof or proposed artifact offered
+
+
+class DraftOutput(StrictModel):
+    opportunity_id: str = Field(max_length=64)
+    subject: str = Field(min_length=3, max_length=120)
+    body: str = Field(min_length=20, max_length=1500)
+    claims: list[str] = Field(min_length=1, max_length=4)       # K labels of the approved claims used
+    proof: bool                                                 # whether the body cites the trust item offered
+    arguments: Arguments
+
+
+# ---------------------------------------------------------------- checks (AT-43)
+@dataclass
+class CheckContext:
+    readiness: Readiness
+    claims: dict[str, str]                       # approved K label -> text plus its quotes
+    proof_text: str = ""                         # cited proof: title and verbatim stats
+    proof_urls: set[str] = field(default_factory=set)
+    urgency_evidenced: bool = False
+    economics_computed: bool = False
+    max_words: int = 80
+    urgency_terms: list[str] = field(default_factory=list)
+    roi_terms: list[str] = field(default_factory=list)
+
+
+def words(text: str) -> int:
+    return len(re.findall(r"\S+", text or ""))
+
+
+def _has_term(text: str, term: str) -> bool:
+    return re.search(rf"(?<![a-z]){re.escape(term.lower())}(?![a-z])", text.lower()) is not None
+
+
+def check_text(subject: str, body: str, cited: list[str], ctx: CheckContext) -> list[str]:
+    problems = []
+    n = words(body)
+    if n > ctx.max_words:
+        problems.append(f"body has {n} words; the limit is {ctx.max_words}")
+    unknown = [k for k in cited if k not in ctx.claims]
+    if unknown:
+        problems.append(f"cites {', '.join(unknown)}, which {'is' if len(unknown) == 1 else 'are'} not approved claims")
+    if not [k for k in cited if k in ctx.claims]:
+        problems.append("cites no approved company-specific claim")
+    allowed = numbers_in(" ".join([ctx.claims[k] for k in cited if k in ctx.claims] + [ctx.proof_text]))
+    stray = sorted({format(x, "f") for x in numbers_in(f"{subject} {body}") - allowed}, key=float)
+    if stray:
+        problems.append(f"numbers not found in the cited claims or proof: {', '.join(stray)}")
+    links = [u.rstrip(".,;:!?\"'") for u in URL_RE.findall(f"{subject} {body}")]
+    bad = [u for u in links if u not in ctx.proof_urls]
+    if bad:
+        problems.append(f"links to {', '.join(bad)}, which is not the cited proof")
+    text = f"{subject} {body}"
+    if not ctx.urgency_evidenced:
+        hits = [t for t in ctx.urgency_terms if _has_term(text, t)]
+        if hits:
+            problems.append(f"urgency language ({', '.join(hits)}) without evidenced urgency")
+    if not ctx.economics_computed:
+        hits = [t for t in ctx.roi_terms if _has_term(text, t)]
+        if hits:
+            problems.append(f"return or guarantee language ({', '.join(hits)}) without computed economics")
+    if ctx.readiness == Readiness.L1 and "?" not in body:
+        problems.append("an L1 (validation-first) draft must put the opportunity as a question")
+    return problems
+
+
+def content_hash(recipient: str | None, subject: str, body: str) -> str:
+    return hashlib.sha256(json.dumps([(recipient or "").lower(), subject, body], ensure_ascii=False).encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- context shared by the task and review
+@dataclass
+class DraftInputs:
+    opp: dict
+    company: dict
+    verification: dict
+    solution: dict
+    usable: dict[str, sales.UsableClaim]
+    assessment: dict[str, dict]
+    readiness: sales.ReadinessResult
+    buyer: dict | None                          # contact row with fit and best email
+    proof: dict | None                          # registry entry of the trust item, when it exists
+
+
+def gather(db: Database, cfg: EngineConfig, opportunity_id: str) -> DraftInputs:
+    opp = db.one("SELECT * FROM engine_opportunities WHERE id=%s", (opportunity_id,))
+    co = db.one("SELECT * FROM engine_companies WHERE id=%s", (opp["company_id"],))
+    ver = db.one("SELECT * FROM engine_verifications WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (opportunity_id,))
+    sol = db.one("SELECT * FROM engine_solutions WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (opportunity_id,))
+    if ver is None or sol is None:
+        raise DraftError("the opportunity has no verification or solution yet")
+    usable = sales.usable_claims(db, opportunity_id)
+    assessment = sales.assess(opp, ver, sol, usable)
+    buyer = db.one("SELECT ct.*, oc.fit, oc.relevance, em.id AS email_id, em.email, em.status AS email_status, em.source AS email_source "
+                   "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+                   "LEFT JOIN LATERAL (SELECT * FROM engine_contact_emails e WHERE e.contact_id=ct.id "
+                   "ORDER BY (e.status='VALID') DESC, (e.source='operator') DESC, e.created_at DESC LIMIT 1) em ON true "
+                   "WHERE oc.opportunity_id=%s AND oc.is_buyer", (opportunity_id,))
+    ready = sales.readiness(company=co, opp=opp, verification=ver, solution=sol, usable=usable, sales=assessment, buyer=buyer, cfg=cfg)
+    item = assessment["trust"]["item"]
+    proof = item["registry"] if item and item.get("status") == "exists" else None
+    return DraftInputs(opp, co, ver, sol, usable, assessment, ready, buyer, proof)
+
+
+def deliverable(buyer: dict | None) -> bool:
+    """A recipient that may be approved: verified by the mail server, or entered by the operator themself."""
+    return bool(buyer and buyer.get("email") and (buyer["email_status"] == "VALID" or buyer["email_source"] == "operator"))
+
+
+def check_context(d: DraftInputs, cfg: EngineConfig, readiness: Readiness, cited_proof: bool) -> CheckContext:
+    proof_text, urls = "", set()
+    if cited_proof and d.proof:
+        proof_text = " ".join([d.proof.get("title") or ""] + [f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])])
+        urls = {d.proof["url"]}
+    return CheckContext(readiness=readiness,
+                        claims={k: " ".join([c.text] + [s["quote"] for s in c.sources]) for k, c in d.usable.items()},
+                        proof_text=proof_text, proof_urls=urls,
+                        urgency_evidenced=d.assessment["urgency"]["status"] == "evidenced",
+                        economics_computed=d.solution["economics"]["roi"] == "computed", max_words=cfg.outreach.max_words,
+                        urgency_terms=cfg.outreach.urgency_terms, roi_terms=cfg.outreach.roi_terms)
+
+
+# ---------------------------------------------------------------- the task
+def draft_task(campaign_id: str, company_id: str, opportunity_id: str) -> TaskSpec:
+    return TaskSpec(campaign_id=campaign_id, company_id=company_id, stage=Stage.BUYER, kind="draft",
+                    objective="Assess readiness and draft one outreach proposition for human review",
+                    idempotency_key=f"draft:{campaign_id}:{opportunity_id}", scope={"opportunity_id": opportunity_id})
+
+
+def queue_draft(db: Database, campaign_id: str, company_id: str, opportunity_id: str) -> dict[str, Any]:
+    tid, created = enqueue(db, draft_task(campaign_id, company_id, opportunity_id))
+    return {"queued": created, "task_id": tid}
+
+
+@dataclass
+class DraftDeps:
+    llm: LLMGateway | None
+    budget: EngineBudget
+    cfg: EngineConfig
+    today: Callable[[], dt.date] = dt.date.today
+
+
+FRAMING = {
+    Readiness.L1: "L1 validation-first: present the opportunity as a hypothesis or a question. Never say the company has "
+                  "the problem; say what was observed and ask whether it matches their experience.",
+    Readiness.L2: "L2 evidence-supported: a personalised value proposition grounded in the cited observations. Keep "
+                  "observations and hypotheses clearly apart.",
+    Readiness.L3: "L3 high conviction: a direct commercial proposal, still citing only the evidence given.",
+}
+
+
+def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
+    def draft(ctx: TaskContext) -> dict[str, Any]:
+        oid = ctx.task["scope"]["opportunity_id"]
+        if ctx.db.one("SELECT 1 AS x FROM engine_drafts WHERE opportunity_id=%s", (oid,)):
+            return {"skipped": "the opportunity already has a draft"}
+        opp = ctx.db.one("SELECT state FROM engine_opportunities WHERE id=%s", (oid,))
+        if opp is None or opp["state"] != OpportunityState.CANDIDATE:
+            raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, "the opportunity is not an open candidate")
+        try:
+            d = gather(ctx.db, deps.cfg, oid)
+        except DraftError as exc:
+            raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, str(exc))
+        with ctx.db.tx() as c:
+            c.execute("UPDATE engine_opportunities SET desire=%s, urgency=%s, trust=%s, readiness=%s, readiness_notes=%s, "
+                      "updated_at=now() WHERE id=%s",
+                      (J(d.assessment["desire"]), J(d.assessment["urgency"]), J(d.assessment["trust"]),
+                       d.readiness.level.value if d.readiness.level else None, J(d.readiness.missing), oid))
+        if d.readiness.level is None:
+            return {"readiness": None, "missing": d.readiness.missing, "note": "not ready for outreach; no draft written"}
+        if deps.llm is None:
+            raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
+        level = d.readiness.level
+        item = d.assessment["trust"]["item"]
+        trust_line = ("none" if item is None else
+                      f"real proof: {d.proof['title'] or d.proof['key']} ({d.proof['url']}); figures, verbatim only: "
+                      + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
+                      f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
+        b = d.buyer
+        payload = "\n".join(_company_lines(d.company, deps.today()) + [
+            f"opportunity_id: {oid}",
+            f"Readiness: {FRAMING[level]}",
+            f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
+            f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",
+            f"Proposed change: {d.solution['proposed_process']} | outcome: {d.solution['outcome']}",
+            f"Urgency: {d.assessment['urgency']['status']} ({d.assessment['urgency']['note'][:200]})",
+            f"Economics: {d.solution['economics']['roi']}",
+            f"Trust item: {trust_line}",
+            f"Word limit for the body: {deps.cfg.outreach.max_words}",
+            "Approved claims (cite by K label; nothing else may be stated as fact):",
+            *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]])
+
+        def semantic(out: DraftOutput) -> list[str]:
+            errs = [] if out.opportunity_id == oid else [f"opportunity_id must be {oid}"]
+            if out.proof and d.proof is None:
+                errs.append("proof is true but the trust item is not existing proof")
+            return errs + check_text(out.subject, out.body, out.claims, check_context(d, deps.cfg, level, out.proof))
+
+        prompt = load_file_prompt(WORKER)
+        res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=[],
+                                    payload=payload, output_model=DraftOutput, tier=deps.cfg.outreach.model_tier,
+                                    max_tokens=deps.cfg.outreach.max_tokens, prompt_version=prompt.version, semantic=semantic)
+        out: DraftOutput = res.output
+        notes = retry_note(WORKER, res)
+        return store(ctx, d, out, level, res.model, res.prompt_version, notes)
+
+    return {"draft": draft}
+
+
+def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, model: str | None, version: str | None,
+          notes: list[str]) -> dict[str, Any]:
+    oid = str(d.opp["id"])
+    recipient = d.buyer["email"] if deliverable(d.buyer) else None
+    cited = [{"claim_id": d.usable[k].id, "label": k, "text": d.usable[k].text, "sources": d.usable[k].sources}
+             for k in dict.fromkeys(out.claims) if k in d.usable]
+    h = content_hash(recipient, out.subject, out.body)
+    with ctx.db.tx() as c:
+        did = str(c.execute(
+            "INSERT INTO engine_drafts(opportunity_id, company_id, campaign_id, task_id, contact_id, contact_email_id, recipient, "
+            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (oid, d.company["id"], ctx.task["campaign_id"], ctx.task["id"], d.buyer["id"] if d.buyer else None,
+             d.buyer["email_id"] if recipient else None, recipient, level.value, out.subject, out.body, J(cited),
+             J([d.proof] if out.proof and d.proof else []), J(out.arguments.to_json()), h, DraftStatus.READY.value, model,
+             version)).fetchone()["id"])
+        c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by) "
+                  "VALUES (%s,1,%s,%s,%s,%s,%s)", (did, out.subject, out.body, recipient, h, "engine:draft"))
+        c.execute("UPDATE engine_opportunities SET contact_pending=%s WHERE id=%s", (recipient is None, oid))
+        transition_opportunity(c, oid, OpportunityState.READY_FOR_REVIEW, actor="engine:draft")
+        audit(c, "engine:draft", "engine:drafted", "engine_draft", did, {"readiness": level.value, "claims": [x["label"] for x in cited],
+                                                                       "contact_pending": recipient is None, "notes": notes})
+    return {"draft_id": did, "readiness": level.value, "words": words(out.body), "contact_pending": recipient is None,
+            "claims": [x["label"] for x in cited], "missing_for_next_level": d.readiness.missing}
+
+
+# ---------------------------------------------------------------- review actions (web page)
+def _draft(c, draft_id: str) -> dict:
+    row = c.execute("SELECT * FROM engine_drafts WHERE id=%s FOR UPDATE", (draft_id,)).fetchone()
+    if row is None:
+        raise DraftError("draft not found")
+    return row
+
+
+def problems(db: Database, cfg: EngineConfig, draft: dict) -> list[str]:
+    """Every check on the draft as it stands now: the text, its claims (still approved?), the opportunity, the recipient."""
+    d = gather(db, cfg, str(draft["opportunity_id"]))
+    labels = [c["label"] for c in draft["claims"]]
+    out = check_text(draft["subject"], draft["body"], labels,
+                     check_context(d, cfg, Readiness(draft["readiness"]), bool(draft["proof"])))
+    gone = [c["label"] for c in draft["claims"] if c["label"] not in d.usable or d.usable[c["label"]].id != c["claim_id"]]
+    if gone:
+        out.append(f"claims no longer approved: {', '.join(gone)}")
+    if d.opp["verdict"] not in sales.VERIFIED:
+        out.append(f"the opportunity's verdict is now {d.opp['verdict']}")
+    return out
+
+
+def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[str]]:
+    row = _draft(c, did)
+    found = problems(db, cfg, row)
+    status = DraftStatus.BLOCKED if found else DraftStatus.READY
+    c.execute("UPDATE engine_drafts SET status=%s, problems=%s, updated_at=now() WHERE id=%s", (status.value, J(found), did))
+    return status.value, found
+
+
+def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str) -> int:
+    h = content_hash(recipient, subject, body)
+    if h == row["content_hash"]:
+        return row["version"]
+    v = row["version"] + 1
+    c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
+              (f"{why}: version {v} by {actor}", row["id"]))
+    c.execute("UPDATE engine_drafts SET subject=%s, body=%s, recipient=%s, contact_email_id=%s, content_hash=%s, version=%s, "
+              "updated_at=now() WHERE id=%s", (subject, body, recipient, email_id, h, v, row["id"]))
+    c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by) "
+              "VALUES (%s,%s,%s,%s,%s,%s,%s)", (row["id"], v, subject, body, recipient, h, actor))
+    opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
+    if opp["state"] == OpportunityState.APPROVED:
+        transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
+    audit(c, actor, f"engine:draft_{why}", "engine_draft", str(row["id"]), {"version": v, "hash": h})
+    return v
+
+
+def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: str, actor: str) -> dict:
+    """AT-44: a new version; any approval is void; the checks run again on the new text."""
+    subject, body = subject.strip(), body.strip()
+    if not subject or not body:
+        raise DraftError("subject and body are required")
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("a rejected draft cannot be edited")
+        v = _new_version(c, row, subject=subject, body=body, recipient=row["recipient"], email_id=row["contact_email_id"],
+                         actor=actor, why="edited")
+    with db.tx() as c:
+        status, found = _recheck(c, db, cfg, draft_id)
+    return {"version": v, "status": status, "problems": found}
+
+
+def set_recipient(db: Database, cfg: EngineConfig, draft_id: str, *, email: str, actor: str) -> dict:
+    """The operator supplies an address they know for the buyer. It is stored as operator-supplied, never as
+    verified (AT-41); the recipient is part of the approved hash, so any approval is void."""
+    email = email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise DraftError("that is not an email address")
+    if is_suppressed(db, email=email):
+        raise DraftError("that address or its domain is on the suppression list")
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("a rejected draft cannot be changed")
+        if row["contact_id"] is None:
+            raise DraftError("no buyer was identified for this draft; there is no contact to attach the address to")
+        em = c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, note) VALUES (%s,%s,'NOT_VERIFIED','operator',%s) "
+                       "ON CONFLICT (contact_id, email) DO UPDATE SET source='operator' RETURNING id",
+                       (row["contact_id"], email, f"entered by {actor}")).fetchone()
+        v = _new_version(c, row, subject=row["subject"], body=row["body"], recipient=email, email_id=str(em["id"]), actor=actor,
+                         why="recipient")
+        c.execute("UPDATE engine_opportunities SET contact_pending=false WHERE id=%s", (row["opportunity_id"],))
+    with db.tx() as c:
+        status, found = _recheck(c, db, cfg, draft_id)
+    return {"version": v, "status": status, "problems": found}
+
+
+def recipient_problem(db: Database, draft: dict) -> str | None:
+    if not draft["recipient"]:
+        return "no recipient: the buyer has no verified address (contact-pending); enter one you know, or wait"
+    em = db.one("SELECT * FROM engine_contact_emails WHERE id=%s", (draft["contact_email_id"],))
+    if em is None or em["email"] != draft["recipient"] or not (em["status"] == "VALID" or em["source"] == "operator"):
+        return "the recipient's address is not verified or operator-supplied"
+    if is_suppressed(db, email=draft["recipient"]):
+        return "the recipient or their domain is on the suppression list"
+    return None
+
+
+def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> str:
+    """Binds this exact version (recipient, subject, body). Everything is rechecked first."""
+    with db.tx() as c:
+        status, found = _recheck(c, db, cfg, draft_id)
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("the draft was rejected")
+        if found:
+            raise DraftError("blocked: " + "; ".join(found))
+        why = recipient_problem(db, row)
+        if why:
+            raise DraftError(why)
+        if content_hash(row["recipient"], row["subject"], row["body"]) != row["content_hash"]:
+            raise DraftError("stored content does not match its hash; reload and review again")
+        opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
+        if opp["state"] != OpportunityState.READY_FOR_REVIEW:
+            raise DraftError(f"the opportunity is {opp['state']}, not ready for review")
+        c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason='superseded' WHERE draft_id=%s "
+                  "AND status='active'", (draft_id,))
+        aid = str(c.execute("INSERT INTO engine_draft_approvals(draft_id, content_hash, approved_by) VALUES (%s,%s,%s) RETURNING id",
+                            (draft_id, row["content_hash"], actor)).fetchone()["id"])
+        c.execute("UPDATE engine_drafts SET status='approved', updated_at=now() WHERE id=%s", (draft_id,))
+        transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.APPROVED, actor=actor)
+        audit(c, actor, "engine:draft_approved", "engine_draft", draft_id, {"hash": row["content_hash"], "version": row["version"],
+                                                                           "recipient": row["recipient"]})
+    return aid
+
+
+def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
+                  (f"rejected by {actor}", draft_id))
+        c.execute("UPDATE engine_drafts SET status='rejected', updated_at=now() WHERE id=%s", (draft_id,))
+        opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
+        if opp["state"] in (OpportunityState.READY_FOR_REVIEW, OpportunityState.APPROVED):
+            transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.REJECTED, actor=actor,
+                                   reason=OpportunityReason.OPERATOR_REJECTED)
+        audit(c, actor, "engine:draft_rejected", "engine_draft", draft_id, {"reason": reason[:500]})
+
+
+def active_approval(db: Database, draft_id: str) -> dict | None:
+    return db.one("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND status='active'", (draft_id,))
+
+
+def cell(value: Any) -> str:
+    """Spreadsheet formula injection: a cell starting with = + - @ (or a control character) is executed by Excel and
+    Sheets. Drafts carry model and web text, so such cells are prefixed with an apostrophe."""
+    s = "" if value is None else str(value)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
+EXPORT_FIELDS = ["company", "recipient", "recipient_status", "contact", "role", "readiness", "subject", "body", "claims", "proof",
+                 "approved_by", "approved_at", "content_hash"]
+
+
+def export(db: Database, cfg: EngineConfig, campaign_id: str, *, actor: str) -> tuple[str, list[dict]]:
+    """CSV of approved drafts whose approval matches their current content, after rechecking suppression and claims.
+    Returns (csv text, excluded drafts with the reason). Exporting does not send and does not change any state."""
+    rows, excluded = [], []
+    for dr in db.all("SELECT d.*, co.name AS company, ct.full_name, ct.role, em.status AS email_status, em.source AS email_source "
+                     "FROM engine_drafts d JOIN engine_companies co ON co.id=d.company_id LEFT JOIN engine_contacts ct ON ct.id=d.contact_id "
+                     "LEFT JOIN engine_contact_emails em ON em.id=d.contact_email_id "
+                     "WHERE d.campaign_id=%s AND d.status='approved' ORDER BY co.name", (campaign_id,)):
+        ap = active_approval(db, str(dr["id"]))
+        why = None
+        if ap is None or ap["content_hash"] != dr["content_hash"] or \
+                content_hash(dr["recipient"], dr["subject"], dr["body"]) != dr["content_hash"]:
+            why = "no approval for the current content"
+        else:
+            why = recipient_problem(db, dr) or ("; ".join(problems(db, cfg, dr)) or None)
+        if why:
+            excluded.append({"company": dr["company"], "draft_id": str(dr["id"]), "reason": why})
+            continue
+        rows.append({"company": dr["company"], "recipient": dr["recipient"],
+                     "recipient_status": "verified" if dr["email_status"] == "VALID" else "operator-supplied (not verified)",
+                     "contact": dr["full_name"], "role": dr["role"], "readiness": dr["readiness"], "subject": dr["subject"],
+                     "body": dr["body"],
+                     "claims": " | ".join(f"{c['text']} ({', '.join(s['url'] for s in c['sources'])})" for c in dr["claims"]),
+                     "proof": " | ".join(p["url"] for p in dr["proof"]), "approved_by": ap["approved_by"],
+                     "approved_at": ap["created_at"].isoformat(), "content_hash": dr["content_hash"]})
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=EXPORT_FIELDS)
+    w.writeheader()
+    w.writerows([{k: cell(v) for k, v in r.items()} for r in rows])
+    with db.tx() as c:
+        audit(c, actor, "engine:export", "engine_campaign", campaign_id, {"rows": len(rows), "excluded": excluded})
+    return buf.getvalue(), excluded

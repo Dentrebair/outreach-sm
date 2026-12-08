@@ -26,7 +26,7 @@ from dentrebair.engine.identity import canonical_domain, mentions_name, names_ma
 from dentrebair.engine.providers.base import JobPosting, Place, Review
 
 SourceType = Literal["maps_listing", "maps_review", "owner_update", "job_posting", "homepage", "google_review",
-                     "trustpilot_review", "search_result"]
+                     "trustpilot_review", "search_result", "company_page"]
 
 
 class EvidenceIn(StrictModel):
@@ -43,9 +43,9 @@ class EvidenceIn(StrictModel):
 # D-029 freshness in days by source type; None = dated history (kept as is, never revalidated).
 FRESH_DAYS: dict[str, int | None] = {
     "maps_listing": 90, "homepage": 90, "search_result": 60, "job_posting": 14, "maps_review": 30, "google_review": 30,
-    "trustpilot_review": 30, "owner_update": None,
+    "trustpilot_review": 30, "owner_update": None, "company_page": 90,
 }
-WEB_PAGES = ("homepage", "search_result")
+WEB_PAGES = ("homepage", "search_result", "company_page")
 _TRACKING = re.compile(r"^(utm_.*|gclid|fbclid|msclkid|mc_cid|mc_eid|ref|ref_src|_hsenc|_hsmi|igshid|yclid|srsltid)$", re.I)
 
 

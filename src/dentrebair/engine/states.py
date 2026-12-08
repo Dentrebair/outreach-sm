@@ -30,7 +30,7 @@ O = OpportunityState
 OPPORTUNITY_TRANSITIONS: dict[OpportunityState, frozenset[OpportunityState]] = {   # plan §4 (D-042)
     O.CANDIDATE: frozenset({O.READY_FOR_REVIEW, O.MONITOR, O.REJECTED}),
     O.READY_FOR_REVIEW: frozenset({O.APPROVED, O.REJECTED}),
-    O.APPROVED: frozenset({O.SENT, O.REJECTED}),
+    O.APPROVED: frozenset({O.SENT, O.REJECTED, O.READY_FOR_REVIEW}),   # an edit after approval voids it (AT-44)
     O.SENT: frozenset({O.CLOSED}),
     O.MONITOR: frozenset({O.CANDIDATE, O.REJECTED}),
 }

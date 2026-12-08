@@ -1,7 +1,7 @@
 # Acceptance tests (PRD v1.1, with D-040 to D-043)
 
 The tests each phase of the new pipeline (`src/dentrebair/engine/`, D-044) must make pass, written with pytest. Phase 0's tests are implemented in
-`tests/test_engine_foundation.py`, Phase 1's in `tests/test_engine_screening.py` and Phase 2's in `tests/test_engine_research.py` (2026-12-08, all passing); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
+`tests/test_engine_foundation.py`, Phase 1's in `tests/test_engine_screening.py`, Phase 2's in `tests/test_engine_research.py`, Phase 3's in `tests/test_engine_playbooks.py`, Phase 4's in `tests/test_engine_verification.py` and Phase 5's in `tests/test_engine_outreach.py` (all passing on 2026-12-09); the rest are not implemented yet. A test is "done" only when it runs in CI against the code, with
 synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and operator decisions (D-xxx).
 
 ## Screening and company scoring
@@ -42,7 +42,7 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 | ID | Scenario | Expected result | Source | Phase |
 |---|---|---|---|---|
 | AT-61 | A result about a different company with the same name | Not stored as this company's evidence (no domain, address, city or phone match) | D-038 | 2 (done) |
-| AT-62 | A person matching only by name | Not accepted as buyer without a company-domain email, employer on profile, or listing on the company site | D-038 | 5 |
+| AT-62 | A person matching only by name | Not accepted as buyer without a company-domain email, employer on profile, or listing on the company site | D-038 | 5 (done) |
 | AT-63 | The same page found by several stages under different URLs (tracking codes, `www.`, trailing slash) | Stored and paid for once; richest copy kept; counted once as evidence | D-038 | 2 (done) |
 | AT-64 | Evidence too thin for any opportunity | "Nothing solid" result with the closest weak signal and the reason; no invented opportunity | D-038 | 2 (done) |
 
@@ -82,13 +82,13 @@ synthetic fixtures labelled as such. Source: PRD §7 (v1.0), CR-001 §19, and op
 | AT-35 | Arithmetic or unsupported ROI in a model output | Recomputed by code; unsupported ROI blocked | PRD §7 | 4 (done) |
 | AT-36 | Case study does not exist | Never claimed; only registry items (D-013). Services outside the listed ones are kept but marked unlisted (D-051) | CR §19 | 4 (done) |
 | AT-37 | Proof artifact not yet created | Labelled proposed | CR §12 | 4 (done) |
-| AT-38 | No genuine urgency | L1 or L2 outreach allowed; urgency unknown/absent | CR §19 | 5 |
-| AT-39 | L3 requested without timing or proof | Readiness capped at L2 | D-022 | 5 |
-| AT-40 | Verified email not found | Contact-pending; draft kept; not ready for delivery | CR §19 | 5 |
-| AT-41 | Guessed email | Never marked verified | PRD FR-10 | 5 |
-| AT-42 | Fabricated contact | Rejected | PRD §7 | 5 |
-| AT-43 | Draft over 80 words or with unapproved claims | Blocked | PRD FR-11 | 5 |
-| AT-44 | Edit after approval | New version; approval void | D-002 | 5 |
+| AT-38 | No genuine urgency | L1 or L2 outreach allowed; urgency unknown/absent | CR §19 | 5 (done) |
+| AT-39 | L3 requested without timing or proof | Readiness capped at L2 | D-022 | 5 (done) |
+| AT-40 | Verified email not found | Contact-pending; draft kept; not ready for delivery | CR §19 | 5 (done) |
+| AT-41 | Guessed email | Never marked verified | PRD FR-10 | 5 (done) |
+| AT-42 | Fabricated contact | Rejected | PRD §7 | 5 (done) |
+| AT-43 | Draft over 80 words or with unapproved claims | Blocked | PRD FR-11 | 5 (done) |
+| AT-44 | Edit after approval | New version; approval void | D-002 | 5 (done) |
 | AT-45 | User has not approved | No delivery status, no send | CR §19, D-027 | 5b |
 | AT-46 | Suppressed recipient or blocked jurisdiction at send time | Send refused | D-027 | 5b |
 | AT-47 | Hostinger timeout or 5xx | UNCERTAIN; Sent folder reconciled before any retry | D-002 | 5b |

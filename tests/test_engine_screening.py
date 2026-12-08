@@ -197,14 +197,20 @@ def evidence_types(db, company_id) -> list[str]:
 
 
 # ================================================================ schema, config, registry
-def test_sql_check_lists_match_code():
+def check_values(db, constraint: str) -> set[str]:
+    """Values allowed by a CHECK constraint as migrated (later migrations may redefine it, e.g. 017)."""
+    d = db.one("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname=%s", (constraint,))["d"]
+    return set(re.findall(r"'([a-z_]+)'", d))
+
+
+def test_sql_check_lists_match_code(db):
     sql = (ROOT / "migrations" / "013_engine_screening.sql").read_text()
 
     def values(after: str) -> set[str]:
         block = sql[sql.index(after):]
         return set(re.findall(r"'([a-z_]+)'", block[: block.index(")")]))
 
-    assert values("source_type       text NOT NULL CHECK (source_type IN (") == set(EvidenceIn.model_fields["source_type"].annotation.__args__)
+    assert check_values(db, "engine_evidence_source_type_check") == set(EvidenceIn.model_fields["source_type"].annotation.__args__)
     from dentrebair.engine.screening import ROUTE_STATE
     assert values("route             text NOT NULL CHECK (route IN") == set(ROUTE_STATE)
 

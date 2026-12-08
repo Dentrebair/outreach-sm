@@ -10,9 +10,9 @@ from dentrebair.config import get_policy
 
 
 def _runtime(db):
-    from dentrebair.engine.runtime import build_engine
+    from dentrebair.engine.runtime import build_engine, email_verifier
     from dentrebair.telemetry.usage import UsageRecorder
-    return build_engine(db, usage=UsageRecorder(db, get_policy()))
+    return build_engine(db, usage=UsageRecorder(db, get_policy()), email=email_verifier())
 
 
 def _campaign(db, cfg, a) -> str:
@@ -77,6 +77,28 @@ def cmd_verify(a) -> None:
     rows = db.all("SELECT c.id, c.name FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
                   "WHERE cc.campaign_id=%s AND c.state='researched'", (a.campaign,))
     print(json.dumps({r["name"]: queue_verification(db, a.campaign, str(r["id"])) for r in rows}, indent=2, default=str))
+
+
+def cmd_outreach(a) -> None:
+    """Queue buyer discovery for solved opportunities that have none (catches ones a failed task left behind)."""
+    from dentrebair.engine.buyers import queue_buyer
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    rows = db.all("SELECT DISTINCT ON (s.opportunity_id) s.opportunity_id, s.company_id, s.recommended, o.title FROM engine_solutions s "
+                  "JOIN engine_opportunities o ON o.id=s.opportunity_id WHERE s.campaign_id=%s AND o.state='candidate' "
+                  "ORDER BY s.opportunity_id, s.created_at DESC", (a.campaign,))
+    print(json.dumps({r["title"]: queue_buyer(db, a.campaign, str(r["company_id"]), str(r["opportunity_id"]))
+                      for r in rows if r["recommended"] != "no_change"}, indent=2, default=str))
+
+
+def cmd_rank(a) -> None:
+    import datetime as dt
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.sales import metrics, rank
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    print(json.dumps({"ranking": rank(db, a.campaign, EngineConfig.load(), dt.date.today()), "metrics": metrics(db, a.campaign)},
+                     indent=2, default=str))
 
 
 def cmd_work(a) -> None:
@@ -171,6 +193,12 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s = es.add_parser("verify", help="queue verification for researched companies in a campaign")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_verify)
+    s = es.add_parser("outreach", help="queue buyer discovery and drafting for solved opportunities in a campaign")
+    s.add_argument("--campaign", required=True)
+    s.set_defaults(fn=cmd_outreach)
+    s = es.add_parser("rank", help="ranked companies (30-day tier, then score) and FR-08 metrics for a campaign")
+    s.add_argument("--campaign", required=True)
+    s.set_defaults(fn=cmd_rank)
     s = es.add_parser("work", help="run queued tasks until the queue is empty")
     s.add_argument("--campaign")
     s.add_argument("--max-tasks", type=int, default=50)

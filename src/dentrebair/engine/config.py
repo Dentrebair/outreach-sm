@@ -124,6 +124,39 @@ class SolutionsConfig(StrictModel):
     implementation_cost_usd: CostRange | None    # operator's delivery price; unknown blocks payback (D-050)
 
 
+class BuyerRole(StrictModel):
+    who: str                                       # shown to the model: who owns the outcome
+    query: str = Field(max_length=80)              # role words for the one buyer search
+
+
+class BuyersConfig(StrictModel):
+    model_tier: str
+    max_tokens: int = Field(ge=500)
+    max_searches: int = Field(ge=0, le=2)          # also capped by the buyer stage ceiling and the company's searches
+    results_per_query: int = Field(ge=1, le=10)
+    page_paths: list[str]                          # company pages tried for named people (free: own fetcher)
+    max_pages: int = Field(ge=0, le=4)
+    page_chars: int = Field(ge=500)
+    roles: dict[str, BuyerRole]                    # opportunity category -> who owns the outcome (CR-001 §13)
+
+
+class RankingConfig(StrictModel):
+    opportunity: float = Field(ge=0, le=1)
+    qualification: float = Field(ge=0, le=1)
+    buyer_access: float = Field(ge=0, le=1)
+    recent_days: int = Field(ge=1)                 # D-005: evidence inside the window ranks a company first
+
+
+class OutreachConfig(StrictModel):
+    model_tier: str
+    max_tokens: int = Field(ge=500)
+    max_words: int = Field(ge=20, le=200)          # FR-11 default 80
+    strong_evidence_score: int = Field(ge=0, le=10)   # L3 "strong evidence": evidence-quality dimension at least this
+    urgency_terms: list[str]                       # blocked unless urgency is evidenced (no fabricated urgency)
+    roi_terms: list[str]                           # blocked unless economics were computed (no unsupported ROI)
+    ranking: RankingConfig
+
+
 class EngineConfig(StrictModel):
     budgets: BudgetDefaults
     screening: ScreeningConfig
@@ -131,6 +164,8 @@ class EngineConfig(StrictModel):
     playbooks: PlaybookConfig
     verification: VerificationConfig
     solutions: SolutionsConfig
+    buyers: BuyersConfig
+    outreach: OutreachConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)

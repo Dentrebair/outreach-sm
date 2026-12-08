@@ -2,7 +2,8 @@
 
 The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
 (source and screen), Phase 2 (research and opportunities), Phase 3 (optional playbook) and Phase 4 (verification and
-solutions) are in place. Implementation choices are recorded in D-045 to D-051.
+solutions) and Phase 5 (sales assessment, buyer discovery, drafts and review) are in place. Implementation choices
+are recorded in D-045 to D-052. Nothing in the engine sends; sending is Phase 5b.
 
 ## Layout
 
@@ -26,8 +27,11 @@ solutions) are in place. Implementation choices are recorded in D-045 to D-051.
 | `playbooks.py`, `playbooks.yaml` | Playbook router and `playbook` task; the seven versioned playbook guidance texts. |
 | `verification.py` | `verify` task: selects one opportunity per company, runs the independent verifier and sets the verdict in code. |
 | `solutions.py`, `economics.py` | `solution` task: solution engineering, option comparison, registry checks; economics computed by code. |
+| `sales.py` | Desire, Urgency and Trust, readiness gates (L1 to L3), ranking and FR-08 metrics. Code only, no model call. |
+| `buyers.py` | `buyer` task: company pages and one search, people checked against their sources and anchored to the company, email verification. |
+| `drafts.py` | `draft` task, the text checks (AT-43), and review: edit, recipient, approve, reject, CSV export. |
 | `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
-| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / work / status`. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -191,6 +195,66 @@ number or marked as an assumption. Code computes cash savings, time saved and it
 running costs, net cash and payback. Payback needs the implementation cost in `engine.solutions.implementation_cost_usd`,
 which is unset until the operator gives a price.
 
+## Sales assessment, buyers and drafts (Phase 5)
+
+**Order.** A solved opportunity (recommended option other than no change) queues buyer discovery, which queues the
+draft. `dentrebair engine outreach --campaign ID` queues any that were missed.
+
+**Buyer.** Sources are up to two of the company's own pages (`engine.buyers.page_paths`: team, about, contact),
+fetched without search cost, plus the stored homepage and at most one search. One light-tier model call names people
+with roles. Code keeps a person only when:
+- the quote naming them is in the cited source, and so is their role;
+- something other than the name ties them to the company: the company's own site, a company-domain email in the
+  source, or a LinkedIn or XING profile naming the company (AT-62);
+- any email is written in the source and is on the company's domain (AT-42).
+
+The buyer is the person who owns the outcome. A founder or chief executive is chosen only when nobody else does.
+
+**Email.** Reacher checks a published address, or tries common patterns, through a local SMTP check. Only an
+address the mail server accepts (VALID) is verified. Catch-all, unknown and unverified results are stored with their
+status but never used as the recipient (AT-41). Without a verified address the opportunity is contact-pending and the
+draft is still written (AT-40). Tests and scripts never make SMTP checks: only the CLI passes the verifier.
+
+**Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
+absent or unknown. Readiness follows the evidence gates:
+
+| Level | Needs (and every gate below it) |
+|---|---|
+| L1 | Identity confirmed; a usable company-specific claim; a verified open opportunity; a buyer role for its category; a change that is needed and feasible |
+| L2 | Verdict supported; an outcome; the recommended option judged sufficient; a trust item; verification done |
+| L3 | Evidence quality 8+; ROI computed by code; evidenced urgency; registry proof; a buyer who owns the outcome |
+
+The gates the next level still needs are stored in `readiness_notes`. Until the implementation price is set, ROI is
+never computed, so L3 is not reachable. With no level, no draft is written.
+
+**Draft.** One model call, framed by the level: L1 is a question, L2 a value proposition kept apart from hypotheses,
+L3 a direct proposal. Code checks every version, the model's and the operator's:
+- at most 80 words in the body;
+- only approved claims (confirmed, outreach-eligible, company-specific), and at least one;
+- every number in the subject and body appears in a cited claim or in the cited proof's verbatim figures;
+- links only to the cited proof;
+- no urgency words without evidenced urgency, and no ROI or guarantee words without computed ROI.
+
+A model draft that fails is retried, then the task fails with nothing stored. An edit that fails leaves the draft
+blocked: it can be edited again but not approved.
+
+**Review** at `/engine` (ranked companies, metrics, CSV export) and `/engine/opportunities/{id}` (the draft as it
+would be sent, its checks, the review form, the assessment, the people found, and claims with their sources).
+- Approval binds the SHA-256 of recipient, subject and body.
+- An edit or a recipient change makes a new version, voids the approval and returns the opportunity to ready for
+  review (AT-44).
+- The operator may enter an address they know. It is stored and shown as operator-supplied, never as verified.
+- Suppression, claim validity and the verdict are rechecked at approval and at export.
+- Reject closes the opportunity as `operator_rejected`.
+
+**Export.** A CSV of approved drafts whose approval matches their current content. Cells starting with `=`, `+`, `-`
+or `@` are escaped. Excluded drafts are counted in the `X-Excluded-Drafts` header, with reasons in the audit log.
+
+**Ranking** (`dentrebair engine rank --campaign ID`). Companies with evidence from the last 30 days come first. Then
+0.7 × best verified opportunity + 0.2 × screening score + 0.1 × buyer access (100 for a usable address, 50 for a
+named buyer without one, 0 when nobody was found), over the known parts, with coverage shown. Ties go to the company
+with more other open opportunities.
+
 ## Budgets
 
 Each campaign has two money pools:
@@ -254,5 +318,8 @@ DataForSEO adapters run against `httpx.MockTransport` with response shapes taken
 
 `tests/test_engine_verification.py` covers AT-31 to AT-37: verdict rules, the verification and solution tasks,
 economics and the registry.
+
+`tests/test_engine_outreach.py` covers AT-38 to AT-44 and AT-62: readiness gates, buyer checks, email status, draft
+checks, review, suppression rechecks, export, ranking, metrics and the review pages.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

@@ -11,6 +11,10 @@ from typing import Any
 from dentrebair.agents.llm import LLMGateway, OpenRouterGateway
 from dentrebair.config import PolicyConfig, Settings, get_policy, get_settings
 from dentrebair.engine.budget import EngineBudget
+from dentrebair.engine.buyers import BuyerDeps, queue_buyer
+from dentrebair.engine.buyers import make_handlers as buyer_handlers
+from dentrebair.engine.drafts import DraftDeps, queue_draft
+from dentrebair.engine.drafts import make_handlers as draft_handlers
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.gateway import ProviderGateway
 from dentrebair.engine.providers.base import Provider
@@ -29,6 +33,17 @@ from dentrebair.engine.sourcing import SourcingDeps
 from dentrebair.engine.sourcing import make_handlers as sourcing_handlers
 from dentrebair.engine.tasks import Handler
 from dentrebair.persistence.db import Database
+
+
+def email_verifier(settings: Settings | None = None, policy: PolicyConfig | None = None) -> Any:
+    """Reacher (pattern check and SMTP verification) when EMAIL_FINDER=reacher, else None (buyers stay contact-pending)."""
+    s, p = settings or get_settings(), policy or get_policy()
+    if s.email_finder != "reacher":
+        return None
+    from dentrebair.integrations.email_finder.reacher import ReacherClient, ReacherFinder
+    return ReacherFinder(ReacherClient(s.reacher_binary, s.reacher_hello_name, s.reacher_from_email,
+                                       float(p.get("contacts.finder_timeout_seconds", 90))),
+                         int(p.get("contacts.finder_max_candidates", 8)))
 
 
 def after_routing(db: Database, decision: dict, campaign_id: str, company_id: str) -> dict:
@@ -50,7 +65,10 @@ class EngineRuntime:
 
 def build_engine(db: Database, *, settings: Settings | None = None, policy: PolicyConfig | None = None, llm: LLMGateway | None = None,
                  places: list[Provider] | None = None, jobs: list[Provider] | None = None, reviews: list[Provider] | None = None,
-                 search: list[Provider] | None = None, fetcher: Any = None, usage: Any = None, today=None) -> EngineRuntime:
+                 search: list[Provider] | None = None, fetcher: Any = None, usage: Any = None, today=None,
+                 email: Any = None) -> EngineRuntime:
+    """`email`: the buyer email verifier (Reacher). Not built from Settings here: the CLI passes it explicitly
+    (`email_verifier`), so tests and scripts never make SMTP checks by accident."""
     s = settings or get_settings()
     p = policy or get_policy()
     cfg = EngineConfig.load(p)
@@ -101,9 +119,14 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                          on_finished=lambda campaign, company: queue_verification(db, campaign, company))
     vdeps = VerificationDeps(llm=llm, budget=budget, cfg=cfg, search=search, today=sdeps.today,
                              on_verified=lambda campaign, company, opp: queue_solution(db, campaign, company, opp))
+    bdeps = BuyerDeps(llm=llm, budget=budget, cfg=cfg, search=search, fetcher=fetcher, email=email, today=sdeps.today,
+                      on_found=lambda campaign, company, opp: queue_draft(db, campaign, company, opp))
     handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
                 **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),
-                **solution_handlers(SolutionDeps(llm=llm, budget=budget, cfg=cfg))}
-    names = {"model": [type(llm).__name__] if llm else [], "places": [x.name for x in places], "jobs": [x.name for x in jobs],
+                **solution_handlers(SolutionDeps(llm=llm, budget=budget, cfg=cfg,
+                                                 on_solved=lambda campaign, company, opp: queue_buyer(db, campaign, company, opp))),
+                **buyer_handlers(bdeps), **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today))}
+    names = {"model": [type(llm).__name__] if llm else [], "email": [type(email).__name__] if email else [],
+             "places": [x.name for x in places], "jobs": [x.name for x in jobs],
              "reviews": [x.name for x in reviews], "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
     return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names)

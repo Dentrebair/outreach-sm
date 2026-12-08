@@ -162,6 +162,7 @@ class SolutionDeps:
     budget: EngineBudget
     cfg: EngineConfig
     registry_loader: Callable[[], CapabilityRegistry] = load_capabilities
+    on_solved: Callable[[str, str, str], dict] | None = None     # (campaign, company, opportunity) -> buyer queueing
 
 
 def make_handlers(deps: SolutionDeps) -> dict[str, Handler]:
@@ -230,8 +231,11 @@ def make_handlers(deps: SolutionDeps) -> dict[str, Handler]:
                                        reason=OpportunityReason.NO_CHANGE_NEEDED)
             audit(c, "engine:solution", "engine:solution_designed", "engine_opportunity", oid,
                   {"solution_id": sid, "recommended": rec.value, "roi": economics["roi"]})
-        return {"solution_id": sid, "recommended": rec.value, "capabilities": [x["key"] or x["label"] for x in caps],
-                "trust": [f"{t['kind']}:{t['status']}" for t in trust], "economics": economics["roi"]}
+        result = {"solution_id": sid, "recommended": rec.value, "capabilities": [x["key"] or x["label"] for x in caps],
+                  "trust": [f"{t['kind']}:{t['status']}" for t in trust], "economics": economics["roi"]}
+        if rec != SolutionOption.NO_CHANGE and deps.on_solved:
+            result["buyer"] = deps.on_solved(str(ctx.task["campaign_id"]), str(ctx.task["company_id"]), oid)
+        return result
 
     return {"solution": solution}
 

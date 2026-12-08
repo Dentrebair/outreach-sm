@@ -216,3 +216,19 @@ class OpportunityReason(StrEnum):
     ADEQUATE_SOLUTION = "adequate_solution"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
     NO_CHANGE_NEEDED = "no_change_needed"
+    OPERATOR_REJECTED = "operator_rejected"
+
+
+class Readiness(StrEnum):
+    """Outreach readiness (CR-001 §10), set by evidence gates in code, never by a score alone."""
+
+    L1 = "L1"          # validation-first: a hypothesis or question
+    L2 = "L2"          # evidence-supported value proposition
+    L3 = "L3"          # high conviction: direct commercial proposal
+
+
+class DraftStatus(StrEnum):
+    READY = "ready"            # passes every check; awaits human approval
+    BLOCKED = "blocked"        # fails a check (AT-43); cannot be approved until edited
+    APPROVED = "approved"      # a human approved this exact content hash
+    REJECTED = "rejected"

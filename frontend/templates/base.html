@@ -14,6 +14,7 @@
   <nav class="nav" aria-label="Main">
     <div class="nav-group">
       <a href="/"{% if path == '/' or path.startswith('/campaigns') or path.startswith('/prospects') %} aria-current="page"{% endif %}>Campaigns</a>
+      <a href="/engine"{% if path.startswith('/engine') %} aria-current="page"{% endif %}>Ranked opportunities</a>
       <a href="/outreach?status=APPROVAL_REQUIRED"{% if path.startswith('/outreach') or path.startswith('/messages') %} aria-current="page"{% endif %}>Approvals</a>
       <a href="/contacts"{% if path.startswith('/contacts') %} aria-current="page"{% endif %}>Contacts</a>
       <a href="/playbooks"{% if path.startswith('/playbooks') %} aria-current="page"{% endif %}>Playbooks</a>

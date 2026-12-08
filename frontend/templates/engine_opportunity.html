@@ -1,0 +1,80 @@
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ opp.title }}{% endblock %}
+{% block content %}
+<header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ opp.campaign_id }}">Ranked opportunities</a></p>
+<h1>{{ opp.title }}</h1>
+<p class="page-sub"><span class="badge">{{ state(opp.state) }}</span>{% if opp.verdict %}<span class="badge">{{ state(opp.verdict) }}</span>{% endif %}
+{% if opp.readiness %}<span class="badge">{{ opp.readiness }}</span>{% endif %}{% if opp.contact_pending %}<span class="badge b-warn">Contact-pending</span>{% endif %}
+{{ opp.company }}{% if opp.city %}, {{ opp.city }}{% endif %}</p></div></header>
+
+{% if draft %}
+<div class="split">
+<article class="sheet" aria-label="Draft as it would be sent">
+  <dl class="sheet-head">
+    <dt>To</dt><dd>{% if draft.recipient %}{{ draft.recipient }}{% else %}<span class="warn">No recipient yet (contact-pending)</span>{% endif %}</dd>
+    <dt>Subject</dt><dd>{{ draft.subject }}</dd>
+  </dl>
+  <div class="sheet-body prose-pre">{{ draft.body }}</div>
+</article>
+<section aria-labelledby="checks-head">
+  <h2 id="checks-head">Checks</h2>
+  <p>{{ state(draft.status) }}, version {{ draft.version }}, {{ words }} of {{ max_words }} words, readiness {{ draft.readiness }}</p>
+  {% if checks %}<ul>{% for c in checks %}<li class="bad">{{ c }}</li>{% endfor %}</ul>{% elif draft.status != 'rejected' %}<p class="ok">Text, claims and verdict checks pass.</p>{% endif %}
+  {% if recipient_problem and draft.status != 'rejected' %}<p class="warn">{{ recipient_problem }}</p>{% endif %}
+  {% if approval %}<p class="ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…</p>{% endif %}
+  <p class="note">Nothing is sent from here. Approval binds this exact recipient, subject and body; any edit makes a new version and voids it.</p>
+</section>
+</div>
+
+{% if draft.status != 'rejected' %}<section><h2>Review</h2>
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="d-subject">Subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}"></div>
+<div class="field"><label for="d-body">Body</label><textarea id="d-body" name="body" aria-describedby="d-body-help">{{ draft.body }}</textarea>
+<p class="note" id="d-body-help">Plain text, at most {{ max_words }} words. Facts and numbers must come from the cited claims below; saving runs every check again.</p></div>
+<p><button name="action" value="edit" class="secondary">Save edit</button></p>
+<hr>
+<div class="field"><label for="d-email">Recipient address you know{% if draft.recipient %} (replaces {{ draft.recipient }}){% endif %}</label>
+<input id="d-email" type="email" name="email" aria-describedby="d-email-help">
+<p class="note" id="d-email-help">Stored as operator-supplied, never as verified. Changing the recipient voids any approval.</p></div>
+<p><button name="action" value="recipient" class="secondary">Set recipient</button></p>
+<hr>
+<div class="field"><label for="d-note">Reason (for reject)</label><input id="d-note" type="text" name="note"></div>
+<div class="actions"><button name="action" value="approve">Approve exact version</button>
+<button name="action" value="reject" class="danger">Reject</button></div></form></section>{% endif %}
+{% else %}
+<div class="banner warn">No draft yet.{% if opp.readiness_notes %} Not ready for outreach: {{ opp.readiness_notes|join('; ') }}.{% endif %}</div>
+{% endif %}
+
+<section><h2>Sales assessment</h2>
+{% if opp.desire %}<dl class="meta cols">
+<div><dt>Desire</dt><dd>{{ opp.desire.outcome }}<span class="sub">Commercial value {{ opp.desire.commercial_value_score if opp.desire.commercial_value_score is not none else 'unknown' }}/10; economics {{ opp.desire.economics.roi }}</span></dd></div>
+<div><dt>Urgency</dt><dd>{{ state(opp.urgency.status) }}<span class="sub">{{ opp.urgency.note }}</span></dd></div>
+<div><dt>Trust</dt><dd>{% set t = opp.trust.item %}{% if t and t.status == 'exists' %}<a href="{{ t.registry.url }}" rel="noopener" target="_blank">{{ t.registry.title or t.registry.key }}</a>{% elif t %}Proposed: {{ t.description }}{% else %}None{% endif %}
+<span class="sub">{{ state(opp.trust.status) }}</span></dd></div>
+</dl>
+{% if opp.readiness_notes %}<p class="note">For the next level: {{ opp.readiness_notes|join('; ') }}.</p>{% endif %}
+{% else %}<p class="muted">Not assessed yet.</p>{% endif %}
+{% if draft %}<dl class="meta"><dt>Desire line</dt><dd>{{ draft.arguments.desire }}</dd><dt>Urgency line</dt><dd>{{ draft.arguments.urgency }}</dd><dt>Trust line</dt><dd>{{ draft.arguments.trust }}</dd></dl>{% endif %}
+</section>
+
+<section><h2>Buyer</h2>
+<div class="table-scroll"><table><thead><tr><th>Person</th><th>Fit</th><th>Tied to the company by</th><th>Email</th></tr></thead><tbody>
+{% for p in people %}<tr><td>{{ p.full_name }}{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span></td>
+<td>{{ state(p.fit) }}<span class="sub">{{ p.relevance }}</span></td>
+<td>{{ state(p.anchor) }}{% for e in p.evidence %}<span class="sub"><a href="{{ e.url }}" rel="noopener" target="_blank">source</a>: “{{ e.quote }}”</span>{% endfor %}</td>
+<td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="4" class="empty">No person found with a link to the company beyond their name.</td></tr>{% endfor %}</tbody></table></div></section>
+
+<section><h2>Claims and evidence</h2>
+<div class="table-scroll"><table><thead><tr><th>Claim</th><th>Verification</th><th>Sources</th></tr></thead><tbody>
+{% for cl in claims %}<tr><td>{{ cl.text }}<span class="sub">{{ state(cl.classification) }}, {{ state(cl.basis) }}{% if cl.id in usable %}, usable in outreach{% endif %}</span></td>
+<td>{{ state(cl.verification) if cl.verification else 'Not checked' }}</td>
+<td>{% for s in sources[cl.id|string] %}<span class="sub"><a href="{{ s.url }}" rel="noopener" target="_blank">{{ state(s.source_type) }}</a> {{ s.relation }}: “{{ s.quote }}”</span>{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+{% if sol %}<section><h2>Solution</h2>
+<dl class="meta"><dt>Recommended</dt><dd>{{ state(sol.recommended) }}</dd><dt>Proposed process</dt><dd>{{ sol.proposed_process }}</dd>
+<dt>Outcome</dt><dd>{{ sol.outcome }}</dd><dt>Economics</dt><dd>{{ sol.economics.roi }}</dd></dl></section>{% endif %}
+
+{% if versions %}<section><h2>Versions</h2>
+<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Recipient</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td>{{ v.recipient or '' }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+{% endblock %}

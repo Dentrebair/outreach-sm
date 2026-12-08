@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import uuid
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -344,6 +345,103 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except msg.MessageStateError as exc:
             raise HTTPException(409, str(exc))
         return back(f"/messages/{mid}")
+
+    # ------------------------------------------------------------------ new pipeline: ranking and draft review (Phase 5, D-052)
+    def engine_cfg():
+        from dentrebair.engine.config import EngineConfig
+        return EngineConfig.load(runtime().policy)
+
+    def uid(value: str | None) -> str | None:
+        """Engine ids are UUIDs; anything else is a 404, not a database error."""
+        if value is None:
+            return None
+        try:
+            return str(uuid.UUID(value))
+        except ValueError:
+            _404()
+
+    @app.get("/engine", response_class=HTMLResponse)
+    def engine_home(request: Request, campaign: str | None = None, user: str = Depends(operator)):
+        from dentrebair.engine.sales import metrics, rank
+        campaign = uid(campaign)
+        db = runtime().db
+        campaigns = db.all("SELECT id, name, status, created_at FROM engine_research_campaigns ORDER BY created_at DESC LIMIT 50")
+        cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
+        if cid and not any(str(c["id"]) == cid for c in campaigns):
+            _404()
+        rows = rank(db, cid, engine_cfg(), datetime.now(timezone.utc).date()) if cid else []
+        drafts = {str(d["opportunity_id"]): d for d in db.all(
+            "SELECT d.opportunity_id, d.id, d.status, d.recipient FROM engine_drafts d WHERE d.campaign_id=%s", (cid,))} if cid else {}
+        buyers = {str(b["opportunity_id"]): b for b in db.all(
+            "SELECT oc.opportunity_id, ct.full_name, ct.role FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+            "JOIN engine_opportunities o ON o.id=oc.opportunity_id WHERE oc.is_buyer AND o.campaign_id=%s", (cid,))} if cid else {}
+        return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
+                      m=metrics(db, cid) if cid else None)
+
+    @app.get("/engine/opportunities/{oid}", response_class=HTMLResponse)
+    def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
+        from dentrebair.engine import drafts as dr
+        from dentrebair.engine.sales import usable_claims
+        oid = uid(oid)
+        db = runtime().db
+        opp = db.one("SELECT o.*, c.name AS company, c.website, c.city, c.country FROM engine_opportunities o "
+                     "JOIN engine_companies c ON c.id=o.company_id WHERE o.id=%s", (oid,)) or _404()
+        ver = db.one("SELECT * FROM engine_verifications WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (oid,))
+        sol = db.one("SELECT * FROM engine_solutions WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (oid,))
+        draft = db.one("SELECT * FROM engine_drafts WHERE opportunity_id=%s", (oid,))
+        people = db.all("SELECT ct.*, oc.fit, oc.relevance, oc.is_buyer FROM engine_opportunity_contacts oc "
+                        "JOIN engine_contacts ct ON ct.id=oc.contact_id WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, ct.full_name", (oid,))
+        emails = {}
+        for p in people:
+            emails[str(p["id"])] = db.all("SELECT * FROM engine_contact_emails WHERE contact_id=%s ORDER BY created_at", (p["id"],))
+        claims = db.all("SELECT cl.*, oc.role AS claim_role FROM engine_opportunity_claims oc JOIN engine_claims cl ON cl.id=oc.claim_id "
+                        "WHERE oc.opportunity_id=%s ORDER BY cl.created_at, cl.id", (oid,))
+        sources = {}
+        for cl in claims:
+            sources[str(cl["id"])] = db.all("SELECT ce.relation, ce.quote, ev.url, ev.source_type FROM engine_claim_evidence ce "
+                                            "JOIN engine_evidence ev ON ev.id=ce.evidence_id WHERE ce.claim_id=%s", (cl["id"],))
+        usable = {c.id for c in usable_claims(db, oid).values()}
+        ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
+                   approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words)
+        if draft:
+            ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
+                       versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
+                       checks=dr.problems(db, engine_cfg(), draft) if draft["status"] != "rejected" else [],
+                       recipient_problem=dr.recipient_problem(db, draft))
+        return render(request, "engine_opportunity.html", **ctx)
+
+    @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
+    def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
+                            note: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine import drafts as dr
+        did = uid(did)
+        db = runtime().db
+        row = db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        try:
+            if action == "edit":
+                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user)
+            elif action == "recipient":
+                dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
+            elif action == "approve":
+                dr.approve(db, engine_cfg(), did, actor=user)
+            elif action == "reject":
+                dr.reject(db, did, actor=user, reason=note or "rejected by operator")
+            else:
+                raise HTTPException(400, "unknown action")
+        except dr.DraftError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine/opportunities/{row['opportunity_id']}")
+
+    @app.get("/engine/export.csv")
+    def engine_export(campaign: str, user: str = Depends(operator)):
+        from dentrebair.engine import drafts as dr
+        campaign = uid(campaign)
+        db = runtime().db
+        db.one("SELECT 1 AS x FROM engine_research_campaigns WHERE id=%s", (campaign,)) or _404()
+        text, excluded = dr.export(db, engine_cfg(), campaign, actor=user)
+        headers = {"Content-Disposition": f'attachment; filename="dentrebair-drafts-{campaign[:8]}.csv"',
+                   "X-Excluded-Drafts": str(len(excluded))}
+        return Response(text, media_type="text/csv; charset=utf-8", headers=headers)
 
     # ------------------------------------------------------------------ usage dashboard
     @app.get("/usage", response_class=HTMLResponse)

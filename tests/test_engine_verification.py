@@ -122,14 +122,15 @@ C = ClaimCheck.CONFIRMED
 
 
 # ================================================================ schema and registry
-def test_sql_check_lists_match_enums():
+def test_sql_check_lists_match_enums(db):
     sql = (ROOT / "migrations" / "016_engine_verification.sql").read_text()
 
     def values(after):
         block = sql[sql.index(after):]
         return set(re.findall(r"'([a-z_]+)'", block[: block.index(")")]))
     assert values("verdict            text NOT NULL CHECK (verdict IN") == {v.value for v in Verdict}
-    assert values("termination_reason IN") == {r.value for r in OpportunityReason}
+    from tests.test_engine_screening import check_values
+    assert check_values(db, "engine_opportunities_termination_check") == {r.value for r in OpportunityReason}
     assert values("verification text CHECK (verification IN") == {c.value for c in ClaimCheck}
 
 

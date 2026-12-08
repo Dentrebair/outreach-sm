@@ -117,7 +117,7 @@ class ResearchOutput(StrictModel):
 
 
 # ---------------------------------------------------------------- claims
-COMPANY_SOURCES = {"homepage": Basis.COMPANY_STATEMENT, "maps_listing": Basis.COMPANY_STATEMENT,
+COMPANY_SOURCES = {"homepage": Basis.COMPANY_STATEMENT, "company_page": Basis.COMPANY_STATEMENT, "maps_listing": Basis.COMPANY_STATEMENT,
                    "owner_update": Basis.COMPANY_STATEMENT, "job_posting": Basis.ADVERTISED_HIRING,
                    "maps_review": Basis.CUSTOMER_EXPERIENCE, "google_review": Basis.CUSTOMER_EXPERIENCE,
                    "trustpilot_review": Basis.CUSTOMER_EXPERIENCE}
