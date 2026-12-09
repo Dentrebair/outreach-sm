@@ -45,14 +45,9 @@ def cmd_import(a) -> None:
 
 def cmd_research(a) -> None:
     """Queue research for screened companies that have none yet (companies screened before Phase 2, for example)."""
-    from dentrebair.engine.research import research_task
-    from dentrebair.engine.tasks import enqueue
+    from dentrebair.engine.research import queue_research
     from dentrebair.persistence.db import get_db
-    db = get_db()
-    rows = db.all("SELECT c.id FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
-                  "WHERE cc.campaign_id=%s AND c.state='screened'", (a.campaign,))
-    created = sum(int(enqueue(db, research_task(a.campaign, str(r["id"])))[1]) for r in rows)
-    print(json.dumps({"screened": len(rows), "queued": created}, indent=2))
+    print(json.dumps(queue_research(get_db(), a.campaign, retry_failed=a.retry_failed), indent=2))
 
 
 def cmd_exception(a) -> None:
@@ -184,6 +179,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.set_defaults(fn=cmd_import)
     s = es.add_parser("research", help="queue research for screened companies in a campaign that have none yet")
     s.add_argument("--campaign", required=True)
+    s.add_argument("--retry-failed", action="store_true", help="also give a new task to companies whose research failed")
     s.set_defaults(fn=cmd_research)
     s = es.add_parser("exception", help="let a below-threshold opportunity get a playbook (D-048), then route it")
     s.add_argument("--opportunity", required=True)

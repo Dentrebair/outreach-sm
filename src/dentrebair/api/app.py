@@ -457,7 +457,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ver = db.one("SELECT * FROM engine_verifications WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (oid,))
         sol = db.one("SELECT * FROM engine_solutions WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (oid,))
         draft = db.one("SELECT * FROM engine_drafts WHERE opportunity_id=%s", (oid,))
-        people = db.all("SELECT ct.*, oc.fit, oc.relevance, oc.is_buyer FROM engine_opportunity_contacts oc "
+        people = db.all("SELECT ct.*, oc.fit, oc.relevance, oc.is_buyer, oc.closeness, oc.selection_reason FROM engine_opportunity_contacts oc "
                         "JOIN engine_contacts ct ON ct.id=oc.contact_id WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, ct.full_name", (oid,))
         emails = {}
         for p in people:
@@ -487,7 +487,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         from dentrebair.engine.sales import provisional
         tax = load_taxonomy()
         text = {str(c["id"]): c["text"] for c in claims}
-        runs = db.all("SELECT playbook_id, playbook_version, status, outcome, cost_usd, created_at FROM engine_playbook_runs "
+        runs = db.all("SELECT playbook_id, playbook_version, status, outcome, cost_usd, created_at, unresolved_reason, "
+                      "unresolved_note, score_before, score_after FROM engine_playbook_runs "
                       "WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
         books = load_playbooks()
 
@@ -518,8 +519,12 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                                                       "ON cl.id=oc.claim_id WHERE oc.opportunity_id=%s AND cl.basis<>'industry_assumption' "
                                                       "AND NOT cl.contradicted", (o["id"],))}
             others.append({**o, "dut": None if o["desire"] else provisional(o, ids)})
+        selections = db.all("SELECT * FROM engine_opportunity_selections WHERE company_id=%s AND campaign_id=%s "
+                            "ORDER BY created_at", (opp["company_id"], opp["campaign_id"]))
+        for s in selections:                        # D-056: why this opportunity was or was not chosen at each step
+            s["this"] = next((c for c in s["candidates"] if c["opportunity_id"] == str(opp["id"])), None)
         return {"mapped": mapped, "discovery": discovery, "executed": executed, "others": others,
-                "dut": None if opp["desire"] else provisional(opp, evidenced)}
+                "dut": None if opp["desire"] else provisional(opp, evidenced), "selections": selections}
 
     def engine_send_context(db, draft: dict, opp: dict) -> dict:
         """Phase 5b (D-053): the email exactly as it would leave, the send record, replies and outcomes."""

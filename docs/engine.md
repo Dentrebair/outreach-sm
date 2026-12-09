@@ -91,6 +91,8 @@ unknown.
 
 A company routed to research gets a `research` task automatically. For companies screened before Phase 2, run
 `dentrebair engine research --campaign ID`.
+A failed research task is final; `dentrebair engine research --campaign ID --retry-failed` gives each still-screened
+company whose latest research failed a new task under a new key, keeping the failed one as history.
 
 1. **Revalidate.** Job postings (14 days), reviews (30 days) and the homepage (90 days) past their freshness period
    are collected again. Old rows are kept as history; if collecting again fails, the stale rows are not used.
@@ -355,9 +357,85 @@ evidence or industry prior; they are part of the stored prompt hash.
 best "indicated, not verified" (an urgency dimension or urgency module citing company evidence); trust is at best a
 proposed intervention. The verified opportunity keeps the full assessment and readiness L1-L3.
 
+**Compact research output (D-055).** The provider compiles the response schema into a grammar and refuses it when it
+is too large ("compiled grammar is too large"). Nested object arrays are what push it over: the research schema had
+been refused on every call since Phase 2 (the gateway then retried without a schema), and D-054's additions made the
+schema-free retry fail too. Research therefore returns the per-opportunity detail as short strings that code parses
+and checks:
+
+| Field | Format | Code check |
+|---|---|---|
+| `dimensions` | `evidence_quality: 8 \| C1, C2 \| rationale` | unknown dimension ignored; score outside 0-10 or unreadable is unknown, with a note; missing is unknown; a repeat keeps the first |
+| `discovery` | `PB-01: C1, C4` | ID must be PB-01..03; claims must survive grounding |
+| `mappings` | `DP-08: C2, C5`, or `DP-07` with no claims | as in the table above |
+| `intervention` | `sample_workflow: short note` | one of the seven types |
+| `outcomes` | `capacity_expansion` | values outside the six are dropped, with a note |
+
+What is stored is unchanged. The prompt is `engine_research.md` v4. Test gateways cannot detect a grammar refusal, so
+a schema change to a model output should get one live check (a tiny call, well under $0.001).
+
+**Request deadline.** httpx's read timeout restarts whenever bytes arrive, and OpenRouter sends keep-alive bytes, so a
+call could run for 13 minutes in the pilot. The OpenRouter client now reads the response in chunks and abandons it after
+`deadline_s` (300 s) overall. That error is not retried by the client; the gateway moves on to the next model.
+
 **Opportunity page.** Shows outcomes, how the opportunity was found, the proposed value-first step, each mapped
 module with its basis and whether it ran, the playbooks that actually ran, and the company's other opportunities
 with their (provisional) Desire, Urgency and Trust.
+
+## Selection, reassessment and economic levels (D-056)
+
+**Model call log.** Every model attempt an engine task makes is a row in `engine_model_calls`: stage, worker, model
+asked for and used, prompt version, schema name and SHA-256, response format asked for and used, whether it fell back
+to no schema and why, attempt and escalation level, outcome (`valid`, `invalid_output`, `provider_error`), validation
+errors, provider error, tokens, cost and latency. No prompt or response text is stored. Example:
+
+```sql
+SELECT worker, model_used, format_used, fallback, outcome, cost_usd FROM engine_model_calls WHERE task_id = '…';
+```
+
+**Live contract tests.** `DENTREBAIR_LIVE_TESTS=1 .venv/bin/python -m pytest tests/test_live_contracts.py -rs` sends
+each engine output schema to every model of its stage's tier with a tiny prompt; the run prints what it spent and stops
+at `live_tests.max_usd` ($0.01). Run it after changing an output model, a tier or the provider preferences. Off by default.
+
+**Dimensions.** The research prompt (v5) defines each scoring dimension from this consultancy's side, about the
+company's own operations. Urgency is the company's own dated reason to change; a deadline its clients face is demand for
+the service it sells. Trust potential is how readily we could earn its trust, not its reputation.
+
+**Selection audit.** `engine_opportunity_selections` holds one row each time code picks an opportunity (playbook
+routing, verification, reassessment): every opportunity of the company with score, coverage, usable company evidence
+and mapped modules, which one was picked, and why each was picked or passed over. The opportunity page shows it under
+"Why this opportunity".
+
+**Playbook effectiveness.** A run records why it was selected, its question, findings, resolved and remaining gaps,
+why a gap stayed open (`not_public`, `official_source_silent`, `wrong_playbook`, `question_mismatch`,
+`insufficient_findings`, `needs_private_info`, or `unstated`), the opportunity score before and after, and its cost.
+Findings are information; only `resolved_gaps` counts as a gap resolved. The playbook may rescore dimensions its
+findings change: lowering is always allowed, raising needs a grounded finding of the same run.
+
+**Reassessment.** A playbook earns its opportunity a verification, not outreach. After verification:
+
+| Verification result | What happens |
+|---|---|
+| supported, no grounded existing solution | the opportunity goes on to solution engineering |
+| weakened (verdict below supported, or a grounded adequate or partial existing solution) | look for an unverified alternative with at least as much usable company evidence and a score at most 5 points lower (`verification.reassessment`) |
+| such an alternative exists | it gets one replacement verification (inside the verification budget, no playbook); the stronger verdict, then more evidence, then the higher score goes on; a tie keeps the original |
+| none exists | the original goes on if its verdict allows it |
+
+No further research is bought. Company ranking prefers the opportunity that reached solution engineering.
+
+**Economic levels.** On every solution, `economics.level`:
+
+| Level | Meaning | Where it can appear |
+|---|---|---|
+| E1 | a qualitative statement of value citing usable claims | the operator page; the draft gets the sentence, without figures |
+| E2 | low, base and high scenarios computed by code, some inputs labelled assumptions | operator page only |
+| E3 | a return computed from verified inputs and the operator's implementation price | readiness L3 and return wording |
+
+Missing financial inputs block the return figure, never the qualitative statement.
+
+**Buyers.** The model rates each person's closeness (1-5) to the process the opportunity changes. Code picks an owner
+of the outcome first, otherwise the closest adjacent role, a founder or chief executive only when no one else
+qualifies, and stores the reason.
 
 ## Budgets
 

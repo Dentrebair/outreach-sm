@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -47,6 +48,7 @@ from dentrebair.engine.intelligence import load_taxonomy
 from dentrebair.engine.opportunities import ClaimOut, GroundedClaim, ground_claims
 from dentrebair.engine.providers.base import Provider
 from dentrebair.engine.registry import Registry
+from dentrebair.engine.scoring import weighted
 from dentrebair.engine.research import (_company_lines, _source, company_query, grounded_search, registry_sources,
                                         retry_note, usable_rows)
 from dentrebair.engine.states import audit
@@ -119,6 +121,58 @@ class PlaybookOutput(StrictModel):
     private_info: str | None = Field(default=None, max_length=300)
     recommended_next_actions: list[str] = Field(default_factory=list, max_length=5)
     unrelated_signals: list[Signal] = Field(default_factory=list, max_length=5)
+    unresolved_reason: str | None = Field(default=None, max_length=300)   # "official_source_silent: note" (D-056)
+    rescore: list[str] = Field(default_factory=list, max_length=4)       # "urgency: 3 | C2 | rationale" (D-056)
+
+
+# ---------------------------------------------------------------- effectiveness (D-056)
+UNRESOLVED = ("not_public", "official_source_silent", "wrong_playbook", "question_mismatch", "insufficient_findings",
+              "needs_private_info")
+
+
+def parse_unresolved(text: str | None, notes: list[str]) -> tuple[str, str]:
+    """'official_source_silent: the decree page gives no date' -> (category, note). Unknown -> ('unstated', text)."""
+    raw = (text or "").strip()
+    head, _, note = raw.partition(":")
+    category = head.strip().lower()
+    if category in UNRESOLVED:
+        return category, note.strip()[:300]
+    if raw:
+        notes.append(f"unresolved reason {raw[:60]!r}: not a known category, recorded as unstated")
+    return "unstated", raw[:300]
+
+
+def apply_rescore(lines: list[str], dims: dict[str, dict], claim_ids: dict[str, str], notes: list[str]
+                  ) -> tuple[dict[str, dict], list[dict]]:
+    """Dimensions the playbook's findings change. Raising a score (or giving one where it was unknown) needs a grounded,
+    company-evidenced finding of this run; lowering it or making it unknown is always allowed (conservative)."""
+    from dentrebair.engine.opportunities import _DIMENSION, _NULL
+    from dentrebair.engine.config import OPPORTUNITY_DIMENSIONS
+    new = {k: dict(v) for k, v in dims.items()}
+    changes: list[dict] = []
+    for raw in lines:
+        m = _DIMENSION.match(raw or "")
+        name = m.group(1) if m else None
+        if name not in OPPORTUNITY_DIMENSIONS or any(c["dimension"] == name for c in changes):
+            notes.append(f"rescore {raw[:40]!r}: not a dimension or listed twice, ignored")
+            continue
+        value = (m.group(2) or "").strip().lower()
+        score = int(value) if value.isdigit() and int(value) <= 10 else None
+        if score is None and value not in _NULL:
+            notes.append(f"rescore {name}: {value!r} is not 0-10, ignored")
+            continue
+        cited = [claim_ids[k] for k in re.findall(r"\bC\d+\b", m.group(3) or "") if k in claim_ids]
+        before = (dims.get(name) or {}).get("score")
+        raising = score is not None and (before is None or score > before)
+        if raising and not cited:
+            notes.append(f"rescore {name}: raising it needs a grounded finding of this run, ignored")
+            continue
+        if score == before:
+            continue
+        rationale = (m.group(4) or "").strip()[:600]
+        new[name] = {"score": score, "rationale": rationale, "claims": cited}
+        changes.append({"dimension": name, "before": before, "after": score, "claims": cited, "rationale": rationale})
+    return new, changes
 
 
 # ---------------------------------------------------------------- routing
@@ -135,12 +189,14 @@ class Group:
                 self.estimate, order.index(self.playbook))
 
 
-def playbook_task(campaign_id: str, company_id: str, opportunity_id: str, g: Group, version: str, tier: str) -> TaskSpec:
+def playbook_task(campaign_id: str, company_id: str, opportunity_id: str, g: Group, version: str, tier: str,
+                  selection_reason: str | None = None) -> TaskSpec:
     return TaskSpec(campaign_id=campaign_id, company_id=company_id, stage=Stage.PLAYBOOK, kind="playbook",
                     objective=f"{g.playbook}: close {len(g.gaps)} gap(s) on one opportunity",
                     idempotency_key=f"playbook:{campaign_id}:{opportunity_id}:{g.playbook}:{version}",
                     scope={"opportunity_id": opportunity_id, "playbook_id": g.playbook.value, "playbook_version": version,
-                           "gap_ids": [str(x["id"]) for x in g.gaps], "mode": g.mode, "tier": tier})
+                           "gap_ids": [str(x["id"]) for x in g.gaps], "mode": g.mode, "tier": tier,
+                           **({"selection_reason": selection_reason} if selection_reason else {})})
 
 
 def fresh_run(db: Database, opportunity_id: str, playbook: PlaybookId, version: str, fresh_days: int) -> dict | None:
@@ -211,23 +267,67 @@ def route(db: Database, budget: EngineBudget, cfg: EngineConfig, campaign_id: st
     tiers: list[tuple[str, list[dict]]] = [
         ("eligible", [o for o in opps if o["enrichment_eligible"]]),
         ("operator_exception", [o for o in opps if not o["enrichment_eligible"] and o["exception_by"] == "operator"])]
+    auto: list[dict] = []
     if pc.auto_exception:
         auto = [o for o in opps if not o["enrichment_eligible"] and o["exception_by"] != "operator" and critical_public(o)]
         tiers.append(("auto_exception", auto[:1]))
+    reasons: dict[str, str] = {}
     for tier, candidates in tiers:
         for o in candidates:
             groups = candidate_groups(db, budget, cfg, campaign_id, company_id, o, gaps_by.get(str(o["id"]), []), notes)
             if not groups:
+                reasons[str(o["id"])] = f"{tier}: no critical or material public gap a playbook can test within budget"
                 continue
-            return _activate(db, cfg, campaign_id, company_id, o, groups[0], tier, decision, actor)
+            why = _selection_reason(o, opps, tier, groups[0])
+            reasons[str(o["id"])] = why
+            result = _activate(db, cfg, campaign_id, company_id, o, groups[0], tier, decision, actor, why)
+            _record_routing(db, campaign_id, company_id, o, opps, tiers, auto, reasons, why)
+            return result
     decision["reason"] = ("no routable critical or material public gap within budget" if opps else "no open opportunity")
+    if opps:
+        _record_routing(db, campaign_id, company_id, None, opps, tiers, auto, reasons, decision["reason"])
     return _audit(db, actor, company_id, decision)
 
 
+TIER_TEXT = {"eligible": "enrichment-eligible opportunity", "operator_exception": "operator exception",
+             "auto_exception": "opportunity below the enrichment threshold with a critical public gap"}
+
+
+def _selection_reason(o: dict, opps: list[dict], tier: str, grp: Group) -> str:
+    others = [x for x in opps if x["id"] != o["id"] and x["score"] is not None]
+    margin = ""
+    if others and o["score"] is not None:
+        nxt = max(others, key=lambda x: x["score"])
+        margin = f"; next best scores {nxt['score']} (margin {o['score'] - nxt['score']} points)"
+    gap = next((g["item"] for g in grp.gaps if g["severity"] == GapSeverity.CRITICAL), grp.gaps[0]["item"])
+    return (f"{tier}: highest-scoring {TIER_TEXT[tier]} ({o['score']}) with a gap {grp.playbook.value} can test "
+            f"({gap}){margin}. Score only; a playbook earns verification, not outreach")
+
+
+def _record_routing(db: Database, campaign_id: str, company_id: str, chosen: dict | None, opps: list[dict],
+                    tiers: list[tuple[str, list[dict]]], auto: list[dict], reasons: dict[str, str], rationale: str) -> None:
+    from dentrebair.engine import selection
+    for o in opps:
+        oid = str(o["id"])
+        if oid in reasons:
+            continue
+        tier = next((name for name, cands in tiers if any(c["id"] == o["id"] for c in cands)), None)
+        if tier and chosen is not None:
+            reasons[oid] = f"{tier}: ranked below the selected opportunity (score {o['score']} against {chosen['score']})"
+        elif any(c["id"] == o["id"] for c in auto):
+            reasons[oid] = "an automatic exception goes only to the best-scoring opportunity with a critical public gap"
+        else:
+            reasons[oid] = ("not eligible for a playbook: below the enrichment threshold, no operator exception and no "
+                            "open critical gap a playbook routes")
+    selection.record(db, campaign_id=campaign_id, company_id=company_id, step="playbook_routing",
+                     selected=str(chosen["id"]) if chosen else None, rationale=rationale,
+                     summary=selection.candidates(db, campaign_id, company_id), reasons=reasons)
+
+
 def _activate(db: Database, cfg: EngineConfig, campaign_id: str, company_id: str, opp: dict, grp: Group, tier: str,
-              decision: dict, actor: str) -> dict[str, Any]:
+              decision: dict, actor: str, why: str | None = None) -> dict[str, Any]:
     version = load_playbooks()[grp.playbook].version
-    spec = playbook_task(campaign_id, company_id, str(opp["id"]), grp, version, tier)
+    spec = playbook_task(campaign_id, company_id, str(opp["id"]), grp, version, tier, why)
     with db.tx() as c:
         c.execute("SELECT 1 FROM engine_companies WHERE id=%s FOR UPDATE", (company_id,))   # one router at a time per company
         if activations(c, campaign_id, company_id) >= cfg.playbooks.max_activations:
@@ -466,7 +566,24 @@ def make_handlers(deps: PlaybookDeps) -> dict[str, Handler]:
                                  alternative_explanations=out.alternative_explanations, assumptions=out.assumptions,
                                  next_actions=out.recommended_next_actions, **common)
             detail = _store_findings(c, ctx, run_id, opp_id, grounded, by_key, gap_labels)
-            c.execute("UPDATE engine_playbook_runs SET findings=%s WHERE id=%s", (J(detail), run_id))
+            evidenced = {k: d["claim_id"] for k, d in zip(grounded, detail)
+                         if grounded[k].company_evidenced and grounded[k].classification != Classification.HYPOTHESIS}
+            dims, rescored = apply_rescore(out.rescore, opp["dimensions"] or {}, evidenced, notes)
+            score_after = opp["score"]
+            if rescored:
+                score_after, coverage = weighted(dims, deps.cfg.research.weights)
+                c.execute("UPDATE engine_opportunities SET dimensions=%s, score=%s, coverage=%s, updated_at=now() WHERE id=%s",
+                          (J(dims), score_after, coverage, opp_id))
+            if outcome == "resolved":
+                why, why_note = None, None
+            elif private:
+                why, why_note = "needs_private_info", (out.private_info or "")[:300]
+            else:
+                why, why_note = parse_unresolved(out.unresolved_reason, notes)
+            c.execute("UPDATE engine_playbook_runs SET findings=%s, selection_reason=%s, unresolved_reason=%s, unresolved_note=%s, "
+                      "score_before=%s, score_after=%s, rescored=%s, notes=%s WHERE id=%s",
+                      (J(detail), scope.get("selection_reason"), why, why_note, opp["score"], score_after, J(rescored),
+                       J(notes), run_id))
             for x in resolved:
                 c.execute("UPDATE engine_intelligence_gaps SET status='resolved', resolved_by=%s WHERE id=%s",
                           (run_id, gap_labels[x]["id"]))
@@ -480,7 +597,9 @@ def make_handlers(deps: PlaybookDeps) -> dict[str, Handler]:
                   {"playbook": pb.value, "version": version, "outcome": outcome, "findings": len(grounded),
                    "unrelated": len(unrelated)})
         result = {"run_id": run_id, "playbook": pb.value, "outcome": outcome, "findings": len(grounded),
-                  "resolved": len(resolved), "unrelated_signals": len(unrelated), "searches": len(queries)}
+                  "resolved": len(resolved), "unrelated_signals": len(unrelated), "searches": len(queries),
+                  "unresolved_reason": why, "score_before": str(opp["score"]) if opp["score"] is not None else None,
+                  "score_after": str(score_after) if score_after is not None else None}
         if private:
             ctx.save_partial(**result)
             raise StopTask(TaskStatus.NEEDS_PRIVATE_INFO, TerminationReason.NEEDS_PRIVATE_INFO,

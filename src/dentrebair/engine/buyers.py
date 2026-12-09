@@ -57,6 +57,7 @@ class PersonOut(StrictModel):
     email: str | None = Field(default=None, max_length=120)  # only if written in the source
     fit: Literal["owner_of_outcome", "adjacent", "unlikely"]
     relevance: str = Field(max_length=300)
+    closeness: int | None = None         # 1-5: how directly the role runs the affected process (D-056); checked by code
 
 
 class BuyerOutput(StrictModel):
@@ -87,6 +88,7 @@ class Person:
     email: str | None
     fit: str
     relevance: str
+    closeness: int | None = None
 
 
 def check_person(p: PersonOut, row: dict | None, co: dict, notes: list[str]) -> Person | None:
@@ -117,16 +119,29 @@ def check_person(p: PersonOut, row: dict | None, co: dict, notes: list[str]) -> 
                      "on a profile); not accepted as a buyer")
         return None
     return Person(p.name.strip(), p.role.strip(), anchor, [{"evidence_id": str(row["id"]), "url": row["url"], "quote": p.quote}],
-                  row["url"] if PROFILE_RE.match(row["url"]) else None, email, p.fit, p.relevance)
+                  row["url"] if PROFILE_RE.match(row["url"]) else None, email, p.fit, p.relevance,
+                  p.closeness if p.closeness is not None and 1 <= p.closeness <= 5 else None)
 
 
 def choose_buyer(people: list[Person]) -> Person | None:
-    """The owner of the affected outcome; a founder or chief executive only when nobody else owns it (CR-001 §13)."""
+    """The owner of the affected outcome; a founder or chief executive only when nobody else owns it (CR-001 §13).
+    Within a group, the role closest to the affected process wins, never the order the model listed people in (D-056)."""
+    return buyer_choice(people)[0]
+
+
+def buyer_choice(people: list[Person]) -> tuple[Person | None, str]:
     owners = [p for p in people if p.fit == "owner_of_outcome"]
-    for group in (owners, [p for p in people if p.fit == "adjacent"]):
+    for label, group in (("owns the affected outcome", owners),
+                         ("nobody named owns the outcome; closest adjacent role", [p for p in people if p.fit == "adjacent"])):
         if group:
-            return next((p for p in group if not TOP_ROLE_RE.search(p.role)), group[0])
-    return None
+            ranked = sorted(group, key=lambda p: (bool(TOP_ROLE_RE.search(p.role)), -(p.closeness or 0)))
+            best = ranked[0]
+            rest = ", ".join(f"{p.name} {p.closeness or '?'}" for p in ranked[1:])
+            why = (f"{label}: {best.role}, closeness {best.closeness or 'unknown'}/5"
+                   + (" (a founder or chief executive only because no one else qualifies)" if TOP_ROLE_RE.search(best.role) else "")
+                   + (f"; others: {rest}" if rest else ""))
+            return best, why
+    return None, "nobody named owns or influences the outcome"
 
 
 # ---------------------------------------------------------------- tasks
@@ -277,9 +292,9 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
                 notes.append(f"nothing solid: {out.nothing_found}")
         else:
             notes.append("no company page, homepage or search result to read people from")
-        buyer_p = choose_buyer(people)
+        buyer_p, why = buyer_choice(people)
         email = _verify_email(deps, ctx.db, buyer_p, co, notes) if buyer_p else None
-        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version)
+        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why)
         if deps.on_found:
             result["draft"] = deps.on_found(str(ctx.task["campaign_id"]), str(co["id"]), oid)
         return result
@@ -288,7 +303,7 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
 
 
 def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p: Person | None, email: dict | None,
-           notes: list[str], model: str | None, version: str | None) -> dict[str, Any]:
+           notes: list[str], model: str | None, version: str | None, why: str | None = None) -> dict[str, Any]:
     oid = str(opp["id"])
     pending = not (email and email["status"] == "VALID")
     with ctx.db.tx() as c:
@@ -301,13 +316,15 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
                 "verified_on=current_date, updated_at=now() RETURNING id",
                 (co["id"], p.name, person_key(p.name), p.role, p.anchor, J(p.evidence), p.profile_url, co["is_mock"])).fetchone()
             ids[person_key(p.name)] = str(row["id"])
-            c.execute("INSERT INTO engine_opportunity_contacts(opportunity_id, contact_id, fit, relevance, is_buyer, task_id) "
-                      "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (opportunity_id, contact_id) DO UPDATE SET fit=EXCLUDED.fit, "
-                      "relevance=EXCLUDED.relevance, task_id=EXCLUDED.task_id",
-                      (oid, row["id"], p.fit, p.relevance, False, ctx.task["id"]))
+            c.execute("INSERT INTO engine_opportunity_contacts(opportunity_id, contact_id, fit, relevance, is_buyer, task_id, closeness) "
+                      "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (opportunity_id, contact_id) DO UPDATE SET fit=EXCLUDED.fit, "
+                      "relevance=EXCLUDED.relevance, task_id=EXCLUDED.task_id, closeness=EXCLUDED.closeness",
+                      (oid, row["id"], p.fit, p.relevance, False, ctx.task["id"], p.closeness))
         if buyer_p:
             bid = ids[person_key(buyer_p.name)]
-            c.execute("UPDATE engine_opportunity_contacts SET is_buyer = (contact_id=%s) WHERE opportunity_id=%s", (bid, oid))
+            c.execute("UPDATE engine_opportunity_contacts SET is_buyer = (contact_id=%s), "
+                      "selection_reason = CASE WHEN contact_id=%s THEN %s ELSE NULL END WHERE opportunity_id=%s",
+                      (bid, bid, why, oid))
             if email:
                 c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at, note) "
                           "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (contact_id, email) DO UPDATE SET status=EXCLUDED.status, "
@@ -316,7 +333,8 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
                            dt.datetime.now(dt.timezone.utc) if email["provider"] else None, email["note"]))
         c.execute("UPDATE engine_opportunities SET contact_pending=%s, updated_at=now() WHERE id=%s", (pending, oid))
         audit(c, "engine:buyers", "engine:buyer_found" if buyer_p else "engine:buyer_not_found", "engine_opportunity", oid,
-              {"people": len(people), "buyer": buyer_p.name if buyer_p else None, "email_status": email["status"] if email else None,
+              {"people": len(people), "buyer": buyer_p.name if buyer_p else None, "why": why,
+               "email_status": email["status"] if email else None,
                "notes": notes[-10:], "model": model, "prompt_version": version})
     ctx.save_partial(recorded=True)
     return {"people": len(people), "buyer": f"{buyer_p.name} ({buyer_p.role})" if buyer_p else None,

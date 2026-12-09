@@ -378,7 +378,8 @@ def test_at35_code_computes_every_figure():
     assert b["operating_cost_per_month"] == "120.00" and b["net_cash_per_month"] == "180.00"
     assert b["payback_months"] == "8.33"                                        # 1500 / 180; time value is not cash
     assert b["revenue_recovery_per_month_potential"] == "2000.00"
-    assert r["roi"] == "computed" and r["basis"] == "assumption-based"
+    # D-056: figures resting on assumed inputs are E2 scenarios, never a computed return (E3)
+    assert r["roi"].startswith("scenario only: assumed cash_cost_removed_per_month_usd") and r["basis"] == "assumption-based"
     assert r["scenarios"]["low"]["payback_months"] is None                      # unknown low inputs stay unknown
 
 

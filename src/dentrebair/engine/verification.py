@@ -37,6 +37,7 @@ from dentrebair.engine.enums import (VERDICT_RANK, Basis, ClaimCheck, Classifica
                                      Stage, TaskStatus, TerminationReason, Verdict)
 from dentrebair.engine.opportunities import quote_found
 from dentrebair.engine.providers.base import Provider
+from dentrebair.engine import selection
 from dentrebair.engine.research import _company_lines, _source, company_query, grounded_search, retry_note
 from dentrebair.engine.states import audit, transition_opportunity
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
@@ -91,21 +92,38 @@ class VerifierOutput(StrictModel):
 
 # ---------------------------------------------------------------- selection
 def select_opportunity(db: Database, campaign_id: str, company_id: str) -> dict | None:
+    return select_with_reason(db, campaign_id, company_id)[0]
+
+
+SELECT_REASONS = ("the opportunity a playbook enriched (it earns verification; outreach is decided after reassessment)",
+                  "the best-scoring enrichment-eligible opportunity", "the best-scoring operator exception")
+
+
+def select_with_reason(db: Database, campaign_id: str, company_id: str) -> tuple[dict | None, str]:
     """D-031: the playbook's opportunity, else the best enrichment-eligible one, else the best operator exception."""
     rows = db.all("SELECT o.*, EXISTS (SELECT 1 FROM engine_research_tasks t WHERE t.campaign_id=o.campaign_id "
                   "AND t.stage='playbook' AND t.scope->>'opportunity_id' = o.id::text) AS enriched "
                   "FROM engine_opportunities o WHERE o.campaign_id=%s AND o.company_id=%s AND o.state='candidate' "
                   "ORDER BY o.score DESC NULLS LAST, o.created_at, o.id", (campaign_id, company_id))
-    for test in (lambda o: o["enriched"], lambda o: o["enrichment_eligible"], lambda o: o["exception_by"] == "operator"):
+    tests = (lambda o: o["enriched"], lambda o: o["enrichment_eligible"], lambda o: o["exception_by"] == "operator")
+    for test, why in zip(tests, SELECT_REASONS):
         hit = next((o for o in rows if test(o)), None)
         if hit:
-            return hit
-    return None
+            return hit, why
+    return None, "no enriched, enrichment-eligible or operator-exception opportunity"
 
 
 def verify_task(campaign_id: str, company_id: str) -> TaskSpec:
     return TaskSpec(campaign_id=campaign_id, company_id=company_id, stage=Stage.VERIFICATION, kind="verify",
                     objective="Independently verify the selected opportunity", idempotency_key=f"verify:{campaign_id}:{company_id}")
+
+
+def replacement_task(campaign_id: str, company_id: str, opportunity_id: str, replaces: str) -> TaskSpec:
+    """D-056: the one replacement verification a company may get after reassessment."""
+    return TaskSpec(campaign_id=campaign_id, company_id=company_id, stage=Stage.VERIFICATION, kind="verify",
+                    objective="Verify a stronger existing opportunity after the selected one was weakened",
+                    idempotency_key=f"verify:{campaign_id}:{company_id}:replacement",
+                    scope={"opportunity_id": opportunity_id, "replaces": replaces})
 
 
 def queue_verification(db: Database, campaign_id: str, company_id: str) -> dict[str, Any]:
@@ -271,9 +289,19 @@ def make_handlers(deps: VerificationDeps) -> dict[str, Handler]:
         cid, co_id = str(ctx.task["campaign_id"]), str(ctx.task["company_id"])
         if ctx.db.one("SELECT 1 AS x FROM engine_verifications WHERE task_id=%s", (ctx.task["id"],)):
             return {"skipped": "this task already recorded its verification"}
-        opp = select_opportunity(ctx.db, cid, co_id)
+        scope = ctx.task.get("scope") or {}
+        if scope.get("opportunity_id"):
+            opp = ctx.db.one("SELECT * FROM engine_opportunities WHERE id=%s AND state='candidate'", (scope["opportunity_id"],))
+            why = "replacement chosen at reassessment"
+        else:
+            opp, why = select_with_reason(ctx.db, cid, co_id)
         if opp is None:
             raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, "no opportunity to verify")
+        if not scope.get("opportunity_id") and not ctx.partial.get("selection_recorded"):
+            selection.record(ctx.db, campaign_id=cid, company_id=co_id, step="verification", selected=str(opp["id"]),
+                             rationale=why, summary=selection.candidates(ctx.db, cid, co_id),
+                             reasons={str(opp["id"]): why}, task_id=str(ctx.task["id"]))
+            ctx.save_partial(selection_recorded=True)
         if deps.llm is None:
             raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
         co = ctx.db.one("SELECT * FROM engine_companies WHERE id=%s", (co_id,))
@@ -354,6 +382,66 @@ def record(ctx: TaskContext, deps: VerificationDeps, opp: dict, out: VerifierOut
     result: dict[str, Any] = {"verification_id": vid, "opportunity": opp["title"], "verdict": d.verdict.value,
                               "model_verdict": out.verdict.value, "contradictions": len(contradictions),
                               "claims_downgraded": sum(1 for v in checks.values() if v in BAD_CHECKS)}
-    if d.verdict in (Verdict.SUPPORTED, Verdict.VALIDATION_FIRST) and deps.on_verified:
-        result["solution"] = deps.on_verified(str(ctx.task["campaign_id"]), str(ctx.task["company_id"]), oid)
+    proceed, result["reassessment"] = reassess(ctx, deps, oid, d.verdict, out.existing_solution.status, len(existing))
+    if proceed and deps.on_verified:
+        result["solution"] = deps.on_verified(str(ctx.task["campaign_id"]), str(ctx.task["company_id"]), proceed)
     return result
+
+
+PROCEEDS = (Verdict.SUPPORTED, Verdict.VALIDATION_FIRST)
+
+
+def reassess(ctx: TaskContext, deps: VerificationDeps, oid: str, verdict: Verdict, existing_status: str,
+             existing_refs: int) -> tuple[str | None, dict[str, Any]]:
+    """D-056. Returns (opportunity that goes on to solution engineering, or None; what was decided)."""
+    cid, co_id = str(ctx.task["campaign_id"]), str(ctx.task["company_id"])
+    rc = deps.cfg.verification.reassessment
+    scope = ctx.task.get("scope") or {}
+    summary = selection.candidates(ctx.db, cid, co_id)
+    by_id = {c["opportunity_id"]: c for c in summary}
+    current = by_id[oid]
+    tid = str(ctx.task["id"])
+
+    def done(selected: str | None, rationale: str, reasons: dict[str, str], extra: dict[str, Any],
+             proceed: bool = True) -> tuple[str | None, dict]:
+        """`selected` is the primary opportunity; it goes on to solution engineering unless `proceed` is False."""
+        selection.record(ctx.db, campaign_id=cid, company_id=co_id, step="reassessment", selected=selected,
+                         rationale=rationale, summary=summary, reasons=reasons, task_id=tid)
+        return (selected if proceed else None), {"selected": selected, "rationale": rationale, **extra}
+
+    if scope.get("replaces"):                               # the replacement's verification is in: compare the two
+        original = by_id.get(scope["replaces"])
+        if original is None or original["verdict"] is None:
+            ok = verdict in PROCEEDS
+            return done(oid if ok else None, "replacement verified; the original has no verdict to compare",
+                        {oid: f"verdict {verdict.value}"}, {})
+        win, lose = (current, original) if selection.stronger(current, original) else (original, current)
+        go = win["opportunity_id"] if Verdict(win["verdict"]) in PROCEEDS else None
+        rationale = (f"replacement {current['verdict']} with {current['evidence']['usable']} usable claims (score "
+                     f"{current['score']}) against original {original['verdict']} with {original['evidence']['usable']} "
+                     f"(score {original['score']}): {'the replacement' if win is current else 'the original'} is stronger"
+                     + ("" if go else "; neither verdict allows solution engineering"))
+        return done(go, rationale, {win["opportunity_id"]: "stronger after both verifications",
+                                    lose["opportunity_id"]: "weaker after both verifications"}, {"compared": True})
+
+    why = selection.weakened(verdict, existing_status, existing_refs)
+    keep = oid if verdict in PROCEEDS else None
+    if not why:
+        return done(keep, "verification did not weaken the selected opportunity; it stays primary",
+                    {oid: f"verdict {verdict.value}, no grounded existing solution"}, {})
+    if not rc.enabled or rc.max_replacements < 1:
+        return done(keep, f"weakened ({'; '.join(why)}); reassessment is switched off", {oid: "; ".join(why)}, {})
+    alt, reasons = selection.pick_replacement(current, summary, rc.score_window)
+    if alt is None:
+        return done(keep, f"weakened ({'; '.join(why)}); no existing alternative is at least as well evidenced and within "
+                    f"{rc.score_window} points", {oid: "; ".join(why), **reasons}, {})
+    tid_new, created = enqueue(ctx.db, replacement_task(cid, co_id, alt["opportunity_id"], oid))
+    reasons[alt["opportunity_id"]] = (f"replacement candidate: {alt['evidence']['usable']} usable claims against "
+                                      f"{current['evidence']['usable']}, score {alt['score']} against {current['score']}; "
+                                      "verified next, no playbook")
+    reasons[oid] = f"weakened by verification ({'; '.join(why)}); kept as history and compared after the replacement"
+    with ctx.db.tx() as c:
+        audit(c, "engine:verification", "engine:reassessed", "engine_opportunity", oid,
+              {"weakened": why, "replacement": alt["opportunity_id"], "task_id": tid_new, "queued": created})
+    return done(alt["opportunity_id"], f"weakened ({'; '.join(why)}); a stronger existing opportunity is verified before "
+                "anything goes to solution engineering", reasons, {"replacement_task": tid_new, "queued": created}, proceed=False)

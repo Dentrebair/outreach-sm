@@ -243,6 +243,8 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
             f"Proposed change: {d.solution['proposed_process']} | outcome: {d.solution['outcome']}",
             f"Urgency: {d.assessment['urgency']['status']} ({d.assessment['urgency']['note'][:200]})",
             f"Economics: {d.solution['economics']['roi']}",
+            # D-056: the qualitative (E1) value only; scenario figures (E2) are operator-only and never reach a draft
+            f"Value in plain terms (no figures): {_value_line(d.solution['economics'])}",
             f"Trust item: {trust_line}",
             f"Word limit for the body: {deps.cfg.outreach.max_words}",
             "Approved claims (cite by K label; nothing else may be stated as fact):",
@@ -495,3 +497,11 @@ def export(db: Database, cfg: EngineConfig, campaign_id: str, *, actor: str) -> 
     with db.tx() as c:
         audit(c, actor, "engine:export", "engine_campaign", campaign_id, {"rows": len(rows), "excluded": excluded})
     return buf.getvalue(), excluded
+
+
+def _value_line(economics: dict) -> str:
+    q = economics.get("qualitative") or {}
+    if not (q.get("supported") and q.get("statement")):
+        return "not stated"
+    # The solution's K labels are numbered differently from the draft's, so they are removed here
+    return re.sub(r"\s*\(?\bK\d+\b(?:\s*,\s*K\d+\b)*\)?", "", q["statement"]).strip()[:400]

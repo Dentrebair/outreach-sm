@@ -83,6 +83,7 @@ class SolutionOutput(StrictModel):
     trust: list[TrustOut] = Field(default_factory=list, max_length=3)
     economics_inputs: list[econ.EconInput] = Field(default_factory=list, max_length=12)
     model_figures: econ.ModelFigures | None = None
+    economic_value: str = Field(default="", max_length=500)      # E1, qualitative, cites K labels (D-056)
 
 
 # ---------------------------------------------------------------- checks
@@ -215,7 +216,8 @@ def make_handlers(deps: SolutionDeps) -> dict[str, Handler]:
             if v["claim"]:
                 v["claim_id"] = claims[v["claim"]].id
         n5 = econ.compare_model(economics, out.model_figures)
-        notes += n1 + n2 + n3 + n4 + n5
+        n6 = econ.assign_level(economics, out.economic_value, {k: (usable[k], c.id) for k, c in claims.items()})
+        notes += n1 + n2 + n3 + n4 + n5 + n6
         with ctx.db.tx() as c:
             sid = str(c.execute(
                 "INSERT INTO engine_solutions(company_id, campaign_id, opportunity_id, verification_id, task_id, current_process, "
@@ -230,9 +232,10 @@ def make_handlers(deps: SolutionDeps) -> dict[str, Handler]:
                 transition_opportunity(c, oid, OpportunityState.REJECTED, actor="engine:solution",
                                        reason=OpportunityReason.NO_CHANGE_NEEDED)
             audit(c, "engine:solution", "engine:solution_designed", "engine_opportunity", oid,
-                  {"solution_id": sid, "recommended": rec.value, "roi": economics["roi"]})
+                  {"solution_id": sid, "recommended": rec.value, "roi": economics["roi"], "level": economics["level"]})
         result = {"solution_id": sid, "recommended": rec.value, "capabilities": [x["key"] or x["label"] for x in caps],
-                  "trust": [f"{t['kind']}:{t['status']}" for t in trust], "economics": economics["roi"]}
+                  "trust": [f"{t['kind']}:{t['status']}" for t in trust], "economics": economics["roi"],
+                  "economic_level": economics["level"]}
         if rec != SolutionOption.NO_CHANGE and deps.on_solved:
             result["buyer"] = deps.on_solved(str(ctx.task["campaign_id"]), str(ctx.task["company_id"]), oid)
         return result

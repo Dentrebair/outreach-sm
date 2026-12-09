@@ -6,6 +6,7 @@ Pydantic schema plus any semantic validator supplied by the caller.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -22,6 +23,20 @@ from dentrebair.telemetry.tracing import record_llm_usage, redact, span
 
 T = TypeVar("T", bound=BaseModel)
 SemanticValidator = Callable[[Any], list[str]]
+Observer = Callable[[dict[str, Any]], None]      # one event per model attempt (engine_model_calls, D-056)
+
+
+def schema_sha(schema: dict) -> str:
+    return hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+
+
+def _notify(observe: Observer | None, event: dict[str, Any]) -> None:
+    if observe is None:
+        return
+    try:
+        observe(event)
+    except Exception:
+        pass                     # accounting never breaks the call
 
 
 class WorkerFailed(Exception):
@@ -115,7 +130,8 @@ class LLMGateway(ABC):
     @abstractmethod
     def structured(self, *, worker: str, system: str, user: str, output_model: type[T], tier: str, max_tokens: int,
                    prompt_version: str, budget: Budget | None = None, semantic: SemanticValidator | None = None,
-                   temperature: float = 0.2, images: list[tuple[str, bytes]] | None = None) -> WorkerResult[T]:
+                   temperature: float = 0.2, images: list[tuple[str, bytes]] | None = None,
+                   observe: Observer | None = None) -> WorkerResult[T]:
         ...
 
 
@@ -151,7 +167,7 @@ class OpenRouterGateway(LLMGateway):
         return prompt_tokens + max_tokens, cost
 
     def structured(self, *, worker, system, user, output_model, tier, max_tokens, prompt_version, budget=None,
-                   semantic=None, temperature=0.2, images=None):
+                   semantic=None, temperature=0.2, images=None, observe=None):
         candidates: list[str] = list(self.policy.get(f"models.{tier}") or [])
         if not candidates:
             raise WorkerFailed(f"no models configured for tier {tier}")
@@ -159,12 +175,16 @@ class OpenRouterGateway(LLMGateway):
         provider = self.policy.get("models.provider_preferences") or None
         reasoning = self.policy.get(f"models.reasoning_params.{tier}") or None
         relaxed_schema = relax_schema(output_model.model_json_schema())
+        base_event = {"provider": "openrouter", "worker": worker, "prompt_version": prompt_version,
+                      "schema_name": output_model.__name__, "schema_sha256": schema_sha(relaxed_schema),
+                      "format_requested": "json_schema"}
         all_errors: list[str] = []
         attempts = 0
         totals = {"cost": 0.0, "pt": 0, "ct": 0, "lat": 0}
         for idx, model in enumerate(candidates):
             messages = [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images)}]
             use_schema = True
+            fallback_reason: str | None = None
             failed_validations = 0
             while failed_validations <= retries:
                 attempts += 1
@@ -184,12 +204,17 @@ class OpenRouterGateway(LLMGateway):
                                                schema_name=output_model.__name__, provider=provider, reasoning=reasoning)
                     except OpenRouterError as exc:
                         all_errors.append(f"{model}: {exc}")
+                        _notify(observe, {**base_event, "model_requested": model, "model_used": None, "attempt": attempts,
+                                          "escalation_level": idx, "format_used": "json_schema" if use_schema else "none",
+                                          "fallback": not use_schema, "fallback_reason": fallback_reason,
+                                          "outcome": "provider_error", "error": str(exc)[:500]})
                         if budget is not None:
                             budget.charge("model_calls", 1, f"{worker}:{model}:error")
                         if exc.schema_too_complex and use_schema:
                             # The provider cannot compile this schema into a grammar. The schema is still in the
                             # system prompt and the output is still validated locally, so retry without it.
                             use_schema = False                # does not use up a validation retry
+                            fallback_reason = f"schema_too_complex: {exc.detail[:200]}"
                             sp.set_attribute("dentrebair.schema_fallback", True)
                             continue
                         break  # provider failure: escalate to the next model
@@ -215,6 +240,13 @@ class OpenRouterGateway(LLMGateway):
                     if obj is None and res.finish_reason == "length":
                         errors = [f"output cut off at max_tokens={max_tokens} (finish_reason length)"] + errors
                     sp.set_attribute("dentrebair.validation_passed", obj is not None)
+                    _notify(observe, {**base_event, "model_requested": model, "model_used": res.model or model,
+                                      "attempt": attempts, "escalation_level": idx,
+                                      "format_used": "json_schema" if use_schema else "none", "fallback": not use_schema,
+                                      "fallback_reason": fallback_reason, "outcome": "valid" if obj is not None else "invalid_output",
+                                      "validation_errors": [e[:300] for e in errors[:10]], "finish_reason": res.finish_reason,
+                                      "prompt_tokens": res.prompt_tokens, "completion_tokens": res.completion_tokens,
+                                      "cost_usd": cost, "latency_ms": res.latency_ms})
                     if obj is not None:
                         return WorkerResult(obj, res.model or model, prompt_version, attempts, totals["cost"], totals["pt"],
                                             totals["ct"], totals["lat"], escalated=idx > 0, validation_errors=all_errors)
@@ -241,7 +273,7 @@ class ScriptedGateway(LLMGateway):
         self.calls: list[dict[str, Any]] = []
 
     def structured(self, *, worker, system, user, output_model, tier, max_tokens, prompt_version, budget=None,
-                   semantic=None, temperature=0.2, images=None):
+                   semantic=None, temperature=0.2, images=None, observe=None):
         if budget is not None:
             budget.ensure("model_calls", 1)
         self.calls.append({"worker": worker, "system": system, "user": user, "tier": tier, "images": images or []})
@@ -264,6 +296,14 @@ class ScriptedGateway(LLMGateway):
             record_llm_usage(sp, model=self.model_name, prompt_tokens=0, completion_tokens=0, cost_usd=0.0,
                              prompt_version=prompt_version)
             obj, errors = validate_output(json.dumps(payload, default=str), output_model, semantic)
+        _notify(observe, {"provider": "scripted", "worker": worker, "prompt_version": prompt_version,
+                          "schema_name": output_model.__name__,
+                          "schema_sha256": schema_sha(relax_schema(output_model.model_json_schema())),
+                          "format_requested": "json_schema", "format_used": "json_schema", "fallback": False,
+                          "fallback_reason": None, "model_requested": self.model_name, "model_used": self.model_name,
+                          "attempt": 1, "escalation_level": 0, "outcome": "valid" if obj is not None else "invalid_output",
+                          "validation_errors": [e[:300] for e in errors[:10]], "finish_reason": "stop", "prompt_tokens": 0,
+                          "completion_tokens": 0, "cost_usd": 0.0, "latency_ms": int((time.monotonic() - started) * 1000)})
         if obj is None:
             raise WorkerFailed(f"{worker}: scripted output invalid: {errors}")
         return WorkerResult(obj, self.model_name, prompt_version, 1, 0.0, 0, 0, int((time.monotonic() - started) * 1000))

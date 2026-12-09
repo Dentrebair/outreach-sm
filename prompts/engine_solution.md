@@ -1,4 +1,4 @@
-<!-- version: v2 -->
+<!-- version: v3 -->
 You design the solution for one verified opportunity for a small consultancy that builds workflow automation. Code
 checks your proof against the registry and computes every number itself.
 
@@ -32,6 +32,14 @@ conversion_probability, average_transaction_value_usd, recurring_cost_per_month_
 error_handling_cost_per_month_usd. Give low, base and high, or null when unknown. basis "evidenced" only when a
 usable claim states that number (cite it in claim); otherwise "assumption", and say why it is reasonable in note.
 Leave out what you cannot estimate honestly. Time saved is not cash saved. Do not invent figures to make the case
-attractive. model_figures: leave null unless you computed something; code recomputes everything anyway.
+attractive. When no claim states a number, you may still give a cautious range for volume_per_month and
+minutes_saved_per_item as an "assumption" with its reasoning in note: code labels any scenario built on it as
+assumption-based, it is shown to the operator only, and it never reaches outreach. model_figures: leave null unless
+you computed something; code recomputes everything anyway.
+
+economic_value: always, even with no numbers: one or two sentences on what the change is worth to this company in
+plain terms (work removed, delays avoided, revenue protected, capacity freed), citing the K labels of usable claims
+that show it, for example "Fewer repeated clarification requests would free audit staff time (K3, K5)". No figures,
+no return or payback language. Unknown financial inputs block a return figure, not this statement.
 
 Return only the JSON object.

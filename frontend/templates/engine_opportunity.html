@@ -127,9 +127,19 @@
 <td>{{ m.status }}</td></tr>
 {% else %}<tr><td colspan="3" class="empty">No modules mapped{{ ' (researched before mapping existed)' if not opp.outcomes }}.</td></tr>{% endfor %}</tbody></table></div>
 <h3>Executed</h3>
-{% if executed %}<ul>{% for r in executed %}<li>{{ r.label }} {{ r.name }}, version {{ r.playbook_version }}: {{ state(r.outcome or r.status)|lower }} <span class="muted">(${{ '%.4f' % r.cost_usd|float }}, {{ r.created_at.strftime('%m-%d %H:%M') }})</span></li>{% endfor %}</ul>
+{% if executed %}<ul>{% for r in executed %}<li>{{ r.label }} {{ r.name }}, version {{ r.playbook_version }}: {{ state(r.outcome or r.status)|lower }} <span class="muted">(${{ '%.4f' % r.cost_usd|float }}, {{ r.created_at.strftime('%m-%d %H:%M') }})</span>
+{% if r.unresolved_reason %}<span class="sub">Gap still open: {{ state(r.unresolved_reason)|lower }}{% if r.unresolved_note %}. {{ r.unresolved_note }}{% endif %}</span>{% endif %}
+{% if r.score_before is not none %}<span class="sub">Score {{ r.score_before }} before, {{ r.score_after }} after</span>{% endif %}</li>{% endfor %}</ul>
 {% else %}<p class="muted">No playbook has run on this opportunity.</p>{% endif %}
 </section>
+
+{% if selections %}<section aria-labelledby="sel-head"><h2 id="sel-head">Why this opportunity</h2>
+<p class="note">Every time code picked one of {{ opp.company }}'s opportunities, with its reason for this one.</p>
+<div class="table-scroll"><table><thead><tr><th>Step</th><th>Picked</th><th>This opportunity</th></tr></thead><tbody>
+{% for s in selections %}<tr><td class="nowrap">{{ state(s.step) }}<span class="sub">{{ s.created_at.strftime('%m-%d %H:%M') }}</span></td>
+<td>{{ 'This one' if s.selected_opportunity_id|string == opp.id|string else 'Another' if s.selected_opportunity_id else 'None' }}<span class="sub">{{ s.rationale }}</span></td>
+<td>{% if s.this %}{{ s.this.reason }}<span class="sub">Score {{ s.this.score }}, {{ s.this.evidence.usable }} usable claims</span>{% else %}<span class="muted">Not listed</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
 
 {% if others %}<section aria-labelledby="others-head"><h2 id="others-head">Other opportunities at {{ opp.company }}</h2>
 <p class="note">Kept for later engagement. Each is scored on its own; scores are never added up.</p>
@@ -145,7 +155,7 @@
 <section><h2>Buyer</h2>
 <div class="table-scroll"><table><thead><tr><th>Person</th><th>Fit</th><th>Tied to the company by</th><th>Email</th></tr></thead><tbody>
 {% for p in people %}<tr><td>{{ p.full_name }}{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span></td>
-<td>{{ state(p.fit) }}<span class="sub">{{ p.relevance }}</span></td>
+<td>{{ state(p.fit) }}{% if p.closeness %}, closeness {{ p.closeness }} of 5{% endif %}<span class="sub">{{ p.relevance }}</span>{% if p.selection_reason %}<span class="sub">Chosen: {{ p.selection_reason }}</span>{% endif %}</td>
 <td>{{ state(p.anchor) }}{% for e in p.evidence %}<span class="sub"><a href="{{ e.url }}" rel="noopener" target="_blank">source</a>: “{{ e.quote }}”</span>{% endfor %}</td>
 <td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}</td></tr>
 {% else %}<tr><td colspan="4" class="empty">No person found with a link to the company beyond their name.</td></tr>{% endfor %}</tbody></table></div></section>
@@ -159,7 +169,10 @@
 
 {% if sol %}<section><h2>Solution</h2>
 <dl class="meta"><dt>Recommended</dt><dd>{{ state(sol.recommended) }}</dd><dt>Proposed process</dt><dd>{{ sol.proposed_process }}</dd>
-<dt>Outcome</dt><dd>{{ sol.outcome }}</dd><dt>Economics</dt><dd>{{ sol.economics.roi }}</dd></dl></section>{% endif %}
+<dt>Outcome</dt><dd>{{ sol.outcome }}</dd>
+<dt>Economic level</dt><dd>{{ sol.economics.level or 'None' }}<span class="sub">{{ {'E1': 'Qualitative value, backed by company evidence', 'E2': 'Scenarios on labelled assumptions, for you only, never in outreach', 'E3': 'Return computed from verified inputs'}.get(sol.economics.level, 'No supported statement of value') }}</span></dd>
+{% if sol.economics.qualitative and sol.economics.qualitative.statement %}<dt>Value</dt><dd>{{ sol.economics.qualitative.statement }}{% if not sol.economics.qualitative.supported %}<span class="sub warn">Cites no usable claim</span>{% endif %}</dd>{% endif %}
+<dt>Return</dt><dd>{{ sol.economics.roi }}</dd></dl></section>{% endif %}
 
 {% if versions %}<section><h2>Versions</h2>
 <div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Recipient</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td>{{ v.recipient or '' }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}

@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from dentrebair.agents.llm import OpenRouterGateway, WorkerFailed
 from dentrebair.integrations.hostinger.client import HostingerError, HostingerMailClient, SendRequest
 from dentrebair.integrations.hostinger.transport import HostingerTransport, SendStatus, parse_bounce
-from dentrebair.integrations.openrouter.client import OpenRouterClient
+from dentrebair.integrations.openrouter.client import OpenRouterClient, OpenRouterError
 from dentrebair.integrations.enrichment.adapter import DisabledEnrichment, EmailStatus, EnrichmentRequest
 from dentrebair.integrations.search.base import SearchQuery
 from dentrebair.integrations.search.brave import BraveSearch
@@ -170,6 +170,31 @@ def test_gateway_gives_up_after_bounded_attempts(policy):
     gw._pricing = {}
     with pytest.raises(WorkerFailed):
         gw.structured(worker="w", system="s", user="u", output_model=Out, tier="reasoning", max_tokens=10, prompt_version="v")
+
+
+def test_openrouter_abandons_a_response_that_outlives_the_deadline():
+    # Keep-alive bytes reset httpx's read timeout, so only an overall deadline stops a call that never finishes.
+    calls = {"n": 0}
+
+    def trickle():
+        yield b" "
+        yield b" "
+        yield json.dumps(chat_response("{}")).encode()
+
+    def handler(req):
+        calls["n"] += 1
+        return httpx.Response(200, stream=Trickle())
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            yield from trickle()
+    client = OpenRouterClient("key", app_title="Test", transport=httpx.MockTransport(handler), max_retries=2, deadline_s=-1)
+    with pytest.raises(OpenRouterError) as exc:
+        client.chat(model="m", messages=[{"role": "user", "content": "q"}], max_tokens=5)
+    assert "no complete response" in exc.value.detail and not exc.value.retryable
+    assert calls["n"] == 1             # not retried by the client; the gateway escalates to the next model
+    ok = OpenRouterClient("key", app_title="Test", transport=httpx.MockTransport(handler), deadline_s=60)
+    assert ok.chat(model="m", messages=[{"role": "user", "content": "q"}], max_tokens=5).cost_usd == 0.001
 
 
 def test_openrouter_model_catalogue_parsing():

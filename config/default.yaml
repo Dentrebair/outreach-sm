@@ -12,6 +12,10 @@ protected_keys:
   - jurisdictions
   - engine.budgets
 
+# Live provider contract tests (D-056): off unless DENTREBAIR_LIVE_TESTS=1; calls stop once this much is spent.
+live_tests:
+  max_usd: 0.01
+
 models:
   # Tier -> ordered candidates. The first is used; later entries are escalation/fallback.
   # Defaults are starting points; replace with benchmark winners (`dentrebair bench`).
@@ -296,6 +300,10 @@ engine:
     max_tokens: 8000
     max_searches: 1            # contradiction-focused; also capped by the verification stage ceiling
     results_per_query: 5
+    reassessment:              # D-056: a weakened opportunity can be replaced by a stronger existing one
+      enabled: true
+      score_window: 5          # the alternative may score up to 5 points lower if its company evidence is at least as strong
+      max_replacements: 1      # one replacement verification per company, inside the verification budget
   solutions:                   # Phase 4: solution engineering and code-computed economics (FR-09, CR-001 §12, D-050)
     model_tier: light
     max_tokens: 12000

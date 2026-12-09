@@ -24,7 +24,7 @@ from dentrebair.engine.providers.base import (JobPosting, Jobs, JobsRequest, Pla
 from dentrebair.engine.providers.mocks import FIXED_DAY, _Mock
 from dentrebair.engine.registry import load_registry
 from dentrebair.engine.repo import create_campaign
-from dentrebair.engine.research import research_task, suggested_lenses
+from dentrebair.engine.research import queue_research, research_task, suggested_lenses
 from dentrebair.engine.runtime import build_engine
 from dentrebair.engine.sourcing import ingest_place
 from dentrebair.engine.states import transition_company
@@ -115,8 +115,8 @@ def dims(**scores):
     """scores: name=(score, [claim keys])"""
     names = ("evidence_quality", "commercial_value", "awareness_intent", "technical_feasibility", "urgency", "trust_potential",
              "delivery_economics", "reusable_potential")
-    return {n: {"score": scores[n][0] if n in scores else None, "rationale": "synthetic", "claims": scores[n][1] if n in scores else []}
-            for n in names}
+    return [f"{n}: {scores[n][0] if scores[n][0] is not None else 'null'} | {', '.join(scores[n][1])} | synthetic"
+            for n in names if n in scores]                     # the compact string form the research model returns
 
 
 def opp(key, current, *, d=None, title="Quote preparation is manual", category="capacity_expansion",
@@ -499,3 +499,17 @@ def test_screening_queues_research_for_companies_routed_to_research(db):
     assert co["state"] == "researched"
     spent = rt.budget.spent(cid, company_id=str(co["id"]), stage=Stage.RESEARCH)
     assert spent == 0                                                            # scripted model, no searches: nothing paid
+
+
+def test_failed_research_is_retried_only_on_request(db, make):
+    rt, cid, co, _ = make()
+    assert queue_research(db, cid) == {"screened": 1, "queued": 1, "retried": 0}
+    db.run("UPDATE engine_research_tasks SET status='failed', termination_reason='invalid_model_output' WHERE company_id=%s", (co,))
+    assert queue_research(db, cid) == {"screened": 1, "queued": 0, "retried": 0}
+    assert queue_research(db, cid, retry_failed=True) == {"screened": 1, "queued": 0, "retried": 1}
+    assert queue_research(db, cid, retry_failed=True)["retried"] == 0          # the new task is queued, not failed
+    rows = db.all("SELECT status, idempotency_key FROM engine_research_tasks WHERE company_id=%s ORDER BY created_at", (co,))
+    assert [r["status"] for r in rows] == ["failed", "queued"] and rows[1]["idempotency_key"].endswith(":retry-1")
+    out = run_one(db, rt.gateway, rt.handlers, owner="w", lease_seconds=600)
+    assert db.one("SELECT status FROM engine_research_tasks WHERE id=%s", (out[0],))["status"] == "completed"
+    assert company(db, co)["state"] == "researched"

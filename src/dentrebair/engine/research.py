@@ -34,7 +34,7 @@ from dentrebair.engine.providers.base import Place, Provider, SearchPage, Search
 from dentrebair.engine.registry import Registry
 from dentrebair.engine.screening import ScreeningDeps, collect_homepage, collect_jobs, collect_reviews
 from dentrebair.engine.states import audit, transition_company
-from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec
+from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
 from dentrebair.engine.untrusted import UntrustedText, as_data
 from dentrebair.persistence.db import J
 
@@ -55,10 +55,30 @@ class ResearchDeps:
     on_researched: Callable[[str, str], dict] | None = None   # (campaign, company) -> playbook routing decision (Phase 3)
 
 
-def research_task(campaign_id: str, company_id: str) -> TaskSpec:
+def research_task(campaign_id: str, company_id: str, retry: int = 0) -> TaskSpec:
+    key = f"research:{campaign_id}:{company_id}" + (f":retry-{retry}" if retry else "")
     return TaskSpec(campaign_id=campaign_id, company_id=company_id, stage=Stage.RESEARCH, kind="research",
                     objective="Map the company to its priority lenses, record claims and find opportunities",
-                    idempotency_key=f"research:{campaign_id}:{company_id}")
+                    idempotency_key=key)
+
+
+def queue_research(db, campaign_id: str, *, retry_failed: bool = False) -> dict[str, int]:
+    """Queue research for the campaign's screened companies that have none yet. With `retry_failed`, a company whose
+    latest research task failed gets a new task under a new key; the failed task stays as history."""
+    rows = db.all("SELECT c.id FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
+                  "WHERE cc.campaign_id=%s AND c.state='screened'", (campaign_id,))
+    queued = retried = 0
+    for r in rows:
+        co = str(r["id"])
+        _, created = enqueue(db, research_task(campaign_id, co))
+        queued += int(created)
+        if created or not retry_failed:
+            continue
+        tasks = db.all("SELECT status FROM engine_research_tasks WHERE campaign_id=%s AND company_id=%s AND kind='research' "
+                       "ORDER BY created_at DESC, id DESC", (campaign_id, co))
+        if tasks and tasks[0]["status"] in (TaskStatus.FAILED.value, TaskStatus.DEAD_LETTER.value):
+            retried += int(enqueue(db, research_task(campaign_id, co, retry=len(tasks)))[1])
+    return {"screened": len(rows), "queued": queued, "retried": retried}
 
 
 def suggested_lenses(archetypes: list[str], registry: Registry) -> list[Lens]:

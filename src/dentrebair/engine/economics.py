@@ -8,7 +8,8 @@ whose text or quotes contain that number) or an assumption, and stays null when 
     which is not cash), potential revenue recovery, recurring operating cost (running cost, human oversight, error
     handling), net cash per month and payback;
   * leaves a figure null when any input it needs is unknown, and blocks payback (the ROI figure) unless the
-    implementation cost and every input of the cash line are known (AT-35: unsupported ROI is blocked);
+    implementation cost and every input of the cash line are known (AT-35: unsupported ROI is blocked); a cash line
+    resting on an assumed input gives labelled scenarios only, never a computed return (D-056, E2 not E3);
   * ignores any figure the model computed itself, recording only whether it disagreed.
 """
 from __future__ import annotations
@@ -138,10 +139,14 @@ def compute(inputs: dict[str, dict], implementation: dict[str, Decimal | None] |
     missing = [k for k in cash_keys if _get(inputs, k, "base") is None]
     if implementation is None or implementation.get("base") is None:
         missing.append("implementation_cost (operator setting)")
+    assumed = [k for k in cash_keys if k in inputs and inputs[k]["basis"] != "evidenced"
+               and any(inputs[k][s] is not None for s in SCENARIOS)]
     if scenarios["base"]["net_cash_per_month"] is not None and Decimal(scenarios["base"]["net_cash_per_month"]) <= 0:
-        roi = "no payback: the cash saved does not exceed the running cost"
+        roi = "no payback: the cash saved does not exceed the running cost"       # conservative, whatever the basis
     elif missing:
         roi = "blocked: unknown " + ", ".join(missing)
+    elif assumed:                                  # D-056: E3 needs verified inputs; assumptions give scenarios only
+        roi = "scenario only: assumed " + ", ".join(assumed)
     else:
         roi = "computed"
     used = [v for v in inputs.values() if any(v[s] is not None for s in SCENARIOS)]
@@ -165,4 +170,28 @@ def compare_model(result: dict, model: ModelFigures | None) -> list[str]:
             notes.append(f"model stated {mine} {theirs}; code cannot support any figure (inputs unknown), so it is not used")
         elif abs(Decimal(ours) - Decimal(str(theirs))) > Decimal("0.5"):
             notes.append(f"model stated {mine} {theirs}; code computed {ours} from the inputs; the model figure is discarded")
+    return notes
+
+
+LEVELS = ("E1", "E2", "E3")
+
+
+def assign_level(result: dict, statement: str, claims: dict[str, tuple[bool, str]]) -> list[str]:
+    """D-056 economic intelligence level, set on `result` in place. `claims`: K label -> (usable, claim id).
+    E3: a return computed from verified inputs. E2: scenarios computed by code, some inputs assumed (labelled; operator
+    only, never outreach). E1: a qualitative statement of value backed by at least one usable claim. Missing figures
+    block the return, never the qualitative statement."""
+    notes: list[str] = []
+    cited = list(dict.fromkeys(re.findall(r"\bK\d+\b", statement or "")))
+    usable = [k for k in cited if claims.get(k, (False, ""))[0]]
+    for k in cited:
+        if k not in usable:
+            notes.append(f"economic value cites {k}, which is not a usable claim")
+    text = (statement or "").strip()
+    if text and not usable:
+        notes.append("economic value cites no usable claim: kept as an unsupported note, not E1")
+    result["qualitative"] = {"statement": text, "claims": [claims[k][1] for k in usable], "supported": bool(usable)}
+    figures = any(v is not None for sc in result["scenarios"].values() for v in sc.values())
+    result["level"] = ("E3" if result["roi"] == "computed" else "E2" if figures
+                       else "E1" if text and usable else None)
     return notes

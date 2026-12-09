@@ -105,11 +105,19 @@ class PlaybookConfig(StrictModel):
         return "search" if playbook in self.searching else "template"
 
 
+class ReassessmentConfig(StrictModel):
+    """D-056: after verification weakens the selected opportunity, a stronger existing one may replace it."""
+    enabled: bool
+    score_window: Decimal = Field(ge=0, le=20)   # an alternative may score this much lower and still replace it
+    max_replacements: int = Field(ge=0, le=1)    # one replacement verification per company; no extra playbook
+
+
 class VerificationConfig(StrictModel):
     model_tier: str
     max_tokens: int = Field(ge=500)
     max_searches: int = Field(ge=0, le=2)        # CR-001 §11: at most two contradiction-focused searches
     results_per_query: int = Field(ge=1, le=10)
+    reassessment: ReassessmentConfig
 
 
 class CostRange(StrictModel):

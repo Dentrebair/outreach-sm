@@ -15,6 +15,7 @@ from dentrebair.agents.llm import LLMGateway, WorkerResult
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.budget import EngineBudget, Reservation, Spend
 from dentrebair.engine.untrusted import UntrustedText, build_prompt
+from dentrebair.persistence.db import J
 
 M = TypeVar("M", bound=StrictModel)
 
@@ -95,6 +96,22 @@ def structured(gateway: LLMGateway, budget: EngineBudget, spend: Spend, *, worke
     ledger = LedgerBudget(budget, spend, worker)
     try:
         return gateway.structured(worker=worker, system=system, user=user, output_model=output_model, tier=tier,
-                                  max_tokens=max_tokens, prompt_version=prompt_version, budget=ledger, **kwargs)
+                                  max_tokens=max_tokens, prompt_version=prompt_version, budget=ledger,
+                                  observe=call_logger(budget.db, spend), **kwargs)
     finally:
         ledger.close()
+
+
+_CALL_COLUMNS = ("provider", "worker", "model_requested", "model_used", "prompt_version", "schema_name", "schema_sha256",
+                 "format_requested", "format_used", "fallback", "fallback_reason", "attempt", "escalation_level", "outcome",
+                 "validation_errors", "error", "finish_reason", "prompt_tokens", "completion_tokens", "cost_usd", "latency_ms")
+
+
+def call_logger(db, spend: Spend):
+    """D-056: one engine_model_calls row per attempt, in its own transaction so a failed task keeps its record."""
+    def observe(event: dict[str, Any]) -> None:
+        values = [J(event.get(k) or []) if k == "validation_errors" else event.get(k) for k in _CALL_COLUMNS]
+        db.run(f"INSERT INTO engine_model_calls(campaign_id, company_id, task_id, stage, {', '.join(_CALL_COLUMNS)}) "
+               f"VALUES ({', '.join(['%s'] * (4 + len(_CALL_COLUMNS)))})",
+               (spend.campaign_id, spend.company_id, spend.task_id, spend.stage.value, *values))
+    return observe

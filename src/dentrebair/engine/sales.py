@@ -199,7 +199,10 @@ def rank(db: Database, campaign_id: str, cfg: EngineConfig, today: dt.date) -> l
         verified = [o for o in opps if o["verdict"] in VERIFIED and o["state"] in OPEN_STATES]
         if not verified:
             continue
-        best = max(verified, key=lambda o: (o["score"] is not None, o["score"] or 0))
+        solved = {r["opportunity_id"] for r in db.all("SELECT opportunity_id FROM engine_solutions WHERE opportunity_id = ANY(%s)",
+                                                      ([o["id"] for o in verified],))}
+        # D-056: the opportunity reassessment sent to solution engineering leads, whatever its score
+        best = max(verified, key=lambda o: (o["id"] in solved, o["score"] is not None, o["score"] or 0))
         screen = db.one("SELECT score FROM engine_company_assessments WHERE company_id=%s AND campaign_id=%s "
                         "ORDER BY version DESC LIMIT 1", (co["id"], campaign_id))
         access = buyer_access(db, str(best["id"]))

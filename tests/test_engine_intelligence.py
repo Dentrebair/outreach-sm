@@ -20,7 +20,7 @@ from dentrebair.engine.config import EngineConfig, PlaybookConfig
 from dentrebair.engine.enums import Basis, Classification, GapKind, Lens, PlaybookId, Stage
 from dentrebair.engine.intelligence import load_taxonomy
 from dentrebair.engine.opportunities import (GroundedClaim, OpportunityOut, ResearchOutput, ground_mapping,
-                                             ground_opportunities)
+                                             ground_opportunities, ground_outcomes, parse_dimensions)
 from dentrebair.engine.playbooks import load_playbooks, prompt_sha
 from dentrebair.engine.providers.base import SearchHit
 from dentrebair.engine.providers.mocks import FIXED_DAY
@@ -52,18 +52,16 @@ def mapped_research(*, gaps=None, extra=None):
                 gaps=gaps)
         o.update({
             "outcomes": ["revenue_improvement", "capacity_expansion"],
-            "discovery": [{"playbook": "PB-01", "claims": ["C1"], "reason": "the company says quotes are manual"},
-                          {"playbook": "PB-02", "claims": [], "reason": "no dated change cited"}],
-            "mappings": [
-                {"module": "DP-08", "claims": ["C2"], "reason": "a coordinator relays status by phone"},
-                {"module": "DP-07", "claims": [], "reason": "freight exceptions are usually costly"},
-                {"module": "DP-04", "claims": [], "reason": "unsupported and not an industry priority"},
-                {"module": "EM-03", "claims": ["C3"], "reason": "rests only on the industry registry"},
-                {"module": "EM-01", "claims": ["C3"], "reason": "industry assumption about lost quotes"},
-                {"module": "UM-02", "claims": ["C1"], "reason": "manual quoting stops scaling"},
-                {"module": "DP-08", "claims": [], "reason": "duplicate without evidence"},
-                {"module": "DP-10", "claims": ["C1"], "reason": "not in the taxonomy"}],
-            "intervention": {"type": "sample_workflow", "note": "a sample quote workflow built from one real request"},
+            "discovery": ["PB-01: C1", "PB-02"],
+            "mappings": ["DP-08: C2",            # evidence
+                         "DP-07",                # industry priority, no claims -> prior
+                         "DP-04",                # unsupported and not a priority -> dropped
+                         "EM-03: C3",            # rests only on the industry registry, not a priority -> dropped
+                         "EM-01: C3",            # registry only, but a priority -> prior
+                         "UM-02 - C1",           # evidence (a dash separator is accepted too)
+                         "DP-08",                # duplicate without evidence -> evidence version kept
+                         "DP-10: C1"],           # not in the taxonomy -> dropped
+            "intervention": "sample_workflow: a sample quote workflow built from one real request",
             **(extra or {})})
         return answer([claim("C1", [ref(home, QUOTE)]),
                        claim("C2", [ref(job, JOB_QUOTE)], cls="reported_claim"),
@@ -132,15 +130,33 @@ def test_routing_config_allows_the_new_searching_module_only():
         PlaybookConfig.parse_json({**data, "order": [p for p in data["order"] if p != "PB-10"]})
 
 
-def test_opportunity_schema_needs_one_to_three_outcomes_and_real_module_ids():
+def test_opportunity_schema_is_compact_and_code_drops_unknown_values():
     base = opp("O1", ["C1"])
     OpportunityOut.parse_json(base)
-    for bad in ({"outcomes": []}, {"outcomes": ["revenue_improvement"] * 4}, {"outcomes": ["growth"]},
-                {"mappings": [{"module": "PB-01", "claims": [], "reason": "x"}]},
-                {"discovery": [{"playbook": "PB-05", "claims": [], "reason": "x"}]},
-                {"intervention": {"type": "free_lunch", "note": "x"}}):
-        with pytest.raises(ValidationError):
+    for bad in ({"outcomes": []}, {"outcomes": ["revenue_improvement"] * 4},
+                {"mappings": [{"module": "DP-01", "claims": []}]}, {"dimensions": [{"name": "urgency", "score": 5}]}):
+        with pytest.raises(ValidationError):                                 # objects are not accepted: strings only
             OpportunityOut.parse_json({**base, **bad})
+    o = OpportunityOut.parse_json({**base, "outcomes": ["growth", "Revenue_Improvement"], "mappings": ["PB-01: C1", "hello"],
+                                   "discovery": ["PB-05: C1"], "intervention": "free_lunch: on us"})
+    discovery, mappings, iv, notes = ground_mapping(o, {"C1": gc("C1")}, priors=set(), taxonomy=load_taxonomy(), case_studies=True)
+    assert (discovery, mappings, iv) == ([], [], None) and len(notes) == 4
+    assert ground_outcomes(o) == (["revenue_improvement"], ["O1 outcomes: ['growth'] are not commercial outcomes, dropped"])
+    none = OpportunityOut.parse_json({**base, "outcomes": ["growth"]})
+    assert ground_outcomes(none)[0] == [] and "left unclassified" in ground_outcomes(none)[1][-1]
+
+
+def test_dimension_strings_are_parsed_and_checked_by_code():
+    o = OpportunityOut.parse_json({**opp("O1", ["C1"]), "dimensions": [
+        "evidence_quality: 8 | C1, C2 | two sources", "urgency: null | | no dated reason", "commercial_value: 11 | C1 | too high",
+        "evidence_quality: 2 | C9 | duplicate", "mood: 5 | C1 | not a dimension", "trust_potential = 4 | C3"]})
+    d, notes = parse_dimensions(o)
+    assert d["evidence_quality"] == {"score": 8, "rationale": "two sources", "claims": ["C1", "C2"]}
+    assert d["urgency"]["score"] is None and d["commercial_value"]["score"] is None
+    assert d["trust_potential"] == {"score": 4, "rationale": "", "claims": ["C3"]}
+    assert d["reusable_potential"] == {"score": None, "rationale": "", "claims": []}                 # missing -> unknown
+    assert any("'11' is not 0-10" in n for n in notes) and any("listed twice" in n for n in notes)
+    assert any("not a dimension" in n for n in notes)
 
 
 # ================================================================ grounding (amendment §6, §7)
@@ -151,9 +167,9 @@ def gc(key, basis=Basis.COMPANY_STATEMENT, contradicted=False):
 def test_mapping_needs_company_evidence_or_an_industry_priority():
     claims = {"C1": gc("C1"), "C2": gc("C2", Basis.INDUSTRY_ASSUMPTION), "C3": gc("C3", contradicted=True)}
     o = OpportunityOut.parse_json({**opp("O1", ["C1"]), "mappings": [
-        {"module": "EM-02", "claims": ["C2"], "reason": "registry only"},          # not a priority -> dropped
-        {"module": "EM-01", "claims": ["C3", "C9"], "reason": "contradicted"},    # priority -> industry prior
-        {"module": "DP-03", "claims": ["C1"], "reason": "evidenced"}]})
+        "EM-02: C2",                  # registry only, not a priority -> dropped
+        "EM-01: C3, C9",              # contradicted or missing claims, but a priority -> industry prior
+        "DP-03: C1"]})                # evidenced
     discovery, mappings, iv, notes = ground_mapping(o, claims, priors={"EM-01"}, taxonomy=load_taxonomy(), case_studies=True)
     assert [(m["module"], m["basis"], m["claims"]) for m in mappings] == [("DP-03", "evidence", ["C1"]),
                                                                           ("EM-01", "industry_prior", [])]
@@ -161,7 +177,7 @@ def test_mapping_needs_company_evidence_or_an_industry_priority():
 
 
 def test_a_case_study_is_proposed_only_when_the_registry_has_one():
-    o = OpportunityOut.parse_json({**opp("O1", ["C1"]), "intervention": {"type": "case_study", "note": "our freight case"}})
+    o = OpportunityOut.parse_json({**opp("O1", ["C1"]), "intervention": "case_study: our freight case"})
     assert ground_mapping(o, {"C1": gc("C1")}, priors=set(), taxonomy=load_taxonomy(), case_studies=False)[2] is None
     assert ground_mapping(o, {"C1": gc("C1")}, priors=set(), taxonomy=load_taxonomy(), case_studies=True)[2] == {
         "type": "case_study", "note": "our freight case", "status": "proposed"}
@@ -171,11 +187,10 @@ def test_opportunities_with_the_same_constraint_and_a_shared_outcome_are_consoli
     cfg = EngineConfig.load().research
     d = dims(evidence_quality=(8, ["C1"]), commercial_value=(7, ["C1"]))
     a = {**opp("O1", ["C1"], d=d, category="capacity_expansion"), "outcomes": ["revenue_improvement"],
-         "mappings": [{"module": "DP-09", "claims": [], "reason": "prior"}]}
+         "mappings": ["DP-09"]}
     b = {**opp("O2", ["C1"], d=d, category="revenue_recovery", desired="a different target state entirely"),
          "outcomes": ["revenue_improvement", "cost_optimization"],
-         "mappings": [{"module": "DP-09", "claims": ["C1"], "reason": "evidenced"},
-                      {"module": "EM-01", "claims": ["C1"], "reason": "evidenced"}]}
+         "mappings": ["DP-09: C1", "EM-01: C1"]}
     out = ResearchOutput.parse_json(answer([], [a, b]))
     [m], _ = ground_opportunities(out, {"C1": gc("C1")}, archetypes=set(), cfg=cfg, priors={"DP-09"})
     assert m.outcomes == ["revenue_improvement", "cost_optimization"]
@@ -202,7 +217,7 @@ def test_research_maps_many_modules_in_one_model_call_and_runs_nothing(db, make)
     assert o["intervention"] == {"type": "sample_workflow", "note": "a sample quote workflow built from one real request",
                                  "status": "proposed"}
     notes = research_row(db, co)["notes"]
-    for dropped in ("DP-04: dropped", "EM-03: dropped", "DP-10: dropped", "discovery PB-02: dropped"):
+    for dropped in ("mapping DP-04: dropped", "mapping EM-03: dropped", "'DP-10: C1': dropped", "discovery PB-02: dropped"):
         assert any(dropped in n for n in notes), dropped
 
 
@@ -215,7 +230,7 @@ def test_research_request_carries_the_industry_priorities_and_the_taxonomy(db, m
     assert "DP-07 Exception economics" in line and "UM-03 Deadline-driven" in line and "EM-04" not in line
     assert "DP-05 Competitive asymmetry" in call["system"] and "UM-01 Contract renewal" in call["system"]
     text = load_file_prompt("engine_research").text
-    assert load_file_prompt("engine_research").version == "v3"
+    assert load_file_prompt("engine_research").version == "v5"
     assert "Look beyond reported problems" in text and "Listing a module runs nothing" in text
 
 
