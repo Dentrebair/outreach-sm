@@ -21,16 +21,25 @@
 @import url("./base.css");
 
 :root {
-  --color-warn: oklch(49% 0.1 70); --color-warn-wash: oklch(94.5% 0.035 80);
-  --color-error-wash: oklch(94.5% 0.025 27); --color-success-wash: oklch(94.5% 0.03 150);
-  --sidebar-w: 15.5rem; --content-max: 76rem; --control-h: 40px; --sheet-max: 44rem;
+  --color-warn: light-dark(oklch(49% 0.1 70), oklch(80% 0.11 78)); --color-warn-wash: light-dark(oklch(94.5% 0.035 80), oklch(28% 0.045 75));
+  --color-error-wash: light-dark(oklch(94.5% 0.025 27), oklch(28% 0.05 27)); --color-success-wash: light-dark(oklch(94.5% 0.03 150), oklch(27% 0.04 150));
+  --sidebar-w: 15.5rem; --content-max: 76rem; --control-h: 44px; --sheet-max: 44rem;
 }
 
 /* Shell */
 .shell { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100dvh; }
 .sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; gap: var(--space-xl); padding: var(--space-xl) var(--space-md); background: var(--color-paper-2); border-right: 1px solid var(--color-rule); overflow-y: auto; }
 .wordmark { display: inline-flex; align-self: flex-start; padding: var(--space-2xs) var(--space-sm); border-radius: var(--radius-input); }
+.wordmark { min-height: var(--control-h); align-items: center; }
 .wordmark img { width: 7rem; height: auto; }
+.logo-on-dark { display: none !important; }
+:root[data-theme="dark"] .logo-on-light { display: none !important; }
+:root[data-theme="dark"] .logo-on-dark { display: block !important; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .logo-on-light { display: none !important; }
+  :root:not([data-theme="light"]) .logo-on-dark { display: block !important; }
+}
+.theme-toggle { width: 100%; justify-content: flex-start; }
 .nav { display: flex; flex-direction: column; gap: var(--space-lg); }
 .nav-group { display: flex; flex-direction: column; gap: var(--space-3xs); }
 .nav-group + .nav-group { padding-top: var(--space-lg); border-top: 1px solid var(--color-rule); }
@@ -62,6 +71,9 @@ section > h3 { margin-top: var(--space-xl); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .actions form { display: contents; }
 .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-xs) var(--space-lg); }
+/* Standalone links in a heading row or a banner: a 44px tap area without moving the text */
+.page-sub > a, .banner a { position: relative; }
+.page-sub > a::after, .banner a::after { content: ""; position: absolute; inset: -12px -6px; }
 .note { max-width: 62ch; color: var(--color-muted); font-size: var(--text-sm); }
 
 /* Type helpers */
@@ -100,7 +112,7 @@ a:hover { text-decoration-color: var(--color-accent-2); }
 .split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-xl); align-items: start; }
 
 /* The signature: the email as it will be sent */
-.sheet { max-width: var(--sheet-max); background: var(--color-cotton); color: var(--color-print); border-radius: var(--radius-stock); box-shadow: var(--edge-stock), var(--cast-stock); padding: var(--space-xl); }
+.sheet { color-scheme: light; max-width: var(--sheet-max); background: var(--color-cotton); color: var(--color-print); border-radius: var(--radius-stock); box-shadow: var(--edge-stock), var(--cast-stock); padding: var(--space-xl); }
 .sheet-head { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2xs) var(--space-md); margin: 0 0 var(--space-lg); padding-bottom: var(--space-md); border-bottom: 1px solid var(--color-rule); font-size: var(--text-sm); }
 .sheet-head dt { color: var(--color-muted); }
 .sheet-head dd { margin: 0; overflow-wrap: anywhere; }
@@ -115,7 +127,8 @@ a:hover { text-decoration-color: var(--color-accent-2); }
 
 /* Filters: a row of links that hold their state in the URL */
 .filters { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
-.filters a { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 2.25rem; padding: 0 var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); color: var(--color-ink-2); font-size: var(--text-sm); text-decoration: none; white-space: nowrap; transition: background-color var(--dur-short) var(--ease-out); }
+.filters a { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: var(--control-h); padding: 0 var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); color: var(--color-ink-2); font-size: var(--text-sm); text-decoration: none; white-space: nowrap; transition: background-color var(--dur-short) var(--ease-out); }
+.filters a { min-width: var(--control-h); justify-content: center; }
 .filters a:hover { background: var(--color-paper-2); }
 .filters a:active { background: var(--color-paper-3); }
 .filters a[aria-current="true"] { background: var(--color-board); border-color: var(--color-board); color: var(--color-board-type); }
@@ -145,11 +158,12 @@ form.inline { display: inline; }
 
 /* Fields */
 label { display: block; margin: 0 0 var(--space-2xs); font-size: var(--text-sm); font-weight: 500; color: var(--color-ink-2); }
-label.check { display: flex; align-items: flex-start; gap: var(--space-xs); margin: 0; font-size: var(--text-md); font-weight: 400; color: var(--color-ink); }
-label.check input { margin-top: 0.2em; }
+label.check { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--control-h); margin: 0; font-size: var(--text-md); font-weight: 400; color: var(--color-ink); }
+select, label[for], label.check, input[type=checkbox], input[type=radio] { cursor: pointer; }
+select:disabled, input[type=checkbox]:disabled, input[type=radio]:disabled { cursor: not-allowed; }
 .field { display: grid; align-content: start; }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: var(--space-lg); }
-.checks { display: grid; gap: var(--space-sm); }
+.checks { display: grid; gap: 0; }
 input[type=text], input[type=number], input[type=email], textarea, select { width: 100%; min-height: var(--control-h); padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-muted); border-radius: var(--radius-input); background: var(--color-cotton); color: var(--color-ink); outline: 2px solid transparent; outline-offset: -3px; transition: background-color var(--dur-short) var(--ease-out); }
 input[type=text]:hover, input[type=number]:hover, input[type=email]:hover, textarea:hover, select:hover { background: var(--color-paper); }
 input:focus-visible, textarea:focus-visible, select:focus-visible { outline-color: var(--color-focus); outline-offset: -3px; }

@@ -7,10 +7,10 @@
   <div class="stat"><dt>Emergency stop</dt><dd><form method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">
     {% if emergency %}<button name="action" value="clear_emergency_stop" class="secondary">Clear emergency stop</button>{% else %}<button name="action" value="emergency_stop" class="danger">Emergency stop</button>{% endif %}</form></dd></div>
   <div class="stat"><dt>Auto send</dt><dd>{% if auto and auto.value.active %}<span class="badge b-warn">Activated</span>{% else %}<span class="badge">Off</span>{% endif %}</dd>
-    <dd><form class="actions" method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">{% if auto and auto.value.active %}<button name="action" value="deactivate_auto_send" class="secondary">Deactivate</button>{% else %}<button name="action" value="activate_auto_send" class="secondary">Activate AUTO_SEND</button>{% endif %}
+    <dd><form class="actions" method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">{% if auto and auto.value.active %}<button name="action" value="deactivate_auto_send" class="secondary">Deactivate</button>{% else %}<button name="action" value="activate_auto_send" class="secondary">Turn on auto send</button>{% endif %}
     <button name="action" value="health_check" class="secondary">Run mailbox health check</button></form></dd></div>
 </dl>
-<p class="note">Auto send also requires OUTREACH_MODE=AUTO_SEND, campaign mode AUTO_SEND, live sending on and a passing critical-controls attestation
+<p class="note">Auto send also requires OUTREACH_MODE=AUTO_SEND, campaign mode set to Auto send, live sending on and a passing critical-controls attestation
 ({% if attestation and attestation.value.passed %}passed {{ attestation.updated_at.strftime('%Y-%m-%d') }}{% else %}missing{% endif %}). Only countries with policy "allow" are auto-approved.</p>
 
 <section>

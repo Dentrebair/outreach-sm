@@ -23,8 +23,8 @@
 {% for f in feedback %}<tr><td>{{ f.created_at.strftime('%m-%d %H:%M') }}</td><td>{{ f.target_type }}</td><td>{{ f.category }}</td><td>{{ f.attribution.earliest if f.attribution else '' }}</td><td>{{ (f.comment or '')[:200] }}</td><td>{{ 'yes' if f.human_validated else 'no' }}</td></tr>{% endfor %}</table></div>
 <h2>Validated knowledge</h2>
 <form method="post" action="/knowledge" class="card"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="grid">
-<div><label>Kind</label><select name="kind">{% for k in ['industry_process','challenge','root_cause','algorithm','automation_pattern','research_strategy','source_type','operator_preference','model_performance'] %}<option>{{ k }}</option>{% endfor %}</select></div>
-<div><label>Industry</label><input type="text" name="industry"></div><div><label>Title</label><input type="text" name="title" required></div></div>
-<label>Summary (used as a hint for new investigations, never as evidence)</label><input type="text" name="summary" required><p><button class="secondary">Add validated knowledge</button></p></form>
+<div><label for="k-kind">Kind</label><select id="k-kind" name="kind">{% for k in ['industry_process','challenge','root_cause','algorithm','automation_pattern','research_strategy','source_type','operator_preference','model_performance'] %}<option>{{ k }}</option>{% endfor %}</select></div>
+<div><label for="k-industry">Industry</label><input id="k-industry" type="text" name="industry"></div><div><label for="k-title">Title</label><input id="k-title" type="text" name="title" required></div></div>
+<label for="k-summary">Summary (used as a hint for new investigations, never as evidence)</label><input id="k-summary" type="text" name="summary" required><p><button class="secondary">Add validated knowledge</button></p></form>
 <div class="table-scroll"><table><tr><th>Kind</th><th>Industry</th><th>Title</th><th>Summary</th><th>Uses</th></tr>{% for k in knowledge %}<tr><td>{{ k.kind }}</td><td>{{ k.industry or '' }}</td><td>{{ k.title }}</td><td>{{ k.body.summary }}</td><td>{{ k.uses }}</td></tr>{% endfor %}</table></div>
 {% endblock %}

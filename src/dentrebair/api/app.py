@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import re
 import secrets
+import socket
+import time
 import uuid
 from datetime import datetime, timezone
 
+import psycopg
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from dentrebair.agents.learning.attribution import CATEGORY_CHAINS, FAILURE_POINTS
 from dentrebair.agents.learning.loop import (ProtectedChangeError, decide_proposal, deploy_proposal, evaluate_proposal, failure_summary,
@@ -44,6 +49,27 @@ from dentrebair.telemetry.usage import open_alerts
 FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "MEETING", "VALIDATED_OPPORTUNITY", "OTHER"})
+HOST_REFUSED = "the operator UI only answers on localhost"
+ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
+                422: "Check the form"}
+_phoenix_seen: dict[str, tuple[float, bool]] = {}
+
+
+def phoenix_up(url: str, ttl: float = 30.0) -> bool:
+    """Whether the Phoenix trace UI answers, cached for `ttl` seconds, so the sidebar never links to a dead page."""
+    seen = _phoenix_seen.get(url)
+    if seen and time.monotonic() - seen[0] < ttl:
+        return seen[1]
+    m = re.match(r"https?://([^/:]+)(?::(\d+))?", url or "")
+    ok = False
+    if m:
+        try:
+            with socket.create_connection((m.group(1), int(m.group(2) or 80)), timeout=0.3):
+                ok = True
+        except OSError:
+            ok = False
+    _phoenix_seen[url] = (time.monotonic(), ok)
+    return ok
 
 
 def create_app(rt: Runtime | None = None) -> FastAPI:
@@ -78,7 +104,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         """No login. Only local requests are served; the name is used for the audit trail."""
         host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
         if host not in LOCAL_HOSTS:
-            raise HTTPException(403, "the operator UI only answers on localhost")
+            raise HTTPException(403, HOST_REFUSED)
         return runtime().settings.operator_username
 
     async def csrf(request: Request) -> None:
@@ -91,7 +117,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         token = request.cookies.get("csrf") or secrets.token_urlsafe(24)
         r = runtime()
         ctx.setdefault("words", f"{r.policy.get('outreach.min_words')}-{r.policy.get('outreach.max_words')}")
-        ctx.update(request=request, csrf=token, phoenix=r.settings.phoenix_ui_url, now=datetime.now(timezone.utc),
+        ctx.update(request=request, csrf=token, now=datetime.now(timezone.utc),
+                   phoenix=r.settings.phoenix_ui_url if phoenix_up(r.settings.phoenix_ui_url) else None,
                    emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
                    usage_alerts=open_alerts(r.db))
         resp = templates.TemplateResponse(request, name, ctx)
@@ -100,6 +127,47 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     def back(url: str) -> RedirectResponse:
         return RedirectResponse(url, status_code=303)
+
+    def error_page(request: Request, status: int, message: str) -> Response:
+        """Refusals and missing pages, shown inside the app with a way back (antislop R-27). A request from a host
+        that is not this machine gets plain text: the UI is never rendered for it."""
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        if message == HOST_REFUSED or host not in LOCAL_HOSTS:
+            return PlainTextResponse(message, status_code=status)
+        ref = request.headers.get("referer") or ""
+        m = re.match(r"https?://[^/]+(/[^\s]*)$", ref)
+        back_to = m.group(1) if m and m.group(1) != request.url.path else None
+        text = (message or "").strip() or "Something went wrong."
+        try:
+            resp = render(request, "error.html", status=status, title=ERROR_TITLES.get(status, "Something went wrong"),
+                          message=text[:1].upper() + text[1:], back_to=back_to)
+        except Exception:                                   # the database itself is down: say so without the shell
+            return PlainTextResponse(f"{status}: {text}", status_code=status)
+        resp.status_code = status
+        return resp
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        return error_page(request, exc.status_code, str(exc.detail))
+
+    @app.exception_handler(psycopg.errors.InvalidTextRepresentation)
+    async def bad_id(request: Request, exc: Exception):
+        return error_page(request, 404, "not found")          # an address with something that is not an id in it
+
+    @app.exception_handler(Exception)
+    async def crash(request: Request, exc: Exception):
+        import logging
+        logging.getLogger("dentrebair.api").exception("unhandled error on %s", request.url.path, exc_info=exc)
+        return error_page(request, 500, "something went wrong on this page; the details are in the server log")
+
+    @app.exception_handler(RequestValidationError)
+    async def form_error(request: Request, exc: RequestValidationError):
+        fields = sorted({str(e["loc"][-1]) for e in exc.errors() if e.get("loc")})
+        return error_page(request, 422, "this form is missing or has an invalid value for: " + ", ".join(fields).replace("_", " "))
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(FRONTEND / "static" / "favicon.ico", media_type="image/x-icon")
 
     # ------------------------------------------------------------------ dashboard & campaigns
     @app.get("/", response_class=HTMLResponse)
