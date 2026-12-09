@@ -8,6 +8,7 @@
 {% if saved %}<div class="banner good">Saved as v{{ v.version }}. Companies researched from now on can use it; emails already drafted keep the version that shaped them.</div>{% endif %}
 {% if pending %}<div class="banner warn">A new version is waiting for your review. <a href="/playbooks/drafts/{{ pending.id }}">Review it</a></div>{% endif %}
 
+<h2>Current version (v{{ v.version }})</h2>
 <div class="card">
 {% if v.operator_instructions %}<b>Your instruction</b><pre>{{ v.operator_instructions }}</pre>{% endif %}
 <h3>When to use</h3><pre>{{ v.when_to_use }}</pre>
@@ -20,22 +21,22 @@
 
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="playbook_id" value="{{ pb.id }}">
-<label>Change this playbook</label>
-<textarea name="instructions" rows="14" required>{{ instructions }}</textarea>
+<label for="pb-instructions">Change this playbook</label>
+<textarea id="pb-instructions" name="instructions" rows="14" required>{{ instructions }}</textarea>
 <p class="note">Edit your instruction and generate. You review the new version before it replaces v{{ v.version }}.</p>
 <p><button class="secondary">Generate new version</button></p></form>
 
 <div class="card"><p><b>Status</b>: {{ pb.status|capitalize }}.</p><div class="actions">
 {% for s, label in [('ACTIVE', 'Activate'), ('PAUSED', 'Pause'), ('ARCHIVED', 'Archive')] if s != pb.status %}
 <form class="inline" method="post" action="/playbooks/{{ pb.id }}/status"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ s }}"><button class="secondary">{{ label }}</button></form>{% endfor %}</div>
-<p class="note">Only ACTIVE playbooks are offered to the agent. Pausing affects companies researched from now on.</p></div>
+<p class="note">Only active playbooks are offered to the agent. Pausing affects companies researched from now on.</p></div>
 
 <h2 id="previews">Preview on a researched company</h2>
 <form method="post" action="/playbooks/{{ pb.id }}/preview" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <p class="note">Re-runs scope design (two scopes) and email drafting with review on a company already researched, using
 v{{ v.version }} of this playbook. No new searches, no image, nothing saved as a real email or sent. About a minute and
 $0.03 to $0.10; capped per preview.</p>
-{% if companies %}<select name="prospect_id">{% for c in companies %}<option value="{{ c.id }}">{{ c.company }}, {{ c.campaign }} ({{ c.state }})</option>{% endfor %}</select>
+{% if companies %}<label for="pb-company">Company to preview on</label><select id="pb-company" name="prospect_id">{% for c in companies %}<option value="{{ c.id }}">{{ c.company }}, {{ c.campaign }} ({{ c.state }})</option>{% endfor %}</select>
 <p><button>Run preview</button></p>{% else %}<p class="warn">No researched companies yet. Run a campaign first; any company that got as far as a process model can be used.</p>{% endif %}</form>
 
 {% for pv in previews %}{% set res = pv.result or {} %}

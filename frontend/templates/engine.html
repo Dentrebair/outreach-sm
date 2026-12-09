@@ -1,0 +1,33 @@
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Ranked opportunities{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Ranked opportunities</h1>
+<p class="page-sub">Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.</p></div>
+{% if cid %}<div class="actions"><a class="btn secondary" href="/engine/export.csv?campaign={{ cid }}">Export approved drafts (CSV)</a></div>{% endif %}</header>
+
+{% if campaigns %}<nav class="filters" aria-label="Campaign">{% for c in campaigns %}
+<a href="/engine?campaign={{ c.id }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name }}</a>{% endfor %}</nav>{% endif %}
+
+{% if m %}<dl class="stats">
+  <div class="stat"><dt>Qualified opportunities</dt><dd class="stat-value">{{ m.qualified_opportunities }}</dd><dd>drafted for review or further</dd></div>
+  <div class="stat"><dt>Research cost</dt><dd class="stat-value">${{ '%.3f' % m.research_cost_usd|float }}</dd><dd>{{ m.research_hours }} task hours</dd></div>
+  <div class="stat"><dt>Cost per qualified opportunity</dt><dd class="stat-value">{{ '$%.4f' % m.cost_per_qualified_usd|float if m.cost_per_qualified_usd is not none else 'Unknown' }}</dd><dd>unknown until one qualifies</dd></div>
+  <div class="stat"><dt>Qualified per research hour</dt><dd class="stat-value">{{ m.qualified_per_hour if m.qualified_per_hour is not none else 'Unknown' }}</dd></div>
+</dl>{% endif %}
+
+<section>
+<div class="table-scroll"><table><thead><tr><th class="num">Rank</th><th>Company</th><th>Best opportunity</th><th class="num">Score</th>
+<th>Readiness</th><th>Buyer</th><th>Draft</th></tr></thead><tbody>
+{% for r in rows %}{% set d = drafts.get(r.opportunity_id) %}{% set b = buyers.get(r.opportunity_id) %}
+<tr><td class="num">{{ r.rank }}</td>
+<td>{{ r.company }}<span class="sub">{{ 'Recent evidence (30 days)' if r.tier == 1 else 'No recent evidence' }}{% if r.other_opportunities %}, {{ r.other_opportunities }} other opportunit{{ 'y' if r.other_opportunities == 1 else 'ies' }}{% endif %}</span></td>
+<td><a href="/engine/opportunities/{{ r.opportunity_id }}">{{ r.opportunity }}</a><span class="sub">{{ state(r.verdict) }}, {{ state(r.state) }}</span></td>
+<td class="num">{{ r.score if r.score is not none else '?' }}<span class="sub">coverage {{ (r.coverage * 100)|round|int }}%</span></td>
+<td>{{ r.readiness or 'Not set' }}</td>
+<td>{% if b %}{{ b.full_name }}<span class="sub">{{ b.role }}</span>{% else %}<span class="muted">{{ 'None found' if r.buyer_access == 0 else 'Not searched yet' }}</span>{% endif %}
+{% if r.contact_pending %}<span class="sub warn">Contact-pending</span>{% endif %}</td>
+<td>{% if d %}{{ state(d.status) }}{% else %}<span class="muted">None</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="7" class="empty">{{ 'No verified opportunities in this campaign yet.' if cid else 'No research campaigns yet. Start one with dentrebair engine source.' }}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="note">Score: 0.7 × best opportunity + 0.2 × screening + 0.1 × buyer access, over the parts that are known (coverage). Exporting does not send anything; it lists approved drafts after rechecking suppression and claims.</p>
+</section>
+{% endblock %}

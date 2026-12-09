@@ -223,9 +223,10 @@ class ExecutionService:
         if prior and prior["status"] not in ("FAILED",):
             problems.append(f"already {prior['status']} for this recipient/thread/step")
         if m["sequence_step"] == 0:
-            other = db.one("SELECT o.id FROM outbox o JOIN messages mm ON mm.id=o.message_id WHERE lower(o.recipient)=%s "
-                           "AND o.status IN ('ACCEPTED','UNCERTAIN','SENDING','RESERVED') AND o.dry_run=%s AND mm.sequence_step=0 "
-                           "AND o.message_id<>%s LIMIT 1", (m["recipient"], dry, message_id))
+            other = db.one("SELECT o.id FROM outbox o LEFT JOIN messages mm ON mm.id=o.message_id WHERE lower(o.recipient)=%s "
+                           "AND o.status IN ('ACCEPTED','UNCERTAIN','SENDING','RESERVED') AND o.dry_run=%s "
+                           "AND (mm.sequence_step=0 OR o.engine_draft_id IS NOT NULL) "
+                           "AND o.message_id IS DISTINCT FROM %s::uuid LIMIT 1", (m["recipient"].lower(), dry, message_id))
             if other:
                 problems.append("recipient already received an initial message")
             gap = int(rt.policy.get("contacts.min_days_between_company_contacts", 30))
@@ -426,6 +427,11 @@ class ExecutionService:
     # ------------------------------------------------------------------ reconciliation
     def reconcile(self, outbox_id: str, actor: str = "reconciler") -> str:
         db = self.db
+        src = db.one("SELECT engine_draft_id FROM outbox WHERE id=%s", (outbox_id,))
+        if src and src["engine_draft_id"]:          # an engine draft (D-053): its own state changes, same Sent-folder search
+            from dentrebair.engine.config import EngineConfig
+            from dentrebair.engine.sending import EngineSender
+            return EngineSender(self.rt, EngineConfig.load(self.rt.policy)).reconcile(outbox_id, actor)
         ob = db.one("SELECT o.*, m.subject, m.body, mb.provider_ref FROM outbox o JOIN messages m ON m.id=o.message_id "
                     "JOIN mailboxes mb ON mb.id=o.mailbox_id WHERE o.id=%s", (outbox_id,))
         if ob is None or ob["dry_run"]:

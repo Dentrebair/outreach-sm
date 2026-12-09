@@ -76,9 +76,14 @@ class ModelInfo:
         return "structured_outputs" in self.supported_parameters or "response_format" in self.supported_parameters
 
 
+class DeadlineExceeded(Exception):
+    pass
+
+
 class OpenRouterClient:
     def __init__(self, api_key: str, *, app_url: str | None = None, app_title: str | None = None,
-                 timeout_s: float = 120.0, max_retries: int = 2, transport: httpx.BaseTransport | None = None):
+                 timeout_s: float = 120.0, max_retries: int = 2, transport: httpx.BaseTransport | None = None,
+                 deadline_s: float = 300.0):
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         if app_url:
             headers["HTTP-Referer"] = app_url
@@ -86,12 +91,17 @@ class OpenRouterClient:
             headers["X-Title"] = app_title
         self._http = httpx.Client(base_url=BASE_URL, headers=headers, timeout=timeout_s, transport=transport)
         self._max_retries = max_retries
+        # `timeout_s` restarts whenever bytes arrive, and OpenRouter sends keep-alive bytes while a model works, so a
+        # call could run for many minutes (13 in the 2026-12-09 pilot). `deadline_s` bounds one request end to end.
+        self._deadline_s = deadline_s
         self._models: dict[str, ModelInfo] | None = None
 
     def chat(self, *, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float | None = None,
              json_schema: dict[str, Any] | None = None, schema_name: str = "output", strict: bool = False,
-             provider: dict[str, Any] | None = None) -> ChatResult:
+             provider: dict[str, Any] | None = None, reasoning: dict[str, Any] | None = None) -> ChatResult:
         body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": max_tokens}
+        if reasoning:
+            body["reasoning"] = reasoning       # e.g. {"effort": "low"}; reasoning tokens count against max_tokens
         if temperature is not None:
             body["temperature"] = temperature
         if json_schema is not None:
@@ -103,7 +113,9 @@ class OpenRouterClient:
         for attempt in range(self._max_retries + 1):
             started = time.monotonic()
             try:
-                resp = self._http.post("/chat/completions", json=body)
+                resp = self._post(body, started + self._deadline_s)
+            except DeadlineExceeded as exc:
+                last = OpenRouterError(None, str(exc), False)       # not retried here: the gateway moves to the next model
             except httpx.TimeoutException as exc:
                 last = OpenRouterError(None, f"timeout: {exc}", True)
             except httpx.HTTPError as exc:
@@ -128,6 +140,18 @@ class OpenRouterClient:
                 raise last
             time.sleep(min(2 ** attempt * 1.5, 20))
         raise last  # pragma: no cover
+
+    def _post(self, body: dict[str, Any], deadline: float) -> httpx.Response:
+        """POST, reading the body in chunks so the request can be abandoned once `deadline` passes."""
+        with self._http.stream("POST", "/chat/completions", json=body) as resp:
+            chunks = []
+            for chunk in resp.iter_bytes():
+                chunks.append(chunk)
+                if time.monotonic() > deadline:
+                    raise DeadlineExceeded(f"timeout: no complete response within {self._deadline_s:.0f} s")
+            # The chunks are already decoded, so the encoding headers must not be applied a second time.
+            headers = {k: v for k, v in resp.headers.items() if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")}
+            return httpx.Response(resp.status_code, headers=headers, content=b"".join(chunks), request=resp.request)
 
     @staticmethod
     def _parse(data: dict[str, Any], latency_ms: int) -> ChatResult:

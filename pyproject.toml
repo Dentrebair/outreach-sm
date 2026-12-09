@@ -40,6 +40,8 @@ testpaths = ["tests"]
 markers = [
     "critical: mandatory execution/security control; must pass before live sending can be enabled",
     "llm_scenario: pipeline behaviour for an LLM-judgement scenario, using scripted model output",
+    "live: calls a real provider; skipped unless DENTREBAIR_LIVE_TESTS=1 (cost capped by live_tests.max_usd)",
+    "images_required: keep engine.outreach.images.required as configured (other tests treat images as optional)",
 ]
 addopts = "-q"
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]

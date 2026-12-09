@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from dentrebair.agents.llm import OpenRouterGateway, WorkerFailed
 from dentrebair.integrations.hostinger.client import HostingerError, HostingerMailClient, SendRequest
 from dentrebair.integrations.hostinger.transport import HostingerTransport, SendStatus, parse_bounce
-from dentrebair.integrations.openrouter.client import OpenRouterClient
+from dentrebair.integrations.openrouter.client import OpenRouterClient, OpenRouterError
 from dentrebair.integrations.enrichment.adapter import DisabledEnrichment, EmailStatus, EnrichmentRequest
 from dentrebair.integrations.search.base import SearchQuery
 from dentrebair.integrations.search.brave import BraveSearch
@@ -172,6 +172,31 @@ def test_gateway_gives_up_after_bounded_attempts(policy):
         gw.structured(worker="w", system="s", user="u", output_model=Out, tier="reasoning", max_tokens=10, prompt_version="v")
 
 
+def test_openrouter_abandons_a_response_that_outlives_the_deadline():
+    # Keep-alive bytes reset httpx's read timeout, so only an overall deadline stops a call that never finishes.
+    calls = {"n": 0}
+
+    def trickle():
+        yield b" "
+        yield b" "
+        yield json.dumps(chat_response("{}")).encode()
+
+    def handler(req):
+        calls["n"] += 1
+        return httpx.Response(200, stream=Trickle())
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            yield from trickle()
+    client = OpenRouterClient("key", app_title="Test", transport=httpx.MockTransport(handler), max_retries=2, deadline_s=-1)
+    with pytest.raises(OpenRouterError) as exc:
+        client.chat(model="m", messages=[{"role": "user", "content": "q"}], max_tokens=5)
+    assert "no complete response" in exc.value.detail and not exc.value.retryable
+    assert calls["n"] == 1             # not retried by the client; the gateway escalates to the next model
+    ok = OpenRouterClient("key", app_title="Test", transport=httpx.MockTransport(handler), deadline_s=60)
+    assert ok.chat(model="m", messages=[{"role": "user", "content": "q"}], max_tokens=5).cost_usd == 0.001
+
+
 def test_openrouter_model_catalogue_parsing():
     data = {"data": [{"id": "anthropic/claude-haiku-5.5", "pricing": {"prompt": "0.0000001", "completion": "0.0000005"}, "context_length": 200000,
                       "supported_parameters": ["response_format", "structured_outputs"]}]}
@@ -292,3 +317,47 @@ def test_relaxed_schema_keeps_fields_named_like_keywords():
     step = relaxed["$defs"]["InfographicStep"]
     assert "title" in step["properties"] and "title" in step["required"]          # field kept, keyword "title" dropped
     assert "title" not in step and "maxLength" not in json.dumps(relaxed)
+
+
+def test_openrouter_sends_reasoning_only_when_set():
+    bodies = []
+
+    def handler(req):
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json=chat_response("{}"))
+    c = or_client(handler)
+    c.chat(model="m", messages=[], max_tokens=5)
+    c.chat(model="m", messages=[], max_tokens=5, reasoning={"effort": "low"})
+    assert "reasoning" not in bodies[0]
+    assert bodies[1]["reasoning"] == {"effort": "low"}
+
+
+def test_gateway_uses_tier_reasoning_params_and_names_a_cutoff(policy):
+    p = policy.with_overrides({"models.verifier": ["a/m"], "models.reasoning_params": {"verifier": {"effort": "low"}},
+                               "models.max_validation_retries": 0})
+    bodies = []
+
+    def handler(req):
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": []})
+        bodies.append(json.loads(req.content))
+        r = chat_response("")
+        r["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, json=r)
+    gw = OpenRouterGateway(or_client(handler), p, fallback_cost_per_1k=0.0)
+    with pytest.raises(WorkerFailed, match="cut off at max_tokens=10"):
+        gw.structured(worker="w", system="s", user="u", output_model=Out, tier="verifier", max_tokens=10, prompt_version="v")
+    assert bodies[0]["reasoning"] == {"effort": "low"}
+    with pytest.raises(WorkerFailed):
+        gw.structured(worker="w", system="s", user="u", output_model=Out, tier="reasoning", max_tokens=10, prompt_version="v")
+    assert "reasoning" not in bodies[-1]
+
+
+def test_reasoning_params_name_real_tiers_and_tiers_stay_model_lists():
+    from dentrebair.config import get_policy
+    models = get_policy().get("models")
+    params = models.get("reasoning_params") or {}
+    for tier in params:
+        assert isinstance(models.get(tier), list), f"reasoning_params names {tier}, which is not a model tier"
+    for tier in ("light", "reasoning", "evaluator", "verifier", "image"):
+        assert isinstance(models[tier], list) and models[tier], tier

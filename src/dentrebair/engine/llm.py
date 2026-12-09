@@ -15,6 +15,7 @@ from dentrebair.agents.llm import LLMGateway, WorkerResult
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.budget import EngineBudget, Reservation, Spend
 from dentrebair.engine.untrusted import UntrustedText, build_prompt
+from dentrebair.persistence.db import J
 
 M = TypeVar("M", bound=StrictModel)
 
@@ -54,13 +55,63 @@ class LedgerBudget:
         self._close_open("call ended without a reported cost: charged at estimate")
 
 
+_LIMITS = {"maxLength": "at most {} characters", "minLength": "at least {} characters", "maxItems": "at most {} items",
+           "minItems": "at least {} items", "maximum": "at most {}", "minimum": "at least {}", "pattern": "must match {}"}
+
+
+def limits_note(output_model: type[StrictModel]) -> str:
+    """The field limits Pydantic enforces, in words. The providers' grammar has them removed (`relax_schema`), and
+    the system message carries no schema, so without this the model cannot know them (D-050)."""
+    schema = output_model.model_json_schema()
+    defs = schema.get("$defs", {})
+    lines: list[str] = []
+
+    def walk(node: dict, path: str, seen: frozenset[str]) -> None:
+        if "$ref" in node:
+            name = node["$ref"].rsplit("/", 1)[-1]
+            if name not in seen:
+                walk(defs[name], path, seen | {name})
+            return
+        for alt in node.get("anyOf", []):
+            walk(alt, path, seen)
+        found = [t.format(node[k]) for k, t in _LIMITS.items() if k in node]
+        if found and path:
+            lines.append(f"- {path}: {', '.join(found)}")
+        for name, sub in node.get("properties", {}).items():
+            walk(sub, f"{path}.{name}" if path else name, seen)
+        if isinstance(node.get("items"), dict):
+            walk(node["items"], f"{path}[]", seen)
+
+    walk(schema, "", frozenset())
+    if not lines:
+        return ""
+    return "Field limits (enforced; output that breaks one is rejected, so keep text short):\n" + "\n".join(lines)
+
+
 def structured(gateway: LLMGateway, budget: EngineBudget, spend: Spend, *, worker: str, instructions: str,
                sources: list[UntrustedText], payload: str, output_model: type[M], tier: str, max_tokens: int,
                prompt_version: str, **kwargs: Any) -> WorkerResult[M]:
-    system, user = build_prompt(instructions, sources, payload)
+    note = limits_note(output_model)
+    system, user = build_prompt(f"{instructions.rstrip()}\n\n{note}" if note else instructions, sources, payload)
     ledger = LedgerBudget(budget, spend, worker)
     try:
         return gateway.structured(worker=worker, system=system, user=user, output_model=output_model, tier=tier,
-                                  max_tokens=max_tokens, prompt_version=prompt_version, budget=ledger, **kwargs)
+                                  max_tokens=max_tokens, prompt_version=prompt_version, budget=ledger,
+                                  observe=call_logger(budget.db, spend), **kwargs)
     finally:
         ledger.close()
+
+
+_CALL_COLUMNS = ("provider", "worker", "model_requested", "model_used", "prompt_version", "schema_name", "schema_sha256",
+                 "format_requested", "format_used", "fallback", "fallback_reason", "attempt", "escalation_level", "outcome",
+                 "validation_errors", "error", "finish_reason", "prompt_tokens", "completion_tokens", "cost_usd", "latency_ms")
+
+
+def call_logger(db, spend: Spend):
+    """D-056: one engine_model_calls row per attempt, in its own transaction so a failed task keeps its record."""
+    def observe(event: dict[str, Any]) -> None:
+        values = [J(event.get(k) or []) if k == "validation_errors" else event.get(k) for k in _CALL_COLUMNS]
+        db.run(f"INSERT INTO engine_model_calls(campaign_id, company_id, task_id, stage, {', '.join(_CALL_COLUMNS)}) "
+               f"VALUES ({', '.join(['%s'] * (4 + len(_CALL_COLUMNS)))})",
+               (spend.campaign_id, spend.company_id, spend.task_id, spend.stage.value, *values))
+    return observe

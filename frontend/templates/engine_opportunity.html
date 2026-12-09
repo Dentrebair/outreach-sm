@@ -1,0 +1,243 @@
+{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ opp.title }}{% endblock %}
+{% block content %}
+{% set buyer = (people|selectattr('is_buyer')|first) %}
+<header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ opp.campaign_id }}">Ranked opportunities</a></p>
+<h1>{{ opp.title }}</h1>
+<p class="page-sub"><span class="badge">{{ state(opp.state) }}</span>{% if opp.verdict %}<span class="badge">{{ state(opp.verdict) }}</span>{% endif %}
+{% if opp.readiness %}<span class="badge">{{ opp.readiness }}</span>{% endif %}{% if opp.contact_pending %}<span class="badge b-warn">Contact-pending</span>{% endif %}
+{{ opp.company }}{% if opp.city %}, {{ opp.city }}{% endif %}</p></div></header>
+
+<dl class="stats summary" aria-label="At a glance">
+  <div class="stat"><dt>Score</dt><dd class="stat-value">{{ opp.score if opp.score is not none else '–' }}</dd><dd>{{ state(opp.verdict) if opp.verdict else 'Not verified' }}</dd></div>
+  {% if opp.desire %}
+  <div class="stat"><dt>Value</dt><dd class="stat-value">{{ opp.desire.commercial_value_score if opp.desire.commercial_value_score is not none else '–' }}<span class="of">/10</span></dd><dd>Commercial value</dd></div>
+  <div class="stat"><dt>Urgency</dt><dd>{{ state(opp.urgency.status) }}</dd><dd>{{ 'A dated reason to act now' if opp.urgency.status == 'evidenced' else 'No dated reason to act now' }}</dd></div>
+  <div class="stat"><dt>Proof</dt><dd>{% set t = opp.trust.item %}{% if t and t.status == 'exists' %}<a href="{{ t.registry.url }}" rel="noopener" target="_blank">{{ t.registry.title or t.registry.key }}</a>{% elif t %}Proposed{% else %}None{% endif %}</dd><dd>{{ state(opp.trust.status) }}</dd></div>
+  {% endif %}
+  <div class="stat"><dt>Buyer</dt><dd>{{ buyer.full_name if buyer else 'Not found' }}</dd><dd>{{ buyer.role if buyer else 'No one tied to the company' }}</dd></div>
+</dl>
+
+<nav class="toc" aria-label="On this page">{% if draft %}<a href="#email-head">Email</a><a href="#image-head">Image</a>{% endif %}
+<a href="#case-head">Sales case</a>{% if sol %}<a href="#solution-head">Solution</a>{% endif %}<a href="#buyer-head">Buyer</a><a href="#claims-head">Claims and evidence</a>
+<a href="#intel-head">Intelligence mapping</a>{% if selections %}<a href="#sel-head">Why this opportunity</a>{% endif %}{% if others %}<a href="#others-head">Other opportunities</a>{% endif %}</nav>
+
+{% if draft %}
+<section aria-labelledby="email-head"><h2 id="email-head">Email draft</h2>
+<div class="checks{{ ' checks-bad' if checks or (recipient_problem and draft.status != 'rejected') or (image_problem and draft.status not in ('rejected', 'sent')) else '' }}">
+  <p class="checks-line"><strong>{{ state(draft.status) }}</strong><span>Version {{ draft.version }}</span><span>{{ words }} of {{ max_words }} words</span><span>Readiness {{ draft.readiness }}</span></p>
+  <ul class="check-list">
+  {% if checks %}{% for c in checks %}<li class="bad"><span class="visually-hidden">Fails: </span>{{ c }}</li>{% endfor %}{% elif draft.status != 'rejected' %}<li class="ok">Text, claims and verdict checks pass.</li>{% endif %}
+  {% if recipient_problem and draft.status != 'rejected' %}<li class="warn">{{ recipient_problem|capitalize }}</li>{% endif %}
+  {% if image_problem and draft.status not in ('rejected', 'sent') %}<li class="warn">{{ image_problem|capitalize }}.</li>{% endif %}
+  {% if approval %}<li class="ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…</li>{% endif %}
+  </ul>
+  <p class="note">Approval binds this exact recipient, subject, body, image and the page it opens; any change makes a new version and voids it. Sending is a separate step after approval.</p>
+</div>
+
+<article class="sheet sheet-wide" aria-label="Draft as it would be sent">
+  <dl class="sheet-head">
+    <dt>To</dt><dd>{% if draft.recipient %}{{ draft.recipient }}{% else %}<span class="warn">No recipient yet (contact-pending)</span>{% set lk = lookups.get(draft.contact_id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}{% endif %}</dd>
+    <dt>Subject</dt><dd>{{ draft.subject }}</dd>
+    {% if email_from %}<dt>From</dt><dd>{{ email_from }} <span class="muted">(next mailbox in rotation; fixed when it is sent)</span></dd>{% endif %}
+  </dl>
+  {% if email_html %}<div class="sheet-body sheet-email">{{ email_html|safe }}</div>
+  {% else %}<div class="sheet-body prose-pre">{{ draft.body }}</div>
+  {% if draft.image_id %}<div class="sheet-body sheet-figure"><img src="/engine/drafts/{{ draft.id }}/image/{{ draft.image_id }}" alt="{{ (images|selectattr('id', 'equalto', draft.image_id)|map(attribute='alt_text')|first) or 'Workflow image' }}" width="600"></div>{% endif %}
+  {% if email_error %}<p class="warn">The email cannot be shown with its signature: {{ email_error }}.</p>{% endif %}{% endif %}
+</article>
+
+{% if draft.status not in ('rejected', 'sent') %}
+<details class="edit" id="edit"><summary>Edit draft</summary>
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="d-subject">Subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}"></div>
+<div class="field"><label for="d-body">Body</label><textarea id="d-body" name="body" rows="16" aria-describedby="d-body-help">{{ draft.body }}</textarea>
+<p class="note" id="d-body-help">Leave an empty line between paragraphs; each becomes its own spaced paragraph in the email. At most {{ max_words }} words. Facts and numbers must come from the cited claims; saving makes a new version, voids any approval and runs every check again.</p></div>
+<div class="actions"><button name="action" value="edit">Save changes</button><a class="btn secondary" href="/engine/opportunities/{{ opp.id }}#email-head">Cancel</a></div>
+</form></details>
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="decision"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="action" value="approve">Approve exact version</button>
+<div class="field"><label for="d-note">Reason (for reject)</label><input id="d-note" type="text" name="note"></div>
+<button name="action" value="reject" class="danger">Reject</button>
+</form>
+<details class="fold-inline"><summary>Redraft with the model, or set the recipient</summary>
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p class="note">Ask the model for a fresh version with the current rules; it replaces this text when the worker next runs, and any approval is voided.</p>
+<p><button name="action" value="redraft" class="secondary">Redraft</button></p>
+<hr>
+<div class="field"><label for="d-email">Recipient address you know{% if draft.recipient %} (replaces {{ draft.recipient }}){% endif %}</label>
+<input id="d-email" type="email" name="email" aria-describedby="d-email-help">
+<p class="note" id="d-email-help">Stored as operator-supplied, never as verified. Changing the recipient voids any approval.</p></div>
+<p><button name="action" value="recipient" class="secondary">Set recipient</button></p>
+</form></details>
+{% endif %}
+</section>
+
+{% if preview %}{% set p = preview %}<section aria-labelledby="send-head"><h2 id="send-head">Send this email</h2>
+{% if p.dry_run %}<div class="banner warn"><p>Dry run: live sending is off, so nothing leaves this machine. The send is recorded and counted.</p></div>{% endif %}
+<div class="split">
+<article class="sheet" aria-label="The email exactly as it will be sent">
+  <dl class="sheet-head">
+    <dt>From</dt><dd>{{ p.mailbox.display_name or '' }} &lt;{{ p.mailbox.address }}&gt;</dd>
+    <dt>To</dt><dd>{{ p.recipient }}</dd>
+    <dt>Subject</dt><dd>{{ p.subject }}</dd>
+  </dl>
+  <div class="sheet-body prose-pre">{{ p.text }}</div>
+</article>
+<div>
+  <h3>Before it goes</h3>
+  <ul>{% for c in p.checks %}<li class="{{ 'ok' if c.passed else 'bad' }}"><span class="visually-hidden">{{ 'Passes' if c.passed else 'Fails' }}: </span>{{ state(c.name) }}: {{ c.detail }}</li>{% endfor %}</ul>
+  {% if p.address_check and not p.dry_run %}<p class="note">{{ p.address_check|capitalize }}.</p>{% endif %}
+  <form method="post" action="/engine/drafts/{{ draft.id }}/send" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="send_hash" value="{{ p.send_hash }}"><input type="hidden" name="mailbox_id" value="{{ p.mailbox.id }}">
+  {% if p.rule == 'review' %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1"> I checked the cold-email rules for {{ p.country or 'this country' }}</label>{% endif %}
+  <p><button>{{ 'Record a dry run' if p.dry_run else 'Send this email now' }}</button></p>
+  <p class="note">One email to one person. There are no follow-ups; replies show up below.</p></form>
+  <form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
+  <p><button name="action" value="sent_elsewhere" class="secondary">I sent it myself</button></p>
+  <p class="note">Records that you sent this approved version from your own mail (for example from the CSV export).</p></form>
+</div>
+</div></section>
+{% elif preview_error %}<div class="banner bad" role="alert"><p>Cannot send: {{ preview_error }}.</p></div>{% endif %}
+
+{% if sends %}<section><h2>Send record</h2>
+<div class="table-scroll"><table><thead><tr><th>Status</th><th>From</th><th>To</th><th class="num">Attempts</th><th>When</th></tr></thead><tbody>
+{% for o in sends %}<tr><td>{{ {'DRY_RUN_RECORDED': 'Dry run recorded (nothing sent)', 'ACCEPTED': 'Accepted by Hostinger', 'UNCERTAIN': 'Not confirmed yet: checking the Sent folder', 'SENDING': 'Sending', 'FAILED': 'Not sent', 'BOUNCED': 'Bounced', 'RESERVED': 'Queued'}.get(o.status, state(o.status)) }}{% if o.last_error %}<span class="sub">{{ o.last_error }}</span>{% endif %}</td>
+<td>{{ o.mailbox }}</td><td>{{ o.recipient }}</td><td class="num">{{ o.attempts }}</td><td class="nowrap muted">{{ o.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+{% if draft.status == 'sent' %}<p class="note">Sent {{ 'through Hostinger' if draft.sent_via == 'hostinger' else 'by you, outside this app' }} on {{ draft.sent_at.strftime('%Y-%m-%d %H:%M') }}. A sent email cannot be changed.</p>{% endif %}
+
+{% if events or opp.state in ('sent', 'closed') %}<section aria-labelledby="replies-head"><h2 id="replies-head">Replies</h2>
+<div class="table-scroll"><table><thead><tr><th>What came back</th><th>From</th><th>Suggests</th><th>When</th></tr></thead><tbody>
+{% for e in events %}<tr><td>{{ state(e.kind) }}{% if e.classification %}, {{ state(e.classification)|lower }}{% endif %}{% if e.details.summary %}<span class="sub">{{ e.details.summary }}</span>{% endif %}</td>
+<td>{{ e.from_address or '' }}<span class="sub">{{ e.subject or '' }}</span></td><td>{{ state(e.suggested) if e.suggested else '' }}</td>
+<td class="nowrap muted">{{ (e.received_at or e.created_at).strftime('%m-%d %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="4" class="empty">No reply yet. Replies, bounces and opt-outs are matched when the worker checks the mailbox.</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+
+{% if opp.state in ('sent', 'closed') %}<section aria-labelledby="outcome-head"><h2 id="outcome-head">Record the outcome</h2>
+{% if outcomes %}<ul>{% for o in outcomes %}<li>{{ state(o.outcome) }}{% if o.note %}: {{ o.note }}{% endif %} <span class="muted">({{ o.recorded_by }}, {{ o.created_at.strftime('%Y-%m-%d') }})</span></li>{% endfor %}</ul>{% endif %}
+<form method="post" action="/engine/opportunities/{{ opp.id }}/outcome" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if events %}<input type="hidden" name="event_id" value="{{ events[-1].id }}">{% endif %}
+<div class="field"><label for="o-outcome">Outcome</label><select id="o-outcome" name="outcome">
+{% for o in outcome_choices %}<option value="{{ o }}"{% if o == suggestion %} selected{% endif %}>{{ state(o) }}</option>{% endfor %}</select>
+{% if suggestion %}<p class="note">Suggested from the latest reply: {{ state(suggestion)|lower }}. Check it before saving.</p>{% endif %}</div>
+<div class="field"><label for="o-note">Note</label><input id="o-note" type="text" name="note"></div>
+<p><button>{{ 'Add outcome' if outcomes else 'Save outcome and close' }}</button></p>
+<p class="note">No response is not proof of no demand.</p></form></section>{% endif %}
+
+<section aria-labelledby="image-head"><h2 id="image-head">Workflow image</h2>
+{% if draft.image_id %}<p class="ok">A reviewed image is attached and is part of the approved content.</p>
+<p>{% if draft.image_link %}Clicking the image opens <a href="{{ draft.image_link }}" target="_blank" rel="noopener">{{ draft.image_link }}</a>.{% else %}The image has no link: no dentrebair.com page matches this problem or industry.{% endif %}</p>
+{% elif draft.image_waived %}<p>You chose to send this email without an image.</p>
+{% elif image_pending %}<p>The image is being made; it appears here once the worker has run.</p>
+{% else %}<p class="warn">No reviewed image yet.</p>{% endif %}
+{% if draft.status not in ('rejected', 'sent') %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="action" value="image" class="secondary">{{ 'Regenerate image' if images else 'Make image' }}</button>
+{% if not draft.image_id and not draft.image_waived %}<button name="action" value="waive_image" class="secondary">Send without an image</button>{% endif %}
+</form><p class="note">A new image is reviewed first; if it passes it replaces the attached one and voids any approval. About $0.07–0.09 per attempt, from this company's budget.</p>
+{% if draft.image_id %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="link-pick"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="image-page">Page the image opens</label>
+<select id="image-page" name="page"><option value="none"{% if not draft.image_link %} selected{% endif %}>No link</option>{% for key, o in link_options.items() %}<option value="{{ key }}"{% if o.url == draft.image_link %} selected{% endif %}>{{ o.line }}</option>{% endfor %}</select></div>
+<button name="action" value="image_link" class="secondary">Change page</button>
+</form><p class="note">Pages are listed from dentrebair.com (pages, case studies, guides). When none matches the problem or the industry, the image has no link. A change voids any approval.</p>{% endif %}{% endif %}
+{% if images %}<details class="fold-inline"><summary>{{ images|length }} attempt{{ 's, with their reviews' if images|length != 1 else ', with its review' }}</summary>
+<div class="table-scroll"><table><thead><tr><th>Attempt</th><th>Review</th><th>Model and cost</th><th>When</th></tr></thead><tbody>
+{% for im in images %}<tr><td><a href="/engine/drafts/{{ draft.id }}/image/{{ im.id }}">Image {{ loop.index }}</a>{% if im.id == draft.image_id %} (attached){% endif %}</td>
+<td>{% if im.passed %}<span class="ok">Passed</span>{% else %}<span class="bad">Failed</span>{% for pr in im.problems %}<span class="sub">{{ pr }}</span>{% endfor %}{% endif %}
+<span class="sub">Readability {{ im.review.readability }}/5, matches the solution {{ im.review.matches_solution }}/5</span></td>
+<td>{{ im.image_model or '' }}<span class="sub">{{ '$%.3f'|format(im.cost_usd|float) if im.cost_usd is not none else '' }}</span></td>
+<td class="nowrap muted">{{ im.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+</section>
+{% else %}
+<div class="banner warn">No draft yet.{% if opp.readiness_notes %} Not ready for outreach: {{ opp.readiness_notes|join('; ') }}.{% endif %}</div>
+{% endif %}
+
+<section aria-labelledby="case-head"><h2 id="case-head">Sales case</h2>
+{% if opp.desire %}
+<div class="case">
+  <article class="card"><h3>Desire</h3><p class="lead">{{ opp.desire.outcome }}</p>
+    {% if draft %}<p class="used"><span class="muted">In the email:</span> {{ draft.arguments.desire }}</p>{% endif %}
+    <details class="fold-inline"><summary>Value and economics</summary>
+    <dl class="meta"><dt>Commercial value</dt><dd>{{ opp.desire.commercial_value_score if opp.desire.commercial_value_score is not none else 'Unknown' }} of 10</dd>
+    {% if opp.desire.value_hypothesis %}<dt>If it holds</dt><dd>{{ opp.desire.value_hypothesis }}</dd>{% endif %}
+    <dt>Return</dt><dd>{{ opp.desire.economics.roi|plain }}</dd></dl></details></article>
+  <article class="card"><h3>Urgency</h3><p class="lead">{{ state(opp.urgency.status) }}</p><p>{{ opp.urgency.note }}</p>
+    {% if draft %}<p class="used"><span class="muted">In the email:</span> {{ draft.arguments.urgency }}</p>{% endif %}</article>
+  <article class="card"><h3>Trust</h3>{% set t = opp.trust.item %}
+    <p class="lead">{% if t and t.status == 'exists' %}<a href="{{ t.registry.url }}" rel="noopener" target="_blank">{{ t.registry.title or t.registry.key }}</a>{% elif t %}Proposed: {{ t.description }}{% else %}None{% endif %}</p>
+    <p>{{ state(opp.trust.status) }}{% if t and t.relevance %}. {{ t.relevance }}{% endif %}</p>
+    {% if draft %}<p class="used"><span class="muted">In the email:</span> {{ draft.arguments.trust }}</p>{% endif %}</article>
+</div>
+{% if opp.readiness_notes %}<p class="note">For the next level: {{ opp.readiness_notes|join('; ') }}.</p>{% endif %}
+{% elif dut %}<p class="note">Provisional: from research only. This opportunity has not been verified, so none of this can be used in outreach.</p>
+<div class="case">
+  <article class="card"><h3>Desire</h3><p class="lead">{% for x in dut.desire.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}Outcome not classified{% endfor %}</p><p>Commercial value {{ dut.desire.commercial_value_score if dut.desire.commercial_value_score is not none else 'unknown' }}/10</p></article>
+  <article class="card"><h3>Urgency</h3><p class="lead">{{ 'Indicated, not verified' if dut.urgency.status == 'indicated' else 'Unknown' }}</p><p>{{ dut.urgency.note }}</p></article>
+  <article class="card"><h3>Trust</h3><p class="lead">{% if dut.trust.intervention %}Proposed: {{ state(dut.trust.intervention.type) }}{% else %}None proposed{% endif %}</p>{% if dut.trust.intervention %}<p>{{ dut.trust.intervention.note }}</p>{% endif %}</article>
+</div>{% else %}<p class="muted">Not assessed yet.</p>{% endif %}
+</section>
+
+{% if sol %}<details class="fold" id="solution-head"><summary><h2>Solution</h2><span class="gist">{{ state(sol.recommended) }}{% if sol.economics.level %}, economic level {{ sol.economics.level }}{% endif %}</span></summary>
+<dl class="meta"><dt>Recommended</dt><dd>{{ state(sol.recommended) }}</dd><dt>Proposed process</dt><dd>{{ sol.proposed_process }}</dd>
+<dt>Outcome</dt><dd>{{ sol.outcome }}</dd>
+<dt>Economic level</dt><dd>{{ sol.economics.level or 'None' }}<span class="sub">{{ {'E1': 'Qualitative value, backed by company evidence', 'E2': 'Scenarios on labelled assumptions, for you only, never in outreach', 'E3': 'Return computed from verified inputs'}.get(sol.economics.level, 'No supported statement of value') }}</span></dd>
+{% if sol.economics.qualitative and sol.economics.qualitative.statement %}<dt>Value</dt><dd>{{ sol.economics.qualitative.statement }}{% if not sol.economics.qualitative.supported %}<span class="sub warn">Cites no usable claim</span>{% endif %}</dd>{% endif %}
+<dt>Return</dt><dd>{{ sol.economics.roi|plain }}</dd></dl></details>{% endif %}
+
+<details class="fold" id="buyer-head"><summary><h2>Buyer</h2><span class="gist">{% if buyer %}{{ buyer.full_name }}, {{ buyer.role }}{% else %}No one found{% endif %}{% if people|length > 1 %}; {{ people|length }} people considered{% endif %}</span></summary>
+<div class="table-scroll"><table><thead><tr><th>Person</th><th>Fit</th><th>Tied to the company by</th><th>Email</th></tr></thead><tbody>
+{% for p in people %}<tr><td>{{ p.full_name }}{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span></td>
+<td>{{ state(p.fit) }}{% if p.closeness %}, closeness {{ p.closeness }} of 5{% endif %}<span class="sub">{{ p.relevance }}</span>{% if p.selection_reason %}<span class="sub">Chosen: {{ p.selection_reason }}</span>{% endif %}</td>
+<td>{{ state(p.anchor) }}{% for e in p.evidence %}<span class="sub"><a href="{{ e.url }}" rel="noopener" target="_blank">source</a>: “{{ e.quote }}”</span>{% endfor %}</td>
+<td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}{% set lk = lookups.get(p.id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}{% if lk.credits %} ({{ '{:,}'.format(lk.credits) }} credits){% endif %}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="empty">No person found with a link to the company beyond their name.</td></tr>{% endfor %}</tbody></table></div></details>
+
+{% set n_usable = claims|map(attribute='id')|map('string')|select('in', usable)|list|length %}
+<details class="fold" id="claims-head"><summary><h2>Claims and evidence</h2><span class="gist">{{ claims|length }} claim{{ 's' if claims|length != 1 }}, {{ n_usable }} usable in outreach</span></summary>
+<div class="table-scroll"><table><thead><tr><th>Claim</th><th>Verification</th><th>Sources</th></tr></thead><tbody>
+{% for cl in claims %}<tr><td>{{ cl.text }}<span class="sub">{{ state(cl.classification) }}, {{ state(cl.basis) }}{% if cl.id|string in usable %}, usable in outreach{% endif %}</span></td>
+<td>{{ state(cl.verification) if cl.verification else 'Not checked' }}</td>
+<td>{% for s in sources[cl.id|string] %}<span class="sub"><a href="{{ s.url }}" rel="noopener" target="_blank">{{ state(s.source_type) }}</a> {{ s.relation }}: “{{ s.quote }}”</span>{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div></details>
+
+<details class="fold" id="intel-head"><summary><h2>Intelligence mapping</h2><span class="gist">{% for x in opp.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}Outcomes not classified{% endfor %}; {{ mapped|length }} module{{ 's' if mapped|length != 1 }} mapped, {{ executed|length }} run</span></summary>
+<dl class="meta">
+<dt>Outcomes</dt><dd>{% for x in opp.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}<span class="muted">Not classified (researched before this field existed)</span>{% endfor %}</dd>
+<dt>Found by</dt><dd>{% for d in discovery %}<span class="line">{{ d.playbook }} {{ d.name }}</span>{% if d.reason %}<span class="sub">{{ d.reason }}</span>{% endif %}{% else %}<span class="muted">Not recorded</span>{% endfor %}</dd>
+<dt>Value-first step</dt><dd>{% if opp.intervention %}Proposed: {{ state(opp.intervention.type) }}<span class="sub">{{ opp.intervention.note }}</span>{% else %}<span class="muted">None proposed</span>{% endif %}</dd>
+</dl>
+<p class="note">Mapped modules show where this opportunity could be investigated. Mapping runs nothing: at most one playbook runs per company, and only for an open, critical or material public gap.</p>
+<div class="table-scroll"><table><thead><tr><th>Mapped module</th><th>Basis</th><th>Ran?</th></tr></thead><tbody>
+{% for m in mapped %}<tr><td>{{ m.module }} {{ m.name }}{% if m.playbook %} <span class="muted">({{ m.playbook }})</span>{% endif %}<span class="sub">{{ m.reason or m.investigation }}</span></td>
+<td>{% if m.basis == 'evidence' %}Company evidence{% for c in m.claim_texts %}<span class="sub">{{ c }}</span>{% endfor %}{% else %}Industry priority, not a company fact{% endif %}</td>
+<td>{{ m.status }}</td></tr>
+{% else %}<tr><td colspan="3" class="empty">No modules mapped{{ ' (researched before mapping existed)' if not opp.outcomes }}.</td></tr>{% endfor %}</tbody></table></div>
+<h3>Executed</h3>
+{% if executed %}<ul>{% for r in executed %}<li>{{ r.label }} {{ r.name }}, version {{ r.playbook_version }}: {{ state(r.outcome or r.status)|lower }} <span class="muted">(${{ '%.4f' % r.cost_usd|float }}, {{ r.created_at.strftime('%m-%d %H:%M') }})</span>
+{% if r.unresolved_reason %}<span class="sub">Gap still open: {{ state(r.unresolved_reason)|lower }}{% if r.unresolved_note %}. {{ r.unresolved_note }}{% endif %}</span>{% endif %}
+{% if r.score_before is not none %}<span class="sub">Score {{ r.score_before }} before, {{ r.score_after }} after</span>{% endif %}</li>{% endfor %}</ul>
+{% else %}<p class="muted">No playbook has run on this opportunity.</p>{% endif %}
+</details>
+
+{% if selections %}<details class="fold" id="sel-head"><summary><h2>Why this opportunity</h2><span class="gist">{{ selections|length }} decision{{ 's' if selections|length != 1 }}; last: {{ state(selections[-1].step)|lower }}, {{ 'this one' if selections[-1].selected_opportunity_id|string == opp.id|string else 'another' }}</span></summary>
+<p class="note">Every time code picked one of {{ opp.company }}'s opportunities, with its reason for this one.</p>
+<div class="table-scroll"><table><thead><tr><th>Step</th><th>Picked</th><th>This opportunity</th></tr></thead><tbody>
+{% for s in selections %}<tr><td class="nowrap">{{ state(s.step) }}<span class="sub">{{ s.created_at.strftime('%m-%d %H:%M') }}</span></td>
+<td>{{ 'This one' if s.selected_opportunity_id|string == opp.id|string else 'Another' if s.selected_opportunity_id else 'None' }}<span class="sub">{{ s.rationale|plain }}</span></td>
+<td>{% if s.this %}{{ s.this.reason|plain }}<span class="sub">Score {{ s.this.score }}, {{ s.this.evidence.usable }} usable claims</span>{% else %}<span class="muted">Not listed</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div></details>{% endif %}
+
+{% if others %}<details class="fold" id="others-head"><summary><h2>Other opportunities at {{ opp.company }}</h2><span class="gist">{{ others|length }} kept for later</span></summary>
+<p class="note">Kept for later engagement. Each is scored on its own; scores are never added up.</p>
+<div class="table-scroll"><table><thead><tr><th>Opportunity</th><th class="num">Score</th><th>Desire</th><th>Urgency</th><th>Trust</th></tr></thead><tbody>
+{% for o in others %}<tr><td><a href="/engine/opportunities/{{ o.id }}">{{ o.title }}</a><span class="sub">{{ state(o.state) }}{% if o.verdict %}, {{ state(o.verdict)|lower }}{% endif %}</span></td>
+<td class="num">{{ o.score if o.score is not none else 'Unknown' }}</td>
+{% if o.dut %}<td>{% for x in o.dut.desire.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}<span class="muted">Not classified</span>{% endfor %}<span class="sub">Provisional</span></td>
+<td>{{ 'Indicated, not verified' if o.dut.urgency.status == 'indicated' else 'Unknown' }}</td>
+<td>{{ 'Proposed: ' ~ state(o.dut.trust.intervention.type) if o.dut.trust.intervention else 'None proposed' }}</td>
+{% else %}<td>{{ o.desire.outcome }}</td><td>{{ state(o.urgency.status) }}</td><td>{{ state(o.trust.status) }}</td>{% endif %}</tr>{% endfor %}
+</tbody></table></div></details>{% endif %}
+
+{% if versions %}<details class="fold"><summary><h2>Versions</h2><span class="gist">{{ versions|length }} version{{ 's' if versions|length != 1 }}</span></summary>
+<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Recipient</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td>{{ v.recipient or '' }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+{% endblock %}

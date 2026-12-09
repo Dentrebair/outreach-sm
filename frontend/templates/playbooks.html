@@ -9,13 +9,13 @@ stronger one. Qualification (&gt; 50%), evidence checks, length limits and your 
 {{ cfg.timeframe() }}; {{ cfg.companies_per_campaign }} companies per campaign</span></summary>
 <form method="post" action="/playbooks/config"><input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="fields">
-<div><label>Target countries</label><input type="text" name="target_countries" value="{{ cfg.target_countries }}"></div>
-<div><label>Industries</label><input type="text" name="industries" value="{{ cfg.industries }}"></div>
-<div><label>Company size</label><input type="text" name="company_size" value="{{ cfg.company_size }}"></div>
-<div><label>Preferred evidence age (days)</label><input type="number" name="research_days" value="{{ cfg.research_days or '' }}" min="7" max="1825" placeholder="No preference"></div>
-<div><label>Companies to research per campaign</label><input type="number" name="companies_per_campaign" value="{{ cfg.companies_per_campaign }}" min="1" max="500"></div>
+<div><label for="c-countries">Target countries</label><input id="c-countries" type="text" name="target_countries" value="{{ cfg.target_countries }}"></div>
+<div><label for="c-industries">Industries</label><input id="c-industries" type="text" name="industries" value="{{ cfg.industries }}"></div>
+<div><label for="c-size">Company size</label><input id="c-size" type="text" name="company_size" value="{{ cfg.company_size }}"></div>
+<div><label for="c-days">Preferred evidence age (days)</label><input id="c-days" type="number" name="research_days" value="{{ cfg.research_days or '' }}" min="7" max="1825" placeholder="No preference"></div>
+<div><label for="c-count">Companies to research per campaign</label><input id="c-count" type="number" name="companies_per_campaign" value="{{ cfg.companies_per_campaign }}" min="1" max="500"></div>
 </div>
-<label>Services offered</label><textarea name="services_offered" rows="2">{{ cfg.services_offered }}</textarea>
+<label for="c-services">Services offered</label><textarea id="c-services" name="services_offered" rows="2">{{ cfg.services_offered }}</textarea>
 <p class="note">New campaigns are prefilled from this. Services offered are given to the playbook builder and the scope-design
 step so proposals stay within what Dentrebair sells. Countries are still subject to the country rules in config
 (for example Germany is blocked and some countries need review). Preferred evidence age ranks companies: those with evidence this recent

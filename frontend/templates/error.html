@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>{{ title }}</h1></div></header>
+<div class="banner {{ 'warn' if status in (400, 409, 413, 422) else 'bad' }}" role="alert"><p>{{ message }}</p></div>
+<div class="actions">{% if back_to %}<a class="btn" href="{{ back_to }}">Back to the previous page</a>{% endif %}
+<a class="btn{{ ' secondary' if back_to }}" href="/">Campaigns</a></div>
+<p class="note">Error {{ status }}.</p>
+{% endblock %}

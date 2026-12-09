@@ -24,7 +24,7 @@ With a file, the agent researches only these companies. Without one, it searches
 <div class="field"><label for="f-recency">Preferred evidence age (days)</label><input id="f-recency" type="number" name="evidence_recency_days" value="{{ cfg.research_days or '' }}" min="7" max="1825" placeholder="No preference"></div>
 <div class="field"><label for="f-cost-p">Max research cost per prospect (USD)</label><input id="f-cost-p" type="number" step="0.01" name="max_research_cost_per_prospect" value="1.50"></div>
 <div class="field"><label for="f-cost-c">Max campaign cost (USD)</label><input id="f-cost-c" type="number" step="0.01" name="max_campaign_cost" value="40"></div>
-<div class="field"><label for="f-mode">Sending mode</label><select id="f-mode" name="sending_mode">{% for m in modes %}<option {% if m == 'APPROVAL_REQUIRED' %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-mode">Sending mode</label><select id="f-mode" name="sending_mode">{% for m in modes %}<option value="{{ m }}"{% if m == 'APPROVAL_REQUIRED' %} selected{% endif %}>{{ m|replace('_', ' ')|capitalize }}</option>{% endfor %}</select></div>
 <div class="field"><label for="f-limit">Campaign daily send limit (≤ 60)</label><input id="f-limit" type="number" name="daily_send_limit" value="60" min="0" max="60"></div>
 </div></fieldset>
 

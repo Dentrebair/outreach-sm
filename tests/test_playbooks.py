@@ -270,7 +270,7 @@ def test_playbook_pages_generate_review_confirm_and_preview(db, settings, policy
     assert "Waiting for your review" in client.get("/playbooks").text
     page_url = client.post(draft_url + "/confirm", data={"csrf": token}, follow_redirects=False).headers["location"].split("?")[0]
     page = client.get(page_url).text
-    assert "Your instruction" in page and INSTRUCTION in page and "ACTIVE" in page
+    assert "Your instruction" in page and INSTRUCTION in page and '<span class="badge b-ok">Active</span>' in page
     # a new version is generated from the playbook page, then discarded: v1 stays
     r = client.post("/playbooks/generate", data={"csrf": token, "instructions": "Approvals first", "playbook_id": page_url.rsplit("/", 1)[1]},
                     follow_redirects=False)

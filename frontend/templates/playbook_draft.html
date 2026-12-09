@@ -8,6 +8,7 @@
 
 {% if p.conflicts %}<div class="banner warn"><b>Left out</b> (the system enforces otherwise or cannot produce it):<ul>{% for c in p.conflicts %}<li>{{ c }}</li>{% endfor %}</ul></div>{% endif %}
 
+<h2>Proposed version</h2>
 <div class="card">
 <h3>When to use</h3><p class="muted">The agent compares each researched company with these scenarios to decide whether this playbook fits.</p>
 <ul>{% for s in p.scenarios %}<li>{{ s }}</li>{% endfor %}</ul>
@@ -25,8 +26,8 @@
 
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="playbook_id" value="{{ pb.id if pb else '' }}">
-<label>Not right? Change your instruction and generate again</label>
-<textarea name="instructions" rows="14">{{ d.instructions }}</textarea>
+<label for="pb-instructions">Not right? Change your instruction and generate again</label>
+<textarea id="pb-instructions" name="instructions" rows="14">{{ d.instructions }}</textarea>
 <p><button class="secondary">Generate again</button></p></form>
 {% endif %}
 

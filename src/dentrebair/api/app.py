@@ -8,13 +8,19 @@ from __future__ import annotations
 
 import re
 import secrets
+import socket
+import time
+import uuid
 from datetime import datetime, timezone
 
+import psycopg
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from dentrebair.agents.learning.attribution import CATEGORY_CHAINS, FAILURE_POINTS
 from dentrebair.agents.learning.loop import (ProtectedChangeError, decide_proposal, deploy_proposal, evaluate_proposal, failure_summary,
@@ -43,12 +49,39 @@ from dentrebair.telemetry.usage import open_alerts
 FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "MEETING", "VALIDATED_OPPORTUNITY", "OTHER"})
+HOST_REFUSED = "the operator UI only answers on localhost"
+ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
+                422: "Check the form"}
+_phoenix_seen: dict[str, tuple[float, bool]] = {}
+
+
+def phoenix_up(url: str, ttl: float = 30.0) -> bool:
+    """Whether the Phoenix trace UI answers, cached for `ttl` seconds, so the sidebar never links to a dead page."""
+    seen = _phoenix_seen.get(url)
+    if seen and time.monotonic() - seen[0] < ttl:
+        return seen[1]
+    m = re.match(r"https?://([^/:]+)(?::(\d+))?", url or "")
+    ok = False
+    if m:
+        try:
+            with socket.create_connection((m.group(1), int(m.group(2) or 80)), timeout=0.3):
+                ok = True
+        except OSError:
+            ok = False
+    _phoenix_seen[url] = (time.monotonic(), ok)
+    return ok
 
 
 def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
+    templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
+        r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
+        (" (USD)" if m.group(0).endswith("_usd") else ""), str(v or ""))
+    templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "person found, being added",
+                                             "finding": "searching for the email", "found": "found an address",
+                                             "not_found": "no address found", "failed": "gave up"}
     app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
 
     def runtime() -> Runtime:
@@ -77,7 +110,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         """No login. Only local requests are served; the name is used for the audit trail."""
         host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
         if host not in LOCAL_HOSTS:
-            raise HTTPException(403, "the operator UI only answers on localhost")
+            raise HTTPException(403, HOST_REFUSED)
         return runtime().settings.operator_username
 
     async def csrf(request: Request) -> None:
@@ -90,7 +123,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         token = request.cookies.get("csrf") or secrets.token_urlsafe(24)
         r = runtime()
         ctx.setdefault("words", f"{r.policy.get('outreach.min_words')}-{r.policy.get('outreach.max_words')}")
-        ctx.update(request=request, csrf=token, phoenix=r.settings.phoenix_ui_url, now=datetime.now(timezone.utc),
+        ctx.update(request=request, csrf=token, now=datetime.now(timezone.utc),
+                   phoenix=r.settings.phoenix_ui_url if phoenix_up(r.settings.phoenix_ui_url) else None,
                    emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
                    usage_alerts=open_alerts(r.db))
         resp = templates.TemplateResponse(request, name, ctx)
@@ -99,6 +133,47 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     def back(url: str) -> RedirectResponse:
         return RedirectResponse(url, status_code=303)
+
+    def error_page(request: Request, status: int, message: str) -> Response:
+        """Refusals and missing pages, shown inside the app with a way back (antislop R-27). A request from a host
+        that is not this machine gets plain text: the UI is never rendered for it."""
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        if message == HOST_REFUSED or host not in LOCAL_HOSTS:
+            return PlainTextResponse(message, status_code=status)
+        ref = request.headers.get("referer") or ""
+        m = re.match(r"https?://[^/]+(/[^\s]*)$", ref)
+        back_to = m.group(1) if m and m.group(1) != request.url.path else None
+        text = (message or "").strip() or "Something went wrong."
+        try:
+            resp = render(request, "error.html", status=status, title=ERROR_TITLES.get(status, "Something went wrong"),
+                          message=text[:1].upper() + text[1:], back_to=back_to)
+        except Exception:                                   # the database itself is down: say so without the shell
+            return PlainTextResponse(f"{status}: {text}", status_code=status)
+        resp.status_code = status
+        return resp
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        return error_page(request, exc.status_code, str(exc.detail))
+
+    @app.exception_handler(psycopg.errors.InvalidTextRepresentation)
+    async def bad_id(request: Request, exc: Exception):
+        return error_page(request, 404, "not found")          # an address with something that is not an id in it
+
+    @app.exception_handler(Exception)
+    async def crash(request: Request, exc: Exception):
+        import logging
+        logging.getLogger("dentrebair.api").exception("unhandled error on %s", request.url.path, exc_info=exc)
+        return error_page(request, 500, "something went wrong on this page; the details are in the server log")
+
+    @app.exception_handler(RequestValidationError)
+    async def form_error(request: Request, exc: RequestValidationError):
+        fields = sorted({str(e["loc"][-1]) for e in exc.errors() if e.get("loc")})
+        return error_page(request, 422, "this form is missing or has an invalid value for: " + ", ".join(fields).replace("_", " "))
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(FRONTEND / "static" / "favicon.ico", media_type="image/x-icon")
 
     # ------------------------------------------------------------------ dashboard & campaigns
     @app.get("/", response_class=HTMLResponse)
@@ -344,6 +419,250 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except msg.MessageStateError as exc:
             raise HTTPException(409, str(exc))
         return back(f"/messages/{mid}")
+
+    # ------------------------------------------------------------------ new pipeline: ranking and draft review (Phase 5, D-052)
+    def engine_cfg():
+        from dentrebair.engine.config import EngineConfig
+        return EngineConfig.load(runtime().policy)
+
+    def uid(value: str | None) -> str | None:
+        """Engine ids are UUIDs; anything else is a 404, not a database error."""
+        if value is None:
+            return None
+        try:
+            return str(uuid.UUID(value))
+        except ValueError:
+            _404()
+
+    @app.get("/engine", response_class=HTMLResponse)
+    def engine_home(request: Request, campaign: str | None = None, user: str = Depends(operator)):
+        from dentrebair.engine.sales import metrics, rank
+        campaign = uid(campaign)
+        db = runtime().db
+        campaigns = db.all("SELECT id, name, status, created_at FROM engine_research_campaigns ORDER BY created_at DESC LIMIT 50")
+        cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
+        if cid and not any(str(c["id"]) == cid for c in campaigns):
+            _404()
+        rows = rank(db, cid, engine_cfg(), datetime.now(timezone.utc).date()) if cid else []
+        drafts = {str(d["opportunity_id"]): d for d in db.all(
+            "SELECT d.opportunity_id, d.id, d.status, d.recipient FROM engine_drafts d WHERE d.campaign_id=%s", (cid,))} if cid else {}
+        buyers = {str(b["opportunity_id"]): b for b in db.all(
+            "SELECT oc.opportunity_id, ct.full_name, ct.role FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+            "JOIN engine_opportunities o ON o.id=oc.opportunity_id WHERE oc.is_buyer AND o.campaign_id=%s", (cid,))} if cid else {}
+        return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
+                      m=metrics(db, cid) if cid else None)
+
+    @app.get("/engine/opportunities/{oid}", response_class=HTMLResponse)
+    def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
+        from dentrebair.engine import drafts as dr
+        from dentrebair.engine.email_lookup import lookups_for
+        from dentrebair.engine.sales import usable_claims
+        oid = uid(oid)
+        db = runtime().db
+        opp = db.one("SELECT o.*, c.name AS company, c.website, c.city, c.country FROM engine_opportunities o "
+                     "JOIN engine_companies c ON c.id=o.company_id WHERE o.id=%s", (oid,)) or _404()
+        ver = db.one("SELECT * FROM engine_verifications WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (oid,))
+        sol = db.one("SELECT * FROM engine_solutions WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1", (oid,))
+        draft = db.one("SELECT * FROM engine_drafts WHERE opportunity_id=%s", (oid,))
+        people = db.all("SELECT ct.*, oc.fit, oc.relevance, oc.is_buyer, oc.closeness, oc.selection_reason FROM engine_opportunity_contacts oc "
+                        "JOIN engine_contacts ct ON ct.id=oc.contact_id WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, ct.full_name", (oid,))
+        emails = {}
+        for p in people:
+            emails[str(p["id"])] = db.all("SELECT * FROM engine_contact_emails WHERE contact_id=%s ORDER BY created_at", (p["id"],))
+        claims = db.all("SELECT cl.*, oc.role AS claim_role FROM engine_opportunity_claims oc JOIN engine_claims cl ON cl.id=oc.claim_id "
+                        "WHERE oc.opportunity_id=%s ORDER BY cl.created_at, cl.id", (oid,))
+        sources = {}
+        for cl in claims:
+            sources[str(cl["id"])] = db.all("SELECT ce.relation, ce.quote, ev.url, ev.source_type FROM engine_claim_evidence ce "
+                                            "JOIN engine_evidence ev ON ev.id=ce.evidence_id WHERE ce.claim_id=%s", (cl["id"],))
+        usable = {c.id for c in usable_claims(db, oid).values()}
+        ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
+                   approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words,
+                   lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)})  # D-062
+        ctx.update(engine_intelligence_context(db, opp, claims))
+        if draft:
+            ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
+                       versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
+                       checks=dr.problems(db, engine_cfg(), draft) if draft["status"] not in ("rejected", "sent") else [],
+                       recipient_problem=dr.recipient_problem(db, draft))
+            ctx.update(engine_send_context(db, draft, opp))
+            ctx.update(engine_email_view(draft))
+            from dentrebair.engine.capabilities import load_capabilities
+            from dentrebair.engine.images import images_of
+            ctx.update(images=images_of(db, str(draft["id"])), image_problem=dr.image_problem(engine_cfg(), draft),
+                       link_options=load_capabilities().link_options(),
+                       image_pending=db.one("SELECT 1 AS x FROM engine_research_tasks WHERE kind='image' AND scope->>'draft_id'=%s "
+                                            "AND status IN ('queued','running') LIMIT 1", (str(draft["id"]),)) is not None)
+        return render(request, "engine_opportunity.html", **ctx)
+
+    @app.get("/engine/drafts/{did}/image/{iid}")
+    def engine_draft_image(did: str, iid: str, user: str = Depends(operator)):
+        row = runtime().db.one("SELECT bytes, media_type FROM engine_draft_images WHERE id=%s AND draft_id=%s",
+                               (uid(iid), uid(did))) or _404()
+        return Response(bytes(row["bytes"]), media_type=row["media_type"], headers={"Cache-Control": "private, max-age=86400"})
+
+    def engine_intelligence_context(db, opp: dict, claims: list[dict]) -> dict:
+        """D-054: what is mapped on the opportunity versus what actually ran, and the company's other opportunities."""
+        from dentrebair.engine.intelligence import load_taxonomy
+        from dentrebair.engine.playbooks import load_playbooks
+        from dentrebair.engine.sales import provisional
+        tax = load_taxonomy()
+        text = {str(c["id"]): c["text"] for c in claims}
+        runs = db.all("SELECT playbook_id, playbook_version, status, outcome, cost_usd, created_at, unresolved_reason, "
+                      "unresolved_note, score_before, score_after FROM engine_playbook_runs "
+                      "WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
+        books = load_playbooks()
+
+        def ran(playbook: str | None) -> str:
+            hit = [r for r in runs if r["playbook_id"] == playbook]
+            return f"Ran: {(hit[-1]['outcome'] or hit[-1]['status']).replace('_', ' ')}" if hit else "Not run"
+
+        mapped = []
+        for m in opp.get("mappings") or []:
+            mod = tax.module(m["module"])
+            if mod is None:
+                continue
+            if m["kind"] == "pattern":
+                status = "Guidance in the PB-03 run" if any(r["playbook_id"] == "PB-03" for r in runs) else "Guidance only, never run on its own"
+            else:
+                status = ran(mod.playbook)
+            mapped.append({**m, "name": mod.name, "investigation": mod.investigation, "playbook": mod.playbook,
+                           "claim_texts": [text[c] for c in m["claims"] if c in text], "status": status})
+        discovery = [{**d, "name": tax.discovery[d["playbook"]].name, "claim_texts": [text[c] for c in d["claims"] if c in text]}
+                     for d in opp.get("discovery") or [] if d["playbook"] in tax.discovery]
+        executed = [{**r, "label": tax.playbook_label(r["playbook_id"]),
+                     "name": books[r["playbook_id"]].name if r["playbook_id"] in books else ""} for r in runs]
+        evidenced = {str(c["id"]) for c in claims if c["basis"] != "industry_assumption" and not c["contradicted"]}
+        others = []
+        for o in db.all("SELECT * FROM engine_opportunities WHERE company_id=%s AND campaign_id=%s AND id<>%s "
+                        "ORDER BY score DESC NULLS LAST, created_at", (opp["company_id"], opp["campaign_id"], opp["id"])):
+            ids = {str(r["claim_id"]) for r in db.all("SELECT oc.claim_id FROM engine_opportunity_claims oc JOIN engine_claims cl "
+                                                      "ON cl.id=oc.claim_id WHERE oc.opportunity_id=%s AND cl.basis<>'industry_assumption' "
+                                                      "AND NOT cl.contradicted", (o["id"],))}
+            others.append({**o, "dut": None if o["desire"] else provisional(o, ids)})
+        selections = db.all("SELECT * FROM engine_opportunity_selections WHERE company_id=%s AND campaign_id=%s "
+                            "ORDER BY created_at", (opp["company_id"], opp["campaign_id"]))
+        for s in selections:                        # D-056: why this opportunity was or was not chosen at each step
+            s["this"] = next((c for c in s["candidates"] if c["opportunity_id"] == str(opp["id"])), None)
+        return {"mapped": mapped, "discovery": discovery, "executed": executed, "others": others,
+                "dut": None if opp["desire"] else provisional(opp, evidenced), "selections": selections}
+
+    def engine_email_view(draft: dict) -> dict:
+        """The draft as the recipient will see it: the same composer the send uses (paragraphs, links, the image and the
+        page it opens, the signature and footer of the mailbox it would go from). Inline images point at local routes."""
+        from dentrebair.engine.sending import EngineSender, SendError
+        try:
+            s = EngineSender(runtime(), engine_cfg())
+            mailbox = s.mailbox_for(draft)
+            payload, _ = s.compose(draft, mailbox)
+        except SendError as exc:
+            return {"email_html": None, "email_from": None, "email_error": str(exc)}
+        out = re.sub(r"^.*?<body[^>]*>|</body></html>$", "", payload["html"], flags=re.S)
+        if payload.get("image"):
+            out = out.replace(f'src="cid:{payload["image"]["cid"]}"', f'src="/engine/drafts/{draft["id"]}/image/{draft["image_id"]}"')
+        if payload.get("signature_logo"):
+            out = out.replace(f'src="cid:{payload["signature_logo"]["cid"]}"', 'src="/brand/signature-logo"')
+        return {"email_html": out, "email_from": mailbox["address"], "email_error": None}
+
+    def engine_send_context(db, draft: dict, opp: dict) -> dict:
+        """Phase 5b (D-053): the email exactly as it would leave, the send record, replies and outcomes."""
+        from dentrebair.engine.enums import Outcome
+        from dentrebair.engine.sending import EngineSender, SendError, events_for, suggested_outcome
+        out = dict(preview=None, preview_error=None, sends=[], events=[], outcomes=[], outcome_choices=[o.value for o in Outcome],
+                   suggestion=None)
+        did = str(draft["id"])
+        if draft["status"] == "approved" and opp["state"] == "approved":
+            try:
+                out["preview"] = EngineSender(runtime(), engine_cfg()).preview(did)
+            except SendError as exc:
+                out["preview_error"] = str(exc)
+        out["sends"] = db.all("SELECT o.*, mb.address AS mailbox FROM outbox o JOIN mailboxes mb ON mb.id=o.mailbox_id "
+                              "WHERE o.engine_draft_id=%s ORDER BY o.created_at", (did,))
+        out["events"] = [dict(e, suggested=suggested_outcome(e)) for e in events_for(db, did)]
+        out["outcomes"] = db.all("SELECT * FROM engine_outcomes WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
+        out["suggestion"] = next((e["suggested"] for e in reversed(out["events"]) if e["suggested"]), None)
+        return out
+
+    @app.post("/engine/drafts/{did}/send", dependencies=[Depends(csrf)])
+    def engine_draft_send(did: str, send_hash: str = Form(...), mailbox_id: str = Form(...), jurisdiction_ack: str = Form(""),
+                          user: str = Depends(operator)):
+        """One approved email, started by the operator; a dry run unless live sending is on (D-002, D-027, D-053)."""
+        from dentrebair.engine.runtime import email_verifier
+        from dentrebair.engine.sending import EngineSender, SendError
+        did, mailbox_id = uid(did), uid(mailbox_id)
+        r = runtime()
+        row = r.db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        try:
+            rep = EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy)).send(
+                did, mailbox_id=mailbox_id, send_hash=send_hash, jurisdiction_ack=jurisdiction_ack == "1", actor=user)
+        except SendError as exc:
+            raise HTTPException(409, str(exc))
+        if rep.status in ("BLOCKED", "LIMIT_REACHED", "DUPLICATE"):
+            raise HTTPException(409, "not sent: " + (rep.detail or rep.status.lower()))
+        if rep.status == "FAILED":
+            raise HTTPException(409, "not sent: the mail service refused it (" + rep.detail[:300] + ")")
+        return back(f"/engine/opportunities/{row['opportunity_id']}")
+
+    @app.post("/engine/opportunities/{oid}/outcome", dependencies=[Depends(csrf)])
+    def engine_outcome(oid: str, outcome: str = Form(...), note: str = Form(""), event_id: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine.sending import SendError, record_outcome
+        oid = uid(oid)
+        db = runtime().db
+        db.one("SELECT 1 AS x FROM engine_opportunities WHERE id=%s", (oid,)) or _404()
+        try:
+            record_outcome(db, oid, outcome, actor=user, note=note, event_id=uid(event_id) if event_id else None)
+        except ValueError:
+            raise HTTPException(422, "pick an outcome from the list")
+        except SendError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine/opportunities/{oid}")
+
+    @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
+    def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
+                            note: str = Form(""), page: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine import drafts as dr
+        from dentrebair.engine.sending import SendError, mark_sent_elsewhere
+        did = uid(did)
+        db = runtime().db
+        row = db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        try:
+            if action == "edit":
+                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user)
+            elif action == "recipient":
+                dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
+            elif action == "redraft":
+                dr.queue_redraft(db, did, actor=user)
+            elif action == "image":
+                from dentrebair.engine.images import queue_image
+                queue_image(db, engine_cfg(), did, actor=user)
+            elif action == "image_link":
+                from dentrebair.engine.images import set_image_link
+                set_image_link(db, did, page, actor=user)
+            elif action == "waive_image":
+                from dentrebair.engine.images import waive_image
+                waive_image(db, did, actor=user)
+            elif action == "approve":
+                dr.approve(db, engine_cfg(), did, actor=user)
+            elif action == "reject":
+                dr.reject(db, did, actor=user, reason=note or "rejected by operator")
+            elif action == "sent_elsewhere":
+                mark_sent_elsewhere(db, engine_cfg(), did, actor=user)
+            else:
+                raise HTTPException(400, "unknown action")
+        except (dr.DraftError, SendError) as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine/opportunities/{row['opportunity_id']}")
+
+    @app.get("/engine/export.csv")
+    def engine_export(campaign: str, user: str = Depends(operator)):
+        from dentrebair.engine import drafts as dr
+        campaign = uid(campaign)
+        db = runtime().db
+        db.one("SELECT 1 AS x FROM engine_research_campaigns WHERE id=%s", (campaign,)) or _404()
+        text, excluded = dr.export(db, engine_cfg(), campaign, actor=user)
+        headers = {"Content-Disposition": f'attachment; filename="dentrebair-drafts-{campaign[:8]}.csv"',
+                   "X-Excluded-Drafts": str(len(excluded))}
+        return Response(text, media_type="text/csv; charset=utf-8", headers=headers)
 
     # ------------------------------------------------------------------ usage dashboard
     @app.get("/usage", response_class=HTMLResponse)

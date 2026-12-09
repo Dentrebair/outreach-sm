@@ -11,8 +11,8 @@ def create_campaign(db: Database, name: str, cfg: EngineConfig, *, actor: str, c
     with db.tx() as c:
         row = c.execute(
             "INSERT INTO engine_research_campaigns(name, budget_usd, sourcing_budget_usd, company_budget_usd, company_search_limit, "
-            "stage_search_ceilings, config) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-            (name, b.campaign_usd, b.sourcing_usd, b.company_usd, b.company_searches,
+            "company_reserve_usd, stage_search_ceilings, config) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (name, b.campaign_usd, b.sourcing_usd, b.company_usd, b.company_searches, b.company_reserve_usd,
              J({s.value: n for s, n in b.stage_searches.items()}), J(config or {}))).fetchone()
         audit(c, actor, "engine:campaign_created", "engine_campaign", str(row["id"]), {"name": name})
     return str(row["id"])

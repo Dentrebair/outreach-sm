@@ -1,0 +1,200 @@
+# Static archetype registry (D-030). Everything here is an INDUSTRY ASSUMPTION from general knowledge, never a fact
+# about a company: it guides where to look and what evidence would confirm an opportunity (stored and shown as
+# labelled context, D-021). Industries are the PRD's 18 seeds (hypotheses, not market rankings). `maps_terms` are the
+# Google Maps search terms used for sourcing; `category_keywords` match Maps categories to an industry.
+# `intelligence` (D-054, PRD amendment v2 §6): the industry's priority diagnostic patterns, economic and urgency modules.
+# They tell research where to look first; they never restrict discovery, and company evidence overrides them.
+
+basis: industry_assumption
+
+archetypes:
+  document_intensive:
+    lenses: [information, work, exceptions]          # CR-001 §5 initial mapping
+    label: Document intensive
+    workflows: [receiving and checking documents, re-keying data between systems, filing and retrieval]
+    constraints: [document formats vary by sender, errors found late are costly]
+    priority_lenses: [operational efficiency, error and compliance risk]
+    economic_drivers: [staff hours per document, rework and correction cost]
+    existing_software: [email, spreadsheets, accounting or practice software, shared drives]
+    non_ai_alternatives: [standard templates, checklists, extra admin staff]
+    evidence_needed: [jobs for data entry or document roles, reviews mentioning paperwork or errors, document-heavy services]
+  transaction_intensive:
+    lenses: [money, information, exceptions]          # CR-001 §5 initial mapping
+    label: Transaction intensive
+    workflows: [order or job intake, invoicing, payment follow-up, reconciliation]
+    constraints: [volume peaks, many small transactions]
+    priority_lenses: [cash flow, throughput]
+    economic_drivers: [days sales outstanding, transactions per staff member]
+    existing_software: [accounting software, payment gateways, spreadsheets]
+    non_ai_alternatives: [batch processing, outsourcing bookkeeping]
+    evidence_needed: [billing or collections roles, reviews about invoices or payments, high order volumes]
+  coordination_intensive:
+    lenses: [work, decisions, exceptions]          # CR-001 §5 initial mapping
+    label: Coordination intensive
+    workflows: [dispatch and scheduling across parties, status updates to customers, handoffs between teams]
+    constraints: [several external parties, time-critical updates]
+    priority_lenses: [customer experience, operational efficiency]
+    economic_drivers: [calls and messages per job, delays and missed handoffs]
+    existing_software: [phone and messaging apps, spreadsheets, a TMS or job system]
+    non_ai_alternatives: [dedicated coordinators, fixed schedules]
+    evidence_needed: [coordinator or dispatcher jobs, reviews about updates, delays or not answering]
+  compliance_intensive:
+    lenses: [compliance, information, exceptions]          # CR-001 §5 initial mapping
+    label: Compliance intensive
+    workflows: [collecting required records, deadline tracking, audit preparation]
+    constraints: [regulatory deadlines, penalties for errors]
+    priority_lenses: [risk, compliance]
+    economic_drivers: [penalties avoided, preparation hours per audit]
+    existing_software: [compliance trackers, spreadsheets, document management]
+    non_ai_alternatives: [external consultants, manual checklists]
+    evidence_needed: [compliance roles, licences or accreditations named, regulation changes in the sector]
+  quotation_intensive:
+    lenses: [customers, decisions, money]          # CR-001 §5 initial mapping
+    label: Quotation intensive
+    workflows: [receiving enquiries, gathering inputs, preparing and following up quotes]
+    constraints: [inputs incomplete at enquiry, rates change often]
+    priority_lenses: [revenue, speed of response]
+    economic_drivers: [quote turnaround time, quote-to-order rate]
+    existing_software: [email, spreadsheets, CRM]
+    non_ai_alternatives: [rate cards, sales assistants]
+    evidence_needed: [sales or estimator jobs, reviews about slow quotes or pricing, request-a-quote flows on the site]
+  scheduling_intensive:
+    lenses: [capacity, work, decisions]          # CR-001 §5 initial mapping
+    label: Scheduling intensive
+    workflows: [booking appointments or crews, rescheduling, reminders]
+    constraints: [limited staff or equipment, cancellations]
+    priority_lenses: [utilisation, customer experience]
+    economic_drivers: [idle capacity, no-shows]
+    existing_software: [calendar tools, booking software, phone]
+    non_ai_alternatives: [receptionists, fixed slots]
+    evidence_needed: [scheduler or front-desk jobs, reviews about bookings or waiting]
+  verification_intensive:
+    lenses: [information, compliance, exceptions]          # CR-001 §5 initial mapping
+    label: Verification intensive
+    workflows: [checking claims, samples or identities against requirements, recording results]
+    constraints: [accuracy requirements, accreditation rules]
+    priority_lenses: [quality, risk]
+    economic_drivers: [checks per staff member, cost of a missed error]
+    existing_software: [LIMS or inspection apps, spreadsheets]
+    non_ai_alternatives: [double checking, sampling]
+    evidence_needed: [inspector or analyst jobs, accreditation bodies named, reviews about turnaround]
+  information_intensive:
+    lenses: [information, work, decisions]          # CR-001 §5 initial mapping
+    label: Information intensive
+    workflows: [finding and summarising information, answering repeated questions, preparing reports]
+    constraints: [sources scattered, knowledge held by few people]
+    priority_lenses: [knowledge retention, speed]
+    economic_drivers: [research hours per deliverable, time to answer customers]
+    existing_software: [shared drives, wikis, email]
+    non_ai_alternatives: [FAQs, junior researchers]
+    evidence_needed: [research or support roles, reviews about slow answers, report-based services]
+
+industries:
+  accounting:
+    label: Accounting and bookkeeping
+    maps_terms: [accountant, accounting firm, bookkeeping service]
+    category_keywords: [accountant, accounting, bookkeeping, tax preparation, tax consultant, auditor, chartered]
+    archetypes: [document_intensive, transaction_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-02, DP-03, DP-06], economic: [EM-02, EM-03], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
+  freight_forwarding:
+    label: Freight forwarding
+    maps_terms: [freight forwarder, freight forwarding company, cargo agent]
+    category_keywords: [freight, forwarding, cargo, shipping, logistics]
+    archetypes: [coordination_intensive, document_intensive, quotation_intensive]
+    intelligence: {patterns: [DP-07, DP-08, DP-09], economic: [EM-01, EM-02], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
+  customs_brokerage:
+    label: Customs brokerage
+    maps_terms: [customs broker, customs clearance agent]
+    category_keywords: [customs, clearing agent, clearance]
+    archetypes: [document_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-01, DP-02, DP-07], economic: [EM-02, EM-03], urgency: [UM-03]}   # D-054 priorities, not facts
+  insurance_brokerage:
+    label: Insurance brokerage
+    maps_terms: [insurance broker, insurance agency]
+    category_keywords: [insurance]
+    archetypes: [document_intensive, quotation_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-02, DP-04, DP-09], economic: [EM-01, EM-04], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
+  certification:
+    label: Certification bodies
+    maps_terms: [certification body, ISO certification consultant]
+    category_keywords: [certification, iso consultant, accreditation]
+    archetypes: [verification_intensive, compliance_intensive, document_intensive]
+    intelligence: {patterns: [DP-02, DP-03, DP-09], economic: [EM-02, EM-03], urgency: [UM-03]}   # D-054 priorities, not facts
+  testing_laboratories:
+    label: Testing laboratories
+    maps_terms: [testing laboratory, materials testing lab]
+    category_keywords: [laboratory, testing, analytical, lab]
+    archetypes: [verification_intensive, scheduling_intensive, document_intensive]
+    intelligence: {patterns: [DP-01, DP-03, DP-07], economic: [EM-03, EM-04], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
+  facility_management:
+    label: Facility management
+    maps_terms: [facility management company, building maintenance service]
+    category_keywords: [facility, facilities, building maintenance, janitorial, cleaning service, commercial cleaning]
+    archetypes: [scheduling_intensive, coordination_intensive]
+    intelligence: {patterns: [DP-02, DP-07, DP-08], economic: [EM-02, EM-03], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
+  construction_subcontracting:
+    label: Construction subcontracting
+    maps_terms: [construction subcontractor, electrical contractor, plumbing contractor]
+    category_keywords: [contractor, subcontractor, construction, electrician, plumbing, hvac]
+    archetypes: [quotation_intensive, coordination_intensive, scheduling_intensive]
+    intelligence: {patterns: [DP-07, DP-08, DP-09], economic: [EM-01, EM-02], urgency: [UM-03]}   # D-054 priorities, not facts
+  equipment_rental:
+    label: Equipment rental
+    maps_terms: [equipment rental, construction equipment rental, tool hire]
+    category_keywords: [rental, hire, equipment]
+    archetypes: [scheduling_intensive, transaction_intensive, quotation_intensive]
+    intelligence: {patterns: [DP-03, DP-08, DP-09], economic: [EM-01, EM-04], urgency: [UM-02]}   # D-054 priorities, not facts
+  medical_billing:
+    label: Medical billing
+    maps_terms: [medical billing service, healthcare billing company]
+    category_keywords: [medical billing, billing service, revenue cycle]
+    archetypes: [transaction_intensive, document_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-01, DP-02, DP-07], economic: [EM-01, EM-02], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
+  agricultural_exports:
+    label: Agricultural exports
+    maps_terms: [agricultural exporter, spice exporter, rice exporter]
+    category_keywords: [exporter, export, agricultural, agro]
+    archetypes: [document_intensive, compliance_intensive, coordination_intensive]
+    intelligence: {patterns: [DP-07, DP-08, DP-09], economic: [EM-01, EM-02], urgency: [UM-03]}   # D-054 priorities, not facts
+  property_management:
+    label: Property management
+    maps_terms: [property management company, letting agent]
+    category_keywords: [property management, letting, real estate agency, estate agent]
+    archetypes: [coordination_intensive, transaction_intensive, scheduling_intensive]
+    intelligence: {patterns: [DP-06, DP-07, DP-08], economic: [EM-01, EM-03], urgency: [UM-01]}   # D-054 priorities, not facts
+  security_services:
+    label: Security services
+    maps_terms: [security guard company, security services]
+    category_keywords: [security guard, security service]
+    archetypes: [scheduling_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-02, DP-03, DP-08], economic: [EM-02, EM-03], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
+  waste_management:
+    label: Waste management
+    maps_terms: [waste management company, waste collection service, recycling company]
+    category_keywords: [waste, recycling, rubbish, garbage, skip hire]
+    archetypes: [scheduling_intensive, compliance_intensive, coordination_intensive]
+    intelligence: {patterns: [DP-03, DP-07, DP-08], economic: [EM-02, EM-04], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
+  franchise_operators:
+    label: Franchise operators
+    maps_terms: [franchise]
+    category_keywords: [franchise]
+    archetypes: [information_intensive, transaction_intensive]
+    intelligence: {patterns: [DP-05, DP-06, DP-08], economic: [EM-01, EM-02], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
+  legal_services:
+    label: Legal services
+    maps_terms: [law firm, solicitor, lawyer]
+    category_keywords: [law firm, lawyer, solicitor, attorney, legal]
+    archetypes: [document_intensive, information_intensive, scheduling_intensive]
+    intelligence: {patterns: [DP-02, DP-04, DP-06], economic: [EM-03, EM-04], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
+  travel_management:
+    label: Travel management
+    maps_terms: [corporate travel agency, travel management company]
+    category_keywords: [travel agency, travel agent, tour operator]
+    archetypes: [coordination_intensive, quotation_intensive, transaction_intensive]
+    intelligence: {patterns: [DP-05, DP-07, DP-09], economic: [EM-01, EM-03], urgency: [UM-02]}   # D-054 priorities, not facts
+  market_research:
+    label: Market research
+    maps_terms: [market research company, market research agency]
+    category_keywords: [market research, research firm, survey]
+    archetypes: [information_intensive, document_intensive]
+    intelligence: {patterns: [DP-02, DP-04, DP-06], economic: [EM-03, EM-04], urgency: [UM-03]}   # D-054 priorities, not facts

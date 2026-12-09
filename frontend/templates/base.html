@@ -5,15 +5,18 @@
 <link rel="preconnect" href="https://api.fontshare.com"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap">
+<link rel="icon" href="/static/favicon.ico" sizes="any"><link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<script src="/static/theme.js"></script><script src="/static/app.js" defer></script>
 <link rel="stylesheet" href="/static/app.css">{% block head %}{% endblock %}</head>
 <body>
 {% set path = request.url.path %}
 <div class="shell">
-<aside class="sidebar">
-  <a class="wordmark" href="/" aria-label="Dentrebair, campaigns"><img src="/static/dentrebair-logo.png" alt="Dentrebair" width="180" height="47"></a>
+<header class="sidebar">
+  <a class="wordmark" href="/" aria-label="Dentrebair, campaigns"><img class="logo-on-light" src="/static/dentrebair-logo.png" alt="" width="180" height="47"><img class="logo-on-dark" src="/static/dentrebair-logo-light.png" alt="" width="180" height="47"></a>
   <nav class="nav" aria-label="Main">
     <div class="nav-group">
       <a href="/"{% if path == '/' or path.startswith('/campaigns') or path.startswith('/prospects') %} aria-current="page"{% endif %}>Campaigns</a>
+      <a href="/engine"{% if path.startswith('/engine') %} aria-current="page"{% endif %}>Ranked opportunities</a>
       <a href="/outreach?status=APPROVAL_REQUIRED"{% if path.startswith('/outreach') or path.startswith('/messages') %} aria-current="page"{% endif %}>Approvals</a>
       <a href="/contacts"{% if path.startswith('/contacts') %} aria-current="page"{% endif %}>Contacts</a>
       <a href="/playbooks"{% if path.startswith('/playbooks') %} aria-current="page"{% endif %}>Playbooks</a>
@@ -22,14 +25,15 @@
     </div>
     <div class="nav-group nav-quiet">
       <a href="/learning"{% if path.startswith('/learning') %} aria-current="page"{% endif %}>Learning &amp; evaluation</a>
-      <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces</a>
+      {% if phoenix %}<a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces (this Mac)</a>{% endif %}
     </div>
   </nav>
-  <div class="sending" role="status">
+  <div class="sending"><div class="sending-now" role="status">
     <p class="sending-state{{ ' is-live' if live }}">{{ "Live sending on" if live else "Live sending off (dry run)" }}</p>
-    <p class="muted">Mode: {{ (env_mode or '')|replace('_', ' ')|capitalize }}</p>
+    <p class="muted">Mode: {{ (env_mode or '')|replace('_', ' ')|capitalize }}</p></div>
+    <p><button type="button" class="secondary theme-toggle" id="theme-toggle" aria-pressed="false" hidden>Dark mode</button></p>
   </div>
-</aside>
+</header>
 <main class="main"><div class="page">
 {% if emergency or usage_alerts %}<div class="notices">
 {% if emergency %}<div class="banner bad">Emergency stop is active: no messages will be sent and campaigns will not run.</div>{% endif %}
@@ -38,4 +42,6 @@
 </div>{% endif %}
 {% block content %}{% endblock %}
 </div></main>
-</div></body></html>
+</div>
+<p class="visually-hidden" id="busy-note" aria-live="polite"></p>
+</body></html>

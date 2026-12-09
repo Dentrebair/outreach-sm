@@ -1,0 +1,123 @@
+# Services and proof (FR-09, D-013, D-050). Read from dentrebair.com's own site bundle on 2026-12-08.
+# Proof is cited only verbatim, with its link, and only when relevant (D-013). Nothing here is invented: where the
+# site says nothing (prerequisites, limitations, security), the field is null and `operator_confirmed` is false.
+# Trust may cite only the case studies and guides below, chosen for relevance to the client (AT-36, D-051).
+site: https://dentrebair.com
+
+# Dentrebair's listed services (D-051): labels only. They are not linked to case studies or guides, and a solution
+# is not limited to them; anything else it needs is kept and marked as not a listed service.
+capabilities:
+  document_processing: Document processing
+  workflow_automation: Workflow automation
+  knowledge_assistants: Knowledge assistants
+  integration: Integration
+  crm: Lead handling and CRM
+  reconciliation: Reconciliation
+  voice: Voice and speech
+  exception_management: Exception management
+  reporting: Reporting and decision support
+# Shared by every capability until the operator fills them in.
+capability_defaults:
+  prerequisites: null
+  integrations: null
+  limitations: null
+  security: null
+  operator_confirmed: false
+
+case_studies:
+  infinity-realty-telegram-leads:
+    company: Infinity Realty
+    place: Dubai
+    industry: Real estate
+    title: A Telegram bot that qualifies property leads and follows up on its own
+    url: https://dentrebair.com/case-studies/infinity-realty-telegram-leads
+    stats:   # value and label exactly as on the page
+      - {value: "3–4 hrs", label: "a day the owner used to spend answering leads"}
+      - {value: "4 of 6", label: "interested buyers become paying clients"}
+      - {value: "High intent only", label: "reaches the owner"}
+  westinghouse-dental-scheduling:
+    company: Westinghouse Dental
+    place: Texas
+    industry: Dental practice
+    title: Self-running scheduling and prescription follow-up for a dental practice
+    url: https://dentrebair.com/case-studies/westinghouse-dental-scheduling
+    stats:   # value and label exactly as on the page
+      - {value: "No receptionist", label: "steps in the scheduling flow"}
+      - {value: "1 approval", label: "a day from the doctor"}
+      - {value: "Instant", label: "prescriptions by WhatsApp or email"}
+  stenstrom-consulting-knowledge-base:
+    company: Stenström Consulting
+    place: Belgium
+    industry: Consulting
+    title: One knowledge base so consultants start every case with the thinking, not the searching
+    url: https://dentrebair.com/case-studies/stenstrom-consulting-knowledge-base
+    stats:   # value and label exactly as on the page
+      - {value: "10 days → 16 hrs", label: "to deliver to a client"}
+      - {value: "40+ hrs", label: "saved a month across the team"}
+      - {value: "8 hrs a week", label: "saved by cutting redundant tasks first"}
+  d2c-technologies-competitor-monitoring:
+    company: D2C Technologies
+    place: France
+    industry: Online retail
+    title: Competitor price and wage tracking that turns days of research into minutes
+    url: https://dentrebair.com/case-studies/d2c-technologies-competitor-monitoring
+    stats:   # value and label exactly as on the page
+      - {value: "Days → mins", label: "to get from market information to a decision"}
+      - {value: "Scheduled", label: "competitor price and wage tracking"}
+      - {value: "Owner-controlled", label: "timing of every alert"}
+  mimo-hospitality-kitchen-planning:
+    company: Mimo Hospitality
+    place: Switzerland
+    industry: Hospitality
+    title: One daily prep, staffing and production plan for a restaurant and a ghost kitchen
+    url: https://dentrebair.com/case-studies/mimo-hospitality-kitchen-planning
+    stats:   # value and label exactly as on the page
+      - {value: "1 daily plan", label: "for two kitchen operations"}
+      - {value: "Less waste", label: "from coordinated preparation"}
+      - {value: "Staff decide", label: "they confirm or adjust every plan"}
+
+# Free guides: existing, usable value-first artifacts (PB-04). Titles are the tool names on each page.
+guides:
+  five-business-skills: {title: null, url: https://dentrebair.com/guides/five-business-skills}
+  compare-truck-quotes: {title: Carrier quote request, url: https://dentrebair.com/guides/logistics/compare-truck-quotes}
+  delivered-not-billed: {title: Trip template, url: https://dentrebair.com/guides/logistics/delivered-not-billed}
+  shipment-document-check: {title: Shipment document cross-check, url: https://dentrebair.com/guides/logistics/shipment-document-check}
+  find-the-wait: {title: Investigate one delayed job, url: https://dentrebair.com/guides/manufacturing/find-the-wait}
+  repeated-rework: {title: Review recurring rejection notes, url: https://dentrebair.com/guides/manufacturing/repeated-rework}
+  furniture-enquiry-brief: {title: Turn customer notes into an enquiry brief, url: https://dentrebair.com/guides/retail/furniture-enquiry-brief}
+  order-progress-planner: {title: Order progress planning prompt, url: https://dentrebair.com/guides/retail/order-progress-planner}
+  reorder-reality-check: {title: Replenishment decision review, url: https://dentrebair.com/guides/retail/reorder-reality-check}
+  agreed-to-billed-check: {title: Check agreed terms against billing, url: https://dentrebair.com/guides/wholesale/agreed-to-billed-check}
+  dispatch-blocker-map: {title: Find the next action for blocked orders, url: https://dentrebair.com/guides/wholesale/dispatch-blocker-map}
+  process-review: {title: Process review prompt, url: https://dentrebair.com/process-review}
+
+# Pages on dentrebair.com/automation (D-060), read from the site bundle on 2026-12-09. A workflow image links to the
+# page, case study or guide closest to the prospect's problem; `automation` (all industries) when nothing is closer.
+# `about` is the page's own wording (its outcome line), for choosing; it is never shown to the prospect.
+pages:
+  automation: {title: "Automation by industry", industry: null, url: https://dentrebair.com/automation, about: "Workflow automation that hands people only the work that needs them."}
+  real-estate: {title: "Automation for real estate sales teams", industry: "Real estate", url: https://dentrebair.com/automation/real-estate, about: "Turn more enquiries into site visits and bookings, without adding admin."}
+  real-estate/whatsapp-lead-follow-up: {title: "WhatsApp Lead Follow-Up", industry: "Real estate", url: https://dentrebair.com/automation/real-estate/whatsapp-lead-follow-up, about: "See who replied, who needs a follow-up, and who booked a visit."}
+  real-estate/property-document-intake: {title: "Property Document Intake", industry: "Real estate", url: https://dentrebair.com/automation/real-estate/property-document-intake, about: "Know what's missing before a property file reaches review."}
+  real-estate/owners-deal-briefing: {title: "Owner's Deal Briefing", industry: "Real estate", url: https://dentrebair.com/automation/real-estate/owners-deal-briefing, about: "See which deals need attention before you call the team."}
+  real-estate/booking-document-collection: {title: "Booking Document Collection", industry: "Real estate", url: https://dentrebair.com/automation/real-estate/booking-document-collection, about: "Know which buyer owes which document, without calling each one."}
+  real-estate/payment-milestone-reminders: {title: "Payment Milestone Reminders", industry: "Real estate", url: https://dentrebair.com/automation/real-estate/payment-milestone-reminders, about: "Send demand notes on time and see who is overdue each morning."}
+  real-estate/broker-lead-registration: {title: "Broker Lead Registration", industry: "Real estate", url: https://dentrebair.com/automation/real-estate/broker-lead-registration, about: "Time-stamp every channel partner lead and settle ownership on day one."}
+  manufacturing: {title: "See what's holding up production before a delivery slips", industry: "Manufacturing", url: https://dentrebair.com/automation/manufacturing, about: "Dentrebair connects purchase orders, stock receipts, production updates, and supplier invoices so each team can see what needs action."}
+  manufacturing/material-delay-alerts: {title: "Material Delay Alerts", industry: "Manufacturing", url: https://dentrebair.com/automation/manufacturing/material-delay-alerts, about: "Find out on Tuesday that Thursday's job is at risk, while there's still time to act."}
+  manufacturing/stock-reconciliation: {title: "Stock Reconciliation", industry: "Manufacturing", url: https://dentrebair.com/automation/manufacturing/stock-reconciliation, about: "See what's available before you promise it to a job."}
+  manufacturing/supplier-invoice-checks: {title: "Supplier Invoice Checks", industry: "Manufacturing", url: https://dentrebair.com/automation/manufacturing/supplier-invoice-checks, about: "Catch the difference between what was billed and what was received before an invoice is approved."}
+  home-bakers: {title: "Take pre-orders without keeping the whole order book in WhatsApp", industry: "Home bakers and food brands", url: https://dentrebair.com/automation/home-bakers, about: "Customers can browse the menu, check availability, and confirm their order. You get a single list of what to make, what's paid, and what needs to go out."}
+  home-bakers/pre-orders-batch-capacity: {title: "Pre-orders and Batch Capacity", industry: "Home bakers and food brands", url: https://dentrebair.com/automation/home-bakers/pre-orders-batch-capacity, about: "Customers see the next available slot when a batch fills, so you never take an order you can't bake."}
+  dental-clinics: {title: "Spend less of the clinic day on paperwork and follow-ups", industry: "Dental clinics", url: https://dentrebair.com/automation/dental-clinics, about: "Dentrebair helps dental teams manage appointment gaps, prepare documents for review, and keep track of lab cases and return visits."}
+  dental-clinics/voice-to-prescription: {title: "Voice-to-Prescription", industry: "Dental clinics", url: https://dentrebair.com/automation/dental-clinics/voice-to-prescription, about: "Dictation becomes a draft in the clinic's format, with uncertain words highlighted for the dentist to review."}
+  retail: {title: "Give customers answers without making your team chase orders", industry: "Retail and e-commerce", url: https://dentrebair.com/automation/retail, about: "For retailers selling online and in-store, start with the questions customers ask every day. Each question leads to a specific workflow."}
+  retail/product-feedback: {title: "Product Feedback Report", industry: "Retail and e-commerce", url: https://dentrebair.com/automation/retail/product-feedback, about: "Find out why a product keeps coming back, and track whether the fix works."}
+  retail/stock-sync: {title: "Stock Sync", industry: "Retail and e-commerce", url: https://dentrebair.com/automation/retail/stock-sync, about: "Keep online availability in sync with what sells in-store."}
+  retail/late-deliveries: {title: "Late Delivery Alerts", industry: "Retail and e-commerce", url: https://dentrebair.com/automation/retail/late-deliveries, about: "Catch late deliveries before customers have to ask."}
+  retail/refund-tracker: {title: "Refund Tracker", industry: "Retail and e-commerce", url: https://dentrebair.com/automation/retail/refund-tracker, about: "See which refunds need action before customers chase."}
+  retail/where-is-my-order: {title: "Order Lookup", industry: "Retail and e-commerce", url: https://dentrebair.com/automation/retail/where-is-my-order, about: "Answer “Where’s my order?” from the latest courier scan, and send unclear cases to support."}
+  restaurants: {title: "Cook for the guests who are actually coming", industry: "Restaurants and catering", url: https://dentrebair.com/automation/restaurants, about: "Dentrebair connects bookings, recent sales and confirmed headcounts to the kitchen's prep plan, so quantities change when demand does."}
+  restaurants/prep-plan: {title: "Prep Plan Adjustments", industry: "Restaurants and catering", url: https://dentrebair.com/automation/restaurants/prep-plan, about: "Adjust the prep plan before you cook more than you need."}
+  wholesale-distribution: {title: "Get paid for the last shipment before the next one goes out", industry: "Wholesale distribution", url: https://dentrebair.com/automation/wholesale-distribution, about: "Dentrebair follows up overdue invoices on your schedule and sends disputes to finance with the evidence attached."}
+  wholesale-distribution/overdue-invoices: {title: "Overdue Invoice Follow-Up", industry: "Wholesale distribution", url: https://dentrebair.com/automation/wholesale-distribution/overdue-invoices, about: "Chase overdue invoices on schedule, and stop when there's a reason to."}

@@ -1,0 +1,262 @@
+"""D-062: ReachHunt is the third way to find a buyer's email, used only after (1) the published address and (2)
+Reacher's pattern check failed with a real answer.
+
+People, companies and addresses are synthetic fixtures; ReachHunt and Reacher are fakes and nothing external is called.
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+
+from dentrebair.engine import drafts as dr
+from dentrebair.engine.email_lookup import escalation, first_name_matches, full_name_matches, retry_pending, run_lookups
+from dentrebair.integrations.email_finder.reacher import NO_CONNECT
+from dentrebair.integrations.enrichment.adapter import EmailStatus, EnrichmentResult
+from tests.test_engine_outreach import (DOMAIN, SARA_QUOTE, FakeVerifier, buyers, done, draft_of, emails_of, opp_row,  # noqa: F401
+                                        outreach, person)
+from tests.test_engine_playbooks import work  # noqa: F401
+from tests.test_engine_research import make  # noqa: F401
+
+pytestmark = pytest.mark.critical
+
+SARA_ONLY = buyers(person("Sara Haddad", "Operations Manager", "Sara Haddad", SARA_QUOTE))
+MEMBER = "ACoA-FIXTURE-SARA"
+
+
+class NoConnectVerifier(FakeVerifier):
+    """Reacher on a machine whose outbound port 25 is blocked."""
+
+    def find(self, req):
+        self.calls.append(("find", req.full_name, req.company_domain))
+        return EnrichmentResult(email=None, status=EmailStatus.UNKNOWN, provider=self.name, is_mock=True,
+                                failure_reason=NO_CONNECT, checked_at=dt.datetime.now(dt.timezone.utc))
+
+
+class FakeClient:
+    def __init__(self, people=None, lead=None):
+        self.people = people if people is not None else [
+            {"id": "ACoA-OTHER", "firstName": "Sara", "website": "https://another-firm.example", "jobTitle": "Manager"},
+            {"id": MEMBER, "firstName": "Sara", "website": f"https://www.{DOMAIN}/", "jobTitle": "Operations Manager"}]
+        self.lead_row = lead if lead is not None else {"id": "lead-1", "platformId": MEMBER, "name": "Sara Haddad",
+                                                       "profileUrl": "https://www.linkedin.com/in/sara-haddad-fixture"}
+        self.calls: list[tuple] = []
+        self.imported = False
+
+    def search_people(self, keyword, company_keywords, limit=10):
+        self.calls.append(("search", keyword, tuple(company_keywords)))
+        return self.people
+
+    def import_people(self, member_ids, list_id, account_id=None):
+        self.calls.append(("import", tuple(member_ids), list_id))
+        self.imported = True
+        return {"queued": 1}
+
+    def leads(self, list_id, search=None):
+        self.calls.append(("leads", search))
+        return [self.lead_row] if self.imported else []
+
+    def find_email_async(self, lead_id):
+        self.calls.append(("find", lead_id))
+        return {"accepted": True}
+
+    def lead(self, lead_id):
+        self.calls.append(("lead", lead_id))
+        return self.lead_row
+
+
+class FakeLists:
+    def get(self, kind):
+        return f"list-{kind}"
+
+
+class FakeReachHunt:
+    def __init__(self, client=None):
+        self.client, self.lists = client or FakeClient(), FakeLists()
+
+    def account_id(self):
+        return None
+
+
+def lookup(db, oid):
+    return db.one("SELECT * FROM engine_email_lookups WHERE opportunity_id=%s", (oid,))
+
+
+def kinds(rh):
+    return [c[0] for c in rh.client.calls]
+
+
+# ---------------------------------------------------------------- when ReachHunt is used
+def test_reachhunt_is_queued_only_after_both_steps_failed_with_a_real_answer(db, outreach):
+    v = FakeVerifier(find_status="ACCEPT_ALL")
+    x = outreach(email=v, people=SARA_ONLY, reachhunt=True)
+    done(x, "buyer", "draft")
+    assert v.calls == [("find", "Sara Haddad", DOMAIN)]
+    row = lookup(db, x.oid)
+    assert row["status"] == "queued" and "common address patterns: ACCEPT_ALL" in row["reason"]
+    assert x.tasks["buyer"]["result"]["reachhunt"] is True and opp_row(db, x.oid)["contact_pending"] is True
+
+
+def test_an_unconfirmed_published_address_also_sends_the_buyer_to_reachhunt(db, outreach):
+    x = outreach(email=FakeVerifier(verify="ACCEPT_ALL"), reachhunt=True)
+    assert "published address sara.haddad@" in lookup(db, x.oid)["reason"]
+
+
+def test_no_reachhunt_when_reacher_could_not_reach_the_mail_server(db, outreach):
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    assert lookup(db, x.oid) is None and x.tasks["buyer"]["result"]["reachhunt"] is False
+    assert any("port 25" in n for n in x.tasks["buyer"]["result"]["notes"])
+
+
+def test_no_reachhunt_without_reacher(db, outreach):
+    x = outreach(email=None, people=SARA_ONLY, reachhunt=True)
+    assert lookup(db, x.oid) is None and x.tasks["buyer"]["status"] == "completed"
+    assert any("Reacher is not configured" in n for n in x.tasks["buyer"]["result"]["notes"])
+
+
+def test_no_reachhunt_when_reacher_confirmed_an_address(db, outreach):
+    y = outreach(email=FakeVerifier(found=f"s.haddad@{DOMAIN}"), people=SARA_ONLY, reachhunt=True)
+    assert lookup(db, y.oid) is None and draft_of(db, y.oid)["recipient"] == f"s.haddad@{DOMAIN}"
+
+
+def test_no_reachhunt_when_it_is_not_configured(db, outreach):
+    x = outreach(email=FakeVerifier(find_status="INVALID"), people=SARA_ONLY, reachhunt=False)
+    assert lookup(db, x.oid) is None
+    assert any("ReachHunt is not configured" in n for n in x.tasks["buyer"]["result"]["notes"])
+
+
+def test_escalation_rules():
+    v, now = FakeVerifier(), dt.datetime.now(dt.timezone.utc)
+    r = lambda status, why=None, email=None: EnrichmentResult(email=email, status=EmailStatus(status), provider="x",  # noqa: E731
+                                                              failure_reason=why, checked_at=now)
+    assert escalation(None, v, DOMAIN, r("INVALID", "server rejected every common pattern"))[0] is True
+    assert escalation(None, v, DOMAIN, r("INVALID", "domain does not accept mail"))[0] is True
+    assert escalation(None, v, DOMAIN, r("UNKNOWN", "mail server did not give a clear answer"))[0] is True
+    assert escalation(None, v, DOMAIN, r("UNKNOWN", NO_CONNECT))[0] is False
+    assert escalation(None, None, DOMAIN, None)[0] is False
+    assert escalation(None, v, None, r("INVALID"))[0] is False
+    assert escalation(None, v, DOMAIN, r("VALID", email=f"a@{DOMAIN}"))[0] is False
+
+
+def test_names_shown_by_linkedin():
+    assert first_name_matches("CA Ravi", "Ravi Thanki") and not first_name_matches("Ravindra", "Ravi Thanki")
+    assert full_name_matches("CA Ravi Thanki", "Ravi Thanki") and not full_name_matches("Ravi Kumar", "Ravi Thanki")
+    assert full_name_matches("Vineeth P M", "Vineeth P. M.")
+
+
+# ---------------------------------------------------------------- the lookup
+@pytest.fixture
+def queued(db, outreach):
+    return outreach(email=FakeVerifier(find_status="INVALID"), people=SARA_ONLY, reachhunt=True)
+
+
+def test_found_valid_address_becomes_the_recipient_as_a_new_version(db, queued):
+    x, rh = queued, FakeReachHunt()
+    before = draft_of(db, x.oid)
+    s1 = run_lookups(db, x.rt.cfg, rh)
+    row = lookup(db, x.oid)
+    assert row["status"] == "adding" and row["member_id"] == MEMBER and row["credits"] == 1000 and s1["credits"] == 1000
+    assert ("import", (MEMBER,), "list-enrich") in rh.client.calls          # only the match on the company's domain
+    run_lookups(db, x.rt.cfg, rh)
+    assert lookup(db, x.oid)["status"] == "finding" and ("find", "lead-1") in rh.client.calls
+    rh.client.lead_row = {**rh.client.lead_row, "foundEmail": f"Sara.Haddad@{DOMAIN}", "emailStatus": "valid",
+                          "emailCheckedAt": "2026-12-10T08:00:00Z"}
+    s3 = run_lookups(db, x.rt.cfg, rh)
+    row = lookup(db, x.oid)
+    assert row["status"] == "found" and row["email_status"] == "VALID" and row["credits"] == 21000 and s3["attached"] == 1
+    assert [(e["email"], e["status"], e["source"]) for e in emails_of(db, x.oid)] == [(f"sara.haddad@{DOMAIN}", "VALID", "reachhunt")]
+    d = draft_of(db, x.oid)
+    assert d["recipient"] == f"sara.haddad@{DOMAIN}" and d["version"] == before["version"] + 1
+    assert dr.recipient_problem(db, d) is None and opp_row(db, x.oid)["contact_pending"] is False
+    assert db.one("SELECT profile_url FROM engine_contacts WHERE id=%s", (row["contact_id"],))["profile_url"].endswith("sara-haddad-fixture")
+
+
+def test_no_match_or_several_matches_add_nobody(db, queued):
+    x = queued
+    rh = FakeReachHunt(FakeClient(people=[{"id": "A", "firstName": "Sara", "website": "https://another-firm.example"}]))
+    run_lookups(db, x.rt.cfg, rh)
+    assert lookup(db, x.oid)["status"] == "not_found" and "import" not in kinds(rh) and lookup(db, x.oid)["credits"] == 0
+    searches = [c for c in rh.client.calls if c[0] == "search"]
+    assert len(searches) == 2 and searches[0][2] and searches[1][2] == ()      # company words, then the name alone
+
+
+def test_two_people_on_the_domain_are_not_guessed_between(db, queued):
+    x = queued
+    two = [{"id": "A", "firstName": "Sara", "website": DOMAIN}, {"id": "B", "firstName": "Sara", "website": DOMAIN}]
+    rh = FakeReachHunt(FakeClient(people=two))
+    run_lookups(db, x.rt.cfg, rh)
+    assert lookup(db, x.oid)["status"] == "not_found" and "not guessing" in lookup(db, x.oid)["detail"]
+    assert "import" not in kinds(rh)
+
+
+def test_a_different_full_name_stops_before_the_paid_email_search(db, queued):
+    x, rh = queued, FakeReachHunt()
+    rh.client.lead_row = {**rh.client.lead_row, "name": "Sara Mansour"}
+    run_lookups(db, x.rt.cfg, rh)
+    run_lookups(db, x.rt.cfg, rh)
+    assert lookup(db, x.oid)["status"] == "not_found" and "find" not in kinds(rh)
+
+
+@pytest.mark.parametrize("email,status,why", [("sara@gmail.example", "valid", "not on the company's domain"),
+                                              (f"sara.haddad@{DOMAIN}", "catch_all", None)])
+def test_unusable_found_addresses_are_kept_but_not_used(db, queued, email, status, why):
+    x, rh = queued, FakeReachHunt()
+    rh.client.lead_row = {**rh.client.lead_row, "foundEmail": email, "emailStatus": status}
+    run_lookups(db, x.rt.cfg, rh)
+    run_lookups(db, x.rt.cfg, rh)
+    row = lookup(db, x.oid)
+    assert row["status"] == "found" and "find" not in kinds(rh)
+    assert draft_of(db, x.oid)["recipient"] is None and opp_row(db, x.oid)["contact_pending"] is True
+    if why:
+        assert why in row["detail"]
+    else:
+        assert row["email_status"] == "ACCEPT_ALL"
+
+
+def test_the_operators_recipient_is_never_replaced(db, queued):
+    x, rh = queued, FakeReachHunt()
+    d = draft_of(db, x.oid)
+    dr.set_recipient(db, x.rt.cfg, str(d["id"]), email=f"ops@{DOMAIN}", actor="operator")
+    rh.client.lead_row = {**rh.client.lead_row, "foundEmail": f"sara.haddad@{DOMAIN}", "emailStatus": "valid"}
+    run_lookups(db, x.rt.cfg, rh)
+    run_lookups(db, x.rt.cfg, rh)
+    assert lookup(db, x.oid)["status"] == "found" and draft_of(db, x.oid)["recipient"] == f"ops@{DOMAIN}"
+
+
+def test_an_email_search_that_finds_nothing_ends_without_a_charge(db, queued):
+    x, rh = queued, FakeReachHunt()
+    run_lookups(db, x.rt.cfg, rh)
+    run_lookups(db, x.rt.cfg, rh)
+    rh.client.lead_row = {**rh.client.lead_row, "enrichingEmail": False, "emailCheckedAt": "2026-12-10T08:00:00Z"}
+    run_lookups(db, x.rt.cfg, rh)
+    row = lookup(db, x.oid)
+    assert row["status"] == "not_found" and row["credits"] == 1000
+
+
+def test_daily_limit_keeps_lookups_queued(db, queued):
+    x, rh = queued, FakeReachHunt()
+    x.rt.cfg.buyers.reachhunt.max_lookups_per_day = 0
+    stats = run_lookups(db, x.rt.cfg, rh)
+    assert lookup(db, x.oid)["status"] == "queued" and rh.client.calls == [] and "deferred" in stats
+
+
+def test_switched_off_does_nothing(db, queued):
+    x, rh = queued, FakeReachHunt()
+    x.rt.cfg.buyers.reachhunt.enabled = False
+    assert "skipped" in run_lookups(db, x.rt.cfg, rh) and rh.client.calls == []
+
+
+# ---------------------------------------------------------------- after deploying: steps 1 and 2 again
+def test_retry_after_port_25_opens_sets_the_recipient(db, outreach):
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    assert lookup(db, x.oid) is None
+    out = retry_pending(db, x.rt.cfg, FakeVerifier(found=f"s.haddad@{DOMAIN}"), reachhunt=True)
+    assert out[0]["recipient_set"] is True and out[0]["reachhunt_queued"] is False
+    assert draft_of(db, x.oid)["recipient"] == f"s.haddad@{DOMAIN}" and opp_row(db, x.oid)["contact_pending"] is False
+
+
+def test_retry_that_gets_a_real_no_queues_reachhunt_once(db, outreach):
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    out = retry_pending(db, x.rt.cfg, FakeVerifier(find_status="INVALID"), reachhunt=True)
+    assert out[0]["reachhunt_queued"] is True and lookup(db, x.oid)["status"] == "queued"
+    assert retry_pending(db, x.rt.cfg, FakeVerifier(find_status="INVALID"), reachhunt=True) == []

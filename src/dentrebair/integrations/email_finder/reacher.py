@@ -26,6 +26,9 @@ from dentrebair.orchestrator.tools import RetryableToolError
 
 PROVIDER = "reacher"
 TITLES = {"dr", "mr", "mrs", "ms", "miss", "prof", "sir", "dame", "jr", "sr", "ii", "iii", "iv", "phd", "mba", "ca", "cpa"}
+# This machine could not reach the mail server at all (usually outbound port 25 is blocked): nothing was learned
+# about the address, so this is not a failed lookup (D-062).
+NO_CONNECT = "could not connect to the mail server"
 
 
 class ReacherCheck(BaseModel):
@@ -63,7 +66,7 @@ class ReacherCheck(BaseModel):
             why = [w for w, on in (("role account", self.is_role_account), ("full inbox", self.has_full_inbox),
                                    ("disposable domain", self.is_disposable), ("disabled", self.is_disabled)) if on]
             return EmailStatus.UNKNOWN, "risky: " + (", ".join(why) or "unspecified")
-        return EmailStatus.UNKNOWN, "mail server did not give a clear answer" if self.can_connect_smtp else "could not connect to the mail server"
+        return EmailStatus.UNKNOWN, "mail server did not give a clear answer" if self.can_connect_smtp else NO_CONNECT
 
 
 class ReacherClient:

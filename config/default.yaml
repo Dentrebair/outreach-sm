@@ -12,6 +12,10 @@ protected_keys:
   - jurisdictions
   - engine.budgets
 
+# Live provider contract tests (D-056): off unless DENTREBAIR_LIVE_TESTS=1; calls stop once this much is spent.
+live_tests:
+  max_usd: 0.01
+
 models:
   # Tier -> ordered candidates. The first is used; later entries are escalation/fallback.
   # Defaults are starting points; replace with benchmark winners (`dentrebair bench`).
@@ -19,10 +23,17 @@ models:
   reasoning: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]
   # The evaluator deliberately uses a different model family from the drafter.
   evaluator: ["openai/gpt-5.6-terra", "google/gemini-4-carbon"]      # both accept image input (infographic review)
+  # New pipeline verifier (D-032): a different model family from the Haiku generator; both checked on OpenRouter 2026-12-08.
+  verifier: ["deepseek/deepseek-v4.1-flash", "openai/gpt-5.6-terra"]
   # Image generation (POST /api/v1/images); both support 21:9 at 1K and bill $0.00003 per output token.
   # Nano Banana 2.1 is the operator's choice (2026-12-01). OpenRouter holds a minimum balance before image
   # generation; if the primary is refused (402) or fails, Flash-Lite is tried so the email still gets an image.
   image: ["google/gemini-nano-banana-2.1", "google/gemini-3.1-flash-lite-image"]
+  # Per-tier OpenRouter `reasoning` setting; unset tiers send none. DeepSeek V4.1 Flash otherwise reasons for
+  # 6,400-8,000 tokens on the verifier prompt and can run out of max_tokens with no answer (D-050, measured
+  # 2026-12-08); effort low halved that and every replay returned valid output.
+  reasoning_params:
+    verifier: {effort: low}
   provider_preferences:
     require_parameters: true
     data_collection: deny
@@ -240,7 +251,132 @@ engine:
     campaign_usd: 1.00         # research pool: every stage but sourcing (D-025)
     sourcing_usd: 0.50         # Apify sourcing pool per campaign (D-040)
     company_searches: 6        # web searches per company (D-042)
+    company_reserve_usd: 0.05  # kept back from each company's money for verification and buyer; the playbook stage cannot spend it (AT-54)
     stage_searches: {screening: 0, research: 2, playbook: 2, verification: 1, buyer: 1}
   provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)
   task_attempts: 3             # runs per task before dead letter
   lease_seconds: 600
+  screening:                   # D-043; thresholds configurable (CR-001 §3)
+    weights: {commercial_viability: 20, operational_complexity: 20, momentum: 15}
+    required: [commercial_viability, operational_complexity]
+    proceed_score: 60
+    min_coverage: 0.70
+    momentum_window_days: 90
+    monitor_review_days: 90
+    google_reviews_min_count: 10   # D-041: pull lowest-rated Google reviews only with 10+ reviews and a 1 or 2 star
+    model_tier: light
+    max_tokens: 1800
+    homepage_chars: 6000
+    indeed_limit: 10
+  research:                    # Phase 2: research and opportunities (FR-04, FR-05, CR-001 §7, D-047)
+    weights: {evidence_quality: 20, commercial_value: 20, awareness_intent: 15, technical_feasibility: 15, urgency: 10,
+              trust_potential: 10, delivery_economics: 5, reusable_potential: 5}
+    required: [evidence_quality, commercial_value]
+    enrichment_threshold: 70     # CR-001 §7: opportunity score for further enrichment
+    max_queries: 2               # also capped by the research search ceiling and the company's 6 searches
+    results_per_query: 5
+    model_tier: light
+    plan_max_tokens: 4000        # Haiku 5.5 spends part of this on hidden reasoning (measured 2026-12-08: 3,395 of 6,000)
+    max_tokens: 16000
+    max_sources: {google_review: 10, trustpilot_review: 10, maps_review: 5, job_posting: 5, owner_update: 5, search_result: 10}
+    merge_similarity: 0.5        # token overlap of process and constraint for merging opportunities (FR-05)
+  playbooks:                   # Phase 3: optional playbook (CR-001 §9, D-041, D-048, D-049)
+    routing: {problem_awareness: PB-01, recent_change: PB-02, deadline: PB-06, root_cause: PB-03,
+              proof_of_capability: PB-04, revenue_impact: PB-05, economic_justification: PB-07,
+              economic_bottleneck: PB-08, existing_expenditure: PB-09, underutilized_resources: PB-10,
+              purchasing_window: PB-11}   # D-054; other gap kinds: none
+    searching: [PB-01, PB-02, PB-06, PB-11]   # the others are zero-search analysis templates (AT-25, D-054)
+    order: [PB-01, PB-02, PB-06, PB-11, PB-03, PB-04, PB-05, PB-07, PB-08, PB-09, PB-10]   # last tie-break
+    max_activations: 1           # per company per campaign in the pilot (AT-26)
+    max_searches: 2              # per searching activation; also capped by the playbook stage ceiling
+    results_per_query: 5
+    estimated_usd: {search: 0.05, template: 0.02}   # for the budget filter only; actual cost is what is charged
+    fresh_days: 30               # a completed run of the same playbook on the same opportunity is reused (AT-30)
+    auto_exception: true         # D-048 (c): try the best below-threshold opportunity with a critical public gap
+    model_tier: light
+    max_tokens: 12000
+  verification:                # Phase 4: independent verification of the selected opportunity (CR-001 §11, D-032, D-050)
+    model_tier: verifier
+    max_tokens: 8000
+    max_searches: 1            # contradiction-focused; also capped by the verification stage ceiling
+    results_per_query: 5
+    reassessment:              # D-056: a weakened opportunity can be replaced by a stronger existing one
+      enabled: true
+      score_window: 5          # the alternative may score up to 5 points lower if its company evidence is at least as strong
+      max_replacements: 1      # one replacement verification per company, inside the verification budget
+  solutions:                   # Phase 4: solution engineering and code-computed economics (FR-09, CR-001 §12, D-050)
+    model_tier: light
+    max_tokens: 12000
+    # Dentrebair's own delivery price is not published, so implementation cost stays unknown and payback is not
+    # computed unless the operator sets these (USD; low, base, high). See D-050.
+    implementation_cost_usd: null
+  buyers:                      # Phase 5: buyer discovery (FR-10, CR-001 §13, D-038, D-052)
+    model_tier: light
+    max_tokens: 6000
+    max_searches: 1            # D-042: buyer stage at most 1 search, plus email verification
+    results_per_query: 5
+    page_paths: ["/team", "/our-team", "/about", "/about-us", "/contact", "/contact-us"]
+    max_pages: 2               # company pages that returned text; fetched with the safe fetcher, no search cost
+    page_chars: 6000
+    reachhunt:                 # D-062: the third way to find the buyer's email, only after (1) an address published on
+                               # the company's pages and (2) Reacher's pattern check both failed with a real answer
+      enabled: true            # also needs ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY
+      max_lookups_per_day: 10
+      import_wait_hours: 6
+      find_wait_hours: 24
+      credits_per_lead: 1000
+      credits_per_email: 20000
+    roles:                     # who owns the affected outcome and budget; never the founder by default (CR-001 §13)
+      problem_resolution: {who: "operations head, or the owner in a small company", query: "operations manager OR head of operations"}
+      cost_optimization: {who: "operations head or finance head", query: "operations manager OR finance manager"}
+      capacity_expansion: {who: "operations head", query: "operations manager OR head of operations"}
+      customer_experience: {who: "customer service or operations head", query: "customer service manager OR operations manager"}
+      revenue_recovery: {who: "commercial or sales head", query: "sales manager OR commercial manager"}
+      capability_unlock: {who: "owner or general manager", query: "general manager OR managing director"}
+      risk_reduction: {who: "compliance owner", query: "compliance manager OR quality manager"}
+      requirement_fulfilment: {who: "compliance owner", query: "compliance manager OR quality manager"}
+      decision_acceleration: {who: "finance head or general manager", query: "finance manager OR general manager"}
+      investment_optimization: {who: "finance head or owner", query: "finance manager OR chief financial officer"}
+  outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
+    model_tier: light
+    max_tokens: 6000
+    max_words: 80              # FR-11 default; longer drafts are blocked (AT-43)
+    strong_evidence_score: 8   # L3 needs the evidence-quality dimension at 8 or more
+    urgency_terms: ["urgent", "urgently", "asap", "immediately", "deadline", "last chance", "act now", "before it's too late",
+                    "running out", "limited time", "don't miss", "time is running out"]
+    roi_terms: ["roi", "return on investment", "payback", "pays for itself", "guaranteed", "guarantee"]
+    # Operator rule (2026-12-09): a draft never names where an observation came from, nor a rating or review count.
+    # "Customers mention ..." is the observation; the review site, its score and its count stay on the review page.
+    # A term that is part of the company's own name is not blocked.
+    source_terms: ["google", "trustpilot", "yelp", "tripadvisor", "glassdoor", "rating", "ratings", "rated", "stars",
+                   "reviews", "reviewer", "reviewers"]
+    max_paragraph_words: 40    # the body is short paragraphs separated by blank lines; a longer paragraph is blocked
+    images:                    # D-058: a workflow image per draft (D-016 stage 1), approved with the email
+      enabled: true
+      required: true           # no approval without a passed image, unless the operator chooses to send without one
+      max_attempts: 2          # generations per image task; the review's notes feed the next attempt
+      max_per_draft: 6         # regenerations included
+      cost_estimate_usd: 0.08  # reserved per generation (measured 2026-12-09: $0.044-0.059); settled at the reported cost
+      review_reserve_usd: 0.04 # a generation starts only with room for its review too (measured review: $0.010-0.015)
+      aspect_ratio: "21:9"     # same output as the legacy infographic (outreach.infographic)
+      resolution: "1K"
+      max_width: 1200
+      max_bytes: 250000
+      display_width: 600
+      max_words: 28            # all rendered text (heading <= 4, labels <= 3, benefit labels <= 4): icons carry the story
+      min_readability: 4
+      min_match: 4
+      brief_tier: light
+      brief_max_tokens: 4000
+      review_tier: evaluator   # a different model family reads the image (both accept image input)
+      review_max_tokens: 3000
+      automation_solutions: [existing_software, conventional_automation, ai]
+    ranking:                   # plan §9.5: after the 30-day tier, 0.7 best opportunity + 0.2 qualification + 0.1 buyer access
+      opportunity: 0.7
+      qualification: 0.2
+      buyer_access: 0.1
+      recent_days: 30
+  sending:                     # Phase 5b (D-053): one approved draft at a time, started by the operator; no batch, no follow-ups
+    campaign_daily_limit: 20   # engine emails per campaign per sending day; the mailbox (20) and global (60) limits also apply
+    verified_max_age_days: 30  # a VALID address older than this is checked again before a live send
+    company_gap_days: 30       # at most one first email to a company in this many days

@@ -42,6 +42,28 @@ def db(database):
     return database
 
 
+@pytest.fixture(autouse=True)
+def _images_optional(request, monkeypatch):
+    """D-058 makes a reviewed image a condition of approval. Tests written before images approve drafts without one,
+    so images are optional here unless a test is marked `images_required` (the image tests are)."""
+    if request.node.get_closest_marker("images_required"):
+        yield
+        return
+    from dentrebair import config as config_module
+    original = PolicyConfig.load.__func__
+
+    def load(cls, path=config_module.CONFIG_PATH):
+        p = original(cls, path)
+        images = (((p._data.get("engine") or {}).get("outreach") or {}).get("images"))
+        if isinstance(images, dict):
+            images["required"] = False
+        return p
+    monkeypatch.setattr(PolicyConfig, "load", classmethod(load))
+    config_module.get_policy.cache_clear()
+    yield
+    config_module.get_policy.cache_clear()
+
+
 @pytest.fixture
 def policy():
     return PolicyConfig.load()

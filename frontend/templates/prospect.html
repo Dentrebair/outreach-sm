@@ -54,9 +54,9 @@
 {% if x.qual.scope and x.qual.scope.issues %}<p class="warn">Scope issues: {{ x.qual.scope.issues|join('; ') }}</p>{% endif %}{% endif %}
 <form method="post" action="/feedback" class="card"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="target_type" value="opportunity">
 <input type="hidden" name="target_id" value="{{ o.id }}"><input type="hidden" name="next" value="/prospects/{{ p.id }}"><b>Correct this opportunity</b>
-<label>Category</label><select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
+<label for="o-cat-{{ o.id }}">Category</label><select id="o-cat-{{ o.id }}" name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
 <p class="muted">Which steps were wrong? (used to find the earliest upstream failure)</p><div class="checks">{% for pt in points %}<label class="check"><input type="checkbox" name="points" value="{{ pt }}"> {{ pt }}</label>{% endfor %}</div>
-<label>Comment</label><input type="text" name="comment"><p><button class="secondary">Record correction</button></p></form>
+<label for="o-comment-{{ o.id }}">Comment</label><input id="o-comment-{{ o.id }}" type="text" name="comment"><p><button class="secondary">Record correction</button></p></form>
 {% endfor %}
 
 <h2>Evidence ({{ evidence|length }})</h2>

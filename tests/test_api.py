@@ -101,3 +101,26 @@ def test_campaign_limit_above_ceiling_rejected(ui):
     with pytest.raises(Exception):
         client.post("/campaigns", data={"csrf": csrf, "name": "x", "industry": "y", "daily_send_limit": 100})
     assert rt.db.one("SELECT COUNT(*) AS n FROM campaigns WHERE name='x'")["n"] == 0
+
+
+@pytest.mark.critical
+def test_refusals_render_as_a_page_with_a_way_back_and_never_for_a_foreign_host(ui):
+    rt, client = ui
+    r = client.post("/campaigns", data={"name": "x"}, headers={"referer": "http://testserver/campaigns/new"})
+    assert r.status_code == 403 and r.headers["content-type"].startswith("text/html")
+    assert "CSRF token missing or invalid; reload the page" in r.text and 'href="/campaigns/new"' in r.text
+    r = client.get("/no-such-page")
+    assert r.status_code == 404 and "Page not found" in r.text and "<h1>" in r.text
+    for path in ("/", "/no-such-page"):                       # the UI is never rendered for another host
+        r = client.get(path, headers={"host": "evil.example"})
+        assert r.status_code in (403, 404) and r.headers["content-type"].startswith("text/plain") and "<html" not in r.text
+
+
+def test_shell_has_a_banner_favicon_and_a_theme_switch_hidden_without_scripts(ui):
+    rt, client = ui
+    page = client.get("/").text
+    assert '<header class="sidebar">' in page and "<aside" not in page
+    assert '<button type="button" class="secondary theme-toggle" id="theme-toggle" aria-pressed="false" hidden>' in page
+    assert '<script src="/static/theme.js"></script>' in page and '<script src="/static/app.js" defer></script>' in page
+    r = client.get("/favicon.ico")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/x-icon"

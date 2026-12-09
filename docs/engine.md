@@ -1,7 +1,10 @@
 # New pipeline engine (`src/dentrebair/engine/`)
 
-The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation) is in place;
-no stage logic exists yet. Implementation choices are recorded in D-045.
+The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
+(source and screen), Phase 2 (research and opportunities), Phase 3 (optional playbook) and Phase 4 (verification and
+solutions), Phase 5 (sales assessment, buyer discovery, drafts and review) and Phase 5b (sending, replies and
+outcomes) are in place. Implementation choices are recorded in D-045 to D-053. Only `engine/sending.py` sends, one
+approved email at a time when the operator clicks, and only when live sending is on.
 
 ## Layout
 
@@ -15,7 +18,23 @@ no stage logic exists yet. Implementation choices are recorded in D-045.
 | `tasks.py` | Durable research tasks: idempotent enqueue, leased claims, restart recovery, outcomes. |
 | `untrusted.py` | Screens external text and wraps it as data before it reaches any prompt. |
 | `llm.py` | Structured model calls through the existing OpenRouter gateway, charged to the engine budget. |
-| `providers/` | Interfaces for Places (Apify Maps), Jobs (Apify Indeed), Reviews (DataForSEO) and Search (Exa), plus mocks. Live adapters arrive in Phase 1. |
+| `providers/` | Interfaces for Places (Apify Maps), Jobs (Apify Indeed), Reviews (DataForSEO) and Search (Exa); mocks in `mocks.py`, live adapters in `apify.py`, `dataforseo.py`, `exa.py`. |
+| `registry.yaml`, `registry.py` | Static archetype registry (D-030): 18 industries with Maps search terms, 8 archetypes, and each industry's priority patterns and modules (D-054). Industry assumptions, never company facts. |
+| `identity.py` | Canonical domains, name matching, duplicate and possible-duplicate lookups (AT-10). |
+| `evidence.py` | Evidence records and converters from Maps, Indeed, homepage and reviews. |
+| `sourcing.py` | `source_maps` task (Maps search or place IDs) and CSV import. |
+| `screening.py`, `scoring.py` | `screen` and `screen_followup` tasks; the screening schema, grounding, score, coverage and route. |
+| `research.py`, `opportunities.py` | `research` task; the research output schema, claim and opportunity checks, scoring and merging. |
+| `playbooks.py`, `playbooks.yaml` | Playbook router and `playbook` task; the eleven versioned playbook guidance texts (PB-08 to PB-11 added by D-054). |
+| `intelligence.py`, `intelligence.yaml` | Intelligence taxonomy (D-054): discovery playbooks, diagnostic patterns DP-01 to DP-09, economic modules EM-01 to EM-04, urgency modules UM-01 to UM-03, and the playbook that runs each module. |
+| `verification.py` | `verify` task: selects one opportunity per company, runs the independent verifier and sets the verdict in code. |
+| `solutions.py`, `economics.py` | `solution` task: solution engineering, option comparison, registry checks; economics computed by code. |
+| `sales.py` | Desire, Urgency and Trust, readiness gates (L1 to L3), ranking and FR-08 metrics. Code only, no model call. |
+| `buyers.py` | `buyer` task: company pages and one search, people checked against their sources and anchored to the company, email verification. |
+| `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search). |
+| `drafts.py` | `draft` task, the text checks (AT-43), and review: edit, recipient, approve, reject, CSV export. |
+| `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -30,6 +49,425 @@ The new tables are:
 `budget_ledger` gains engine columns. Engine rows have `scope='engine'` and an `entry` of `reserve`, `release` or
 `actual`, so `SUM(amount)` is always committed spend plus open reservations.
 
+## Tables (migration 013)
+
+- `engine_companies` gains the company record (website, phone, address, city, coordinates, Maps categories, the stored
+  Maps record), the inferred industry and archetypes, and `identity_status` (`confirmed` or `needs_review`).
+- `engine_evidence`: one row per stored excerpt, with source type, URL, publisher, date, retrieval status and a content
+  hash. Reviews keep date, rating and text only.
+- `engine_company_assessments`: versioned screening results with per-dimension scores, the computed score and
+  coverage, the route and notes on anything that could not be collected.
+
+## Source and screen (Phase 1)
+
+1. **Source.** `dentrebair engine source --term "freight forwarder" --city Dubai --country AE --max 5` creates and
+   starts a campaign and queues a Maps search, which is charged to the sourcing pool (about $0.008 per place).
+   `dentrebair engine import FILE --campaign ID` takes a CSV with name and country plus either a place ID or a website
+   whose domain resolves.
+   - Duplicates (same place ID or domain) are linked to the campaign, not created again.
+   - Possible duplicates (same phone, or similar name in the same city) are created as `needs_review` and not screened.
+2. **Screen.** `dentrebair engine work` runs the queue. For each new company the `screen` task collects:
+   - jobs from Indeed, keeping only postings whose employer and location match;
+   - the homepage, where a failed fetch stores nothing;
+   - the lowest-rated Google reviews, only when the company has 10 or more reviews including a 1 or 2 star;
+   - Trustpilot reviews by domain.
+
+   It then makes one model call (`prompts/engine_screening.md`). Screening makes no web search.
+3. **Decide (code).** Each dimension score must cite evidence. Momentum counts only with evidence dated in the last
+   90 days. The score is normalised over the known weights (V20, C20, M15).
+   - Score 60 or more, with viability and complexity known: the company becomes `screened` (research next).
+   - Score below 60: rejected, `deprioritised`.
+   - Viability or complexity unknown, with a cited promising signal: one targeted search in a `screen_followup` task
+     (research stage), then screened again. If still unknown, the company goes to `monitor` with a review date 90
+     days out.
+   - Viability or complexity unknown, with no signal: rejected, `insufficient_evidence`.
+   - Listed as permanently closed: rejected, `inactive`.
+4. `dentrebair engine status` shows spend by stage, task counts and each company's route and score.
+
+Provider credentials: `APIFY_TOKEN`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD`, plus the existing `OPENROUTER_API_KEY`
+and `SEARCH_API_KEY` (Exa). A provider without credentials is left out, and the data it would supply is recorded as
+unknown.
+
+## Research and opportunities (Phase 2)
+
+A company routed to research gets a `research` task automatically. For companies screened before Phase 2, run
+`dentrebair engine research --campaign ID`.
+A failed research task is final; `dentrebair engine research --campaign ID --retry-failed` gives each still-screened
+company whose latest research failed a new task under a new key, keeping the failed one as history.
+
+1. **Revalidate.** Job postings (14 days), reviews (30 days) and the homepage (90 days) past their freshness period
+   are collected again. Old rows are kept as history; if collecting again fails, the stale rows are not used.
+2. **Plan.** One small model call picks 3–4 priority lenses and decides whether searches are needed. When the
+   evidence is enough, no search is made.
+3. **Search.** At most 2 searches, capped by the research ceiling and the company's 6 searches. A result counts
+   only if it ties to the company's domain, city, address or phone. Each page is stored once under a normalised URL.
+4. **Analyse.** One model call returns claims, opportunities and graded gaps. Code then:
+   - drops claims whose quotes are not in the cited source;
+   - sets each claim's basis and caps its classification (hiring, reviews, third-party pages, industry
+     assumptions, contradictions);
+   - drops opportunities with no company evidence behind their current state;
+   - scores each opportunity on its own and merges duplicates.
+5. **Record.** Claims (`engine_claims`, `engine_claim_evidence`), opportunities (`engine_opportunities`,
+   `engine_opportunity_claims`), gaps (`engine_intelligence_gaps`) and the run (`engine_company_research`) are written
+   in one transaction. With opportunities the company becomes `researched`. With none it goes to `monitor`, with the
+   closest weak signal and the reason ("nothing solid").
+
+`dentrebair engine status` lists each company's opportunities with score, coverage and enrichment eligibility.
+
+## Optional playbook (Phase 3)
+
+Code chooses the playbook. The model can only recommend one; the recommendation is stored in
+`engine_opportunities.recommended_playbook` and has no effect. Routing runs after research, and again whenever
+the operator marks an exception.
+
+**Gap kinds (D-048).** Each gap has a `kind`. The routing table in `engine.playbooks.routing` sends:
+
+| Gap kind | Playbook |
+|---|---|
+| problem_awareness | PB-01 |
+| recent_change | PB-02 |
+| deadline | PB-06 |
+| root_cause | PB-03 |
+| proof_of_capability | PB-04 |
+| revenue_impact | PB-05 |
+| economic_justification | PB-07 |
+
+Other kinds go to no playbook. A private gap is stored as `validation_required` with no search query.
+
+**Which opportunity.** Candidates are tried in this order:
+1. enrichment-eligible opportunities;
+2. operator exceptions: `dentrebair engine exception --opportunity ID --reason "..."`;
+3. automatically, the best below-threshold opportunity with an open, critical, public gap. It is marked as an
+   engine exception and needs human review before outreach.
+
+**Which playbook.** Gaps must be critical or material, open, of a routable kind, without a fresh run (30 days),
+and within budget. They are grouped by playbook, and the groups are ranked by most severe gap, then more critical
+gaps, then more material gaps, then lower estimated cost, then the fixed order. One activation per company per
+campaign; a second request is refused.
+
+**The `playbook` task.**
+- PB-01, PB-02 and PB-06 search up to 2 times, using the queries research proposed. Results are grounded as in
+  research.
+- PB-03, PB-04, PB-05 and PB-07 analyse stored evidence with no searches.
+- One model call returns findings tied to the gap labels.
+
+Code then checks the output:
+- It rejects a run whose playbook or opportunity ID doesn't match.
+- Findings about other things are queued in `engine_unrelated_signals`.
+- Findings are grounded like research claims.
+- A gap is resolved only by a grounded, company-evidenced finding that is not a hypothesis. A deadline also needs
+  an official or company source.
+- If only the company can answer, the task ends `needs_private_info` and the gaps become `validation_required`.
+
+Runs are stored in `engine_playbook_runs` with the version, the prompt hash, cost and duration. Findings go to
+`engine_claims` with the `playbook` role.
+
+## Verification and solutions (Phase 4)
+
+**Which opportunity.** One per company per campaign: the one a playbook enriched, else the best enrichment-eligible
+one, else the best operator exception. Verification is queued when the playbook finishes, or straight after research
+when no playbook ran. `dentrebair engine verify --campaign ID` queues any that were missed.
+
+**Verify.** The verifier is a different model family (`models.verifier`: DeepSeek V4.1 Flash, then GPT-5.6 Terra).
+It sees the opportunity's claims with their quotes and excerpts, plus at most one search for an existing solution
+or contradiction. It reports; code decides:
+
+| Finding | Result |
+|---|---|
+| Adequate existing solution, with a quote | rejected (`adequate_solution`) |
+| Core claim disproved (judged contradicted, and a grounded quote names it), no core claim confirmed | rejected (`contradicted`) |
+| The verifier says contradicted, with a grounded quote | rejected (`contradicted`) |
+| A verified company statement, or two confirmed claims from different evidence | supported |
+| One confirmed claim | validation-first |
+| Nothing confirmed | insufficient evidence: monitor |
+
+A disproved core claim while other core claims stand confirmed, any other contradiction, and doubtful feasibility
+cap the result at validation-first. Finding no contradiction is never proof. Claims judged unsupported, overstated or
+contradicted stop being usable in outreach.
+
+**Model calls.** Engine prompts end with the output model's field limits (generated from its schema), because the
+provider grammar has them removed. `models.reasoning_params` sets OpenRouter's `reasoning` per tier; the verifier
+uses effort low, as DeepSeek otherwise can spend all of `max_tokens` reasoning and return nothing (D-050).
+
+**Solution.** For supported and validation-first opportunities. One model call works through question, delete,
+simplify, accelerate, automate, and compares no change, process redesign, existing software, conventional automation
+and AI. Code recommends the simplest option judged sufficient. Capabilities are not limited to Dentrebair's listed
+services; any other is kept and marked unlisted (D-051). Proof is only case studies and guides that exist in the
+registry, cited with their links and chosen for relevance; everything else is labelled proposed.
+
+**Economics.** The model gives inputs only (low, base, high or unknown), each evidenced by a claim that states the
+number or marked as an assumption. Code computes cash savings, time saved and its value (not cash), revenue recovery,
+running costs, net cash and payback. Payback needs the implementation cost in `engine.solutions.implementation_cost_usd`,
+which is unset until the operator gives a price.
+
+## Sales assessment, buyers and drafts (Phase 5)
+
+**Order.** A solved opportunity (recommended option other than no change) queues buyer discovery, which queues the
+draft. `dentrebair engine outreach --campaign ID` queues any that were missed.
+
+**Buyer.** Sources are up to two of the company's own pages (`engine.buyers.page_paths`: team, about, contact),
+fetched without search cost, plus the stored homepage and at most one search. One light-tier model call names people
+with roles. Code keeps a person only when:
+- the quote naming them is in the cited source, and so is their role;
+- something other than the name ties them to the company: the company's own site, a company-domain email in the
+  source, or a LinkedIn or XING profile naming the company (AT-62);
+- any email is written in the source and is on the company's domain (AT-42).
+
+The buyer is the person who owns the outcome. A founder or chief executive is chosen only when nobody else does.
+
+**Email.** Reacher checks a published address, or tries common patterns, through a local SMTP check. Only an
+address the mail server accepts (VALID) is verified. Catch-all, unknown and unverified results are stored with their
+status but never used as the recipient (AT-41). Without a verified address the opportunity is contact-pending and the
+draft is still written (AT-40). Tests and scripts never make SMTP checks: only the CLI passes the verifier.
+
+**ReachHunt, the third way** (D-062, `email_lookup.py`). Only when the published address and Reacher's patterns both got
+a real answer and neither was confirmed. "Could not connect to the mail server" (outbound port 25 blocked) is not an
+answer, so ReachHunt is not paid for it; run `dentrebair engine emails --retry` once Reacher can reach mail servers.
+ReachHunt's free people search must find exactly one member whose company website is the company's domain and whose
+first name matches. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
+ReachHunt searches for the email (20,000 credits if found). Only a valid address on the company's domain becomes the
+recipient, as a new draft version; an operator-entered recipient is never replaced. `dentrebair engine emails` moves
+each open lookup one step (`engine work` does too when its queue empties), at most `engine.buyers.reachhunt.max_lookups_per_day` new ones a day.
+
+**Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
+absent or unknown. Readiness follows the evidence gates:
+
+| Level | Needs (and every gate below it) |
+|---|---|
+| L1 | Identity confirmed; a usable company-specific claim; a verified open opportunity; a buyer role for its category; a change that is needed and feasible |
+| L2 | Verdict supported; an outcome; the recommended option judged sufficient; a trust item; verification done |
+| L3 | Evidence quality 8+; ROI computed by code; evidenced urgency; registry proof; a buyer who owns the outcome |
+
+The gates the next level still needs are stored in `readiness_notes`. Until the implementation price is set, ROI is
+never computed, so L3 is not reachable. With no level, no draft is written.
+
+**Draft.** One model call, framed by the level: L1 is a question, L2 a value proposition kept apart from hypotheses,
+L3 a direct proposal. Code checks every version, the model's and the operator's:
+- at most 80 words in the body;
+- only approved claims (confirmed, outreach-eligible, company-specific), and at least one;
+- every number in the subject and body appears in a cited claim or in the cited proof's verbatim figures;
+- links only to the cited proof;
+- no urgency words without evidenced urgency, and no ROI or guarantee words without computed ROI;
+- never a review source, rating or review count (`outreach.source_terms`, except words in the company's own name):
+  "customers mention …" is the observation (D-057);
+- short paragraphs separated by blank lines, none over `outreach.max_paragraph_words` (40) words (D-057).
+
+The email is rendered at most 600px wide with spaced paragraphs, and bare URLs become links (D-057).
+
+**Redraft** (D-057): `dentrebair engine redraft <draft_id>…` (or the Redraft button) queues a fresh model version; `dentrebair engine work` runs it. It becomes the next version of the same draft, keeps the recipient, voids any approval and runs every check again; a redraft that fails the checks leaves the draft as it was. Rejected and sent drafts cannot be redrafted.
+
+**Workflow image** (D-058, D-059): once a draft exists, the `image` task plans a Before -> Turn -> After story (a heading of
+at most 4 words, a before scene from one approved claim, 3 icon steps, an after scene, 2-3 benefit tiles, at most 28
+words). Code checks the plan: a claim's number only on the before scene as today's state, a benefit figure only if the
+proposed process states it, no review sources, a human step, the automated style only for software solutions. It fills
+`prompts/engine_image.md`, generates the image, stamps the logo strip and has a vision model of another family review it
+(at most 2 generations per task, 6 per draft, about $0.065 per attempt with its review, from the company budget; a
+generation starts only when the company has room for it and its review). Code also fails any transcribed text that is
+not an approved string; out of OpenRouter credits stops the task at once. The plan also picks the dentrebair.com page the
+image opens (D-060: a page, case study or guide from `capabilities.yaml` about the same problem or the prospect's
+industry; no match, no link; the operator can change or remove it). A passed image becomes the
+draft's next version and is part of the approved hash; a new image voids an approval. Approval needs a reviewed image or
+the operator's "Send without an image". The worker only makes images when the CLI gives it the generator
+(`dentrebair engine work` does); `dentrebair engine image <draft_id>…` queues one for existing drafts.
+
+A model draft that fails is retried, then the task fails with nothing stored. An edit that fails leaves the draft
+blocked: it can be edited again but not approved.
+
+**Review** at `/engine` (ranked companies, metrics, CSV export) and `/engine/opportunities/{id}` (the draft as it
+would be sent, its checks, the review form, the assessment, the people found, and claims with their sources).
+- Approval binds the SHA-256 of recipient, subject and body.
+- An edit or a recipient change makes a new version, voids the approval and returns the opportunity to ready for
+  review (AT-44).
+- The operator may enter an address they know. It is stored and shown as operator-supplied, never as verified.
+- Suppression, claim validity and the verdict are rechecked at approval and at export.
+- Reject closes the opportunity as `operator_rejected`.
+
+**Export.** A CSV of approved drafts whose approval matches their current content. Cells starting with `=`, `+`, `-`
+or `@` are escaped. Excluded drafts are counted in the `X-Excluded-Drafts` header, with reasons in the audit log.
+
+**Ranking** (`dentrebair engine rank --campaign ID`). Companies with evidence from the last 30 days come first. Then
+0.7 × best verified opportunity + 0.2 × screening score + 0.1 × buyer access (100 for a usable address, 50 for a
+named buyer without one, 0 when nobody was found), over the known parts, with coverage shown. Ties go to the company
+with more other open opportunities.
+
+## Sending, replies and outcomes (Phase 5b)
+
+`engine/sending.py` sends an approved draft through the legacy Hostinger path (D-053). It reuses:
+- the shared `outbox` ledger, where a row is either a legacy message or an engine draft;
+- the mailbox counters, so the per-mailbox (20) and global (60) daily limits cover both pipelines;
+- the transport behind the `execution` tool principal, the renderer, the unsubscribe footer, suppression, the
+  jurisdiction table, the controls attestation and the emergency stop.
+
+**Send step.** On `/engine/opportunities/{id}`, once the draft is approved, the page shows the email exactly as it
+will leave: sender mailbox, recipient, subject, body, signature and footer. The button carries a hash of that email,
+and the server refuses the send if anything changed since the page was opened. There is no batch, schedule or
+follow-up (D-027).
+
+**Mailbox.** A person keeps the mailbox that first wrote to them (`engine_contacts.mailbox_id`). New people rotate
+across the authorised, active mailboxes, sharing the rotation with the legacy pipeline.
+
+**Checks at send time,** all of which must pass:
+- the approval matches the stored content, and the draft still passes its text, claim and verdict checks;
+- the opportunity is `approved`;
+- the recipient is verified or operator-supplied, and is not a fixture contact on a live send;
+- a typed address, or a verified one older than `engine.sending.verified_max_age_days`, gets the free Reacher check
+  before a live send; an address the server rejects is refused, and without Reacher (`EMAIL_FINDER=reacher`) a typed
+  address cannot go out live;
+- suppression of the address and its domain;
+- the email is the one shown;
+- the mailbox, global and campaign limits (`engine.sending.campaign_daily_limit`);
+- the mailbox is authorised, active and passed a health check in the last 24 hours (live only);
+- no emergency stop; for live sends, `LIVE_SENDING_ENABLED=true`, a live transport and a recent controls attestation;
+- not a duplicate: this draft already sent, the address already emailed by either pipeline, or someone at the company
+  emailed within `engine.sending.company_gap_days`;
+- the country rule: `block` refuses, `review` needs the operator's tick; the footer names the sender and the opt-out,
+  and a live send needs `SENDER_POSTAL_ADDRESS`.
+
+**Outcomes of a send.** The protocol is the legacy one:
+- Accepted: the draft becomes `sent` and never changes again, the approval is consumed, and the opportunity moves to
+  `sent`.
+- Definite failure: the slot is released.
+- Timeout or 5xx: the send is `UNCERTAIN`, and nothing is retried until `dentrebair poll` (or the worker) searches the
+  Sent folder. If a copy is found, the send counts as accepted. If none is found after the grace period, it becomes a
+  retryable failure and the approval is active again.
+- Live sending off: the send is recorded as a dry run and nothing is called.
+
+"I sent it myself" records that the operator sent the approved version from their own mail (for example from the CSV).
+
+**Replies.** `dentrebair poll` and the worker match replies, bounces and opt-outs to engine emails as well. A hard bounce
+or an opt-out suppresses the address. A reply is labelled by the existing reply classifier and listed on the
+opportunity page with a suggested outcome. Nothing is recorded automatically.
+
+**Outcomes (FR-13).** The operator records one of: no response, positive response, problem confirmed or denied,
+already solved, no budget, wrong contact, later timing, meeting, pilot, closed deal, opted out or bounced. The first
+outcome closes the opportunity (`sent → closed`); later ones are added to its history.
+
+## Intelligence mapping (D-054)
+
+The PRD amendment `docs/prd-amendment-playbooks-v2.md` adds a taxonomy on top of the playbooks. **Mapping is not
+execution**: an opportunity can map many patterns and modules, research stays one model call with no extra
+searches, and at most one playbook runs per company, for a critical or material public gap (D-049 unchanged).
+
+**IDs.** PB-01 to PB-07 keep their IDs, versions and history. The amendment's IDs are tags:
+
+| Amendment | Runs as | Searches |
+|---|---|---|
+| Explicit Problem, Trigger-Based, Diagnostic-Based, Value-First | PB-01, PB-02, PB-03, PB-04 | PB-01, PB-02 only |
+| EM-01 Revenue leakage | PB-05 | no |
+| EM-02 Economic flow mapping | PB-08 (new) | no |
+| EM-03 Substitute the substitute | PB-09 (new) | no |
+| EM-04 Stranded assets | PB-10 (new) | no |
+| UM-01 Contract renewal | PB-11 (new) | at most 2 |
+| UM-02 Economic breakpoint | PB-07 | no |
+| UM-03 Deadline-driven | PB-06 | at most 2 |
+| DP-01 to DP-09 | never run on their own; given to a PB-03 run | — |
+
+**Industry priorities.** `registry.yaml` stores the amendment's industry table under each industry's `intelligence`
+(a test checks it against the amendment document). Research receives them as one labelled line: an assumption about
+the industry that company evidence overrides. Industries without the block have no priorities.
+
+**What an opportunity stores** (migration `019_engine_intelligence.sql`):
+
+| Column | Content | Rule |
+|---|---|---|
+| `outcomes` | 1-3 of revenue improvement, cost optimization, capacity expansion, capability expansion, risk reduction, asset utilization | required in the research output; FR-05 `category` is kept |
+| `discovery` | PB-01, PB-02 or PB-03 with the claims that show it | dropped without surviving company evidence |
+| `mappings` | module, kind (pattern, economic, urgency), basis, claims, reason | `evidence` when it cites surviving company-evidenced claims; `industry_prior` when it cites none but the industry lists it; otherwise dropped. Evidence first. |
+| `intervention` | one of the seven value-first types, with a note, always `proposed` | a case study needs one in `capabilities.yaml` |
+
+Opportunities with the same process and constraint and a shared outcome are merged; mappings are combined, evidence
+winning over a prior. Rows stored before 019 keep empty values and still render.
+
+**Routing.** Four gap kinds were added: `economic_bottleneck` → PB-08, `existing_expenditure` → PB-09,
+`underutilized_resources` → PB-10, `purchasing_window` → PB-11. A purchasing window, like a deadline, is resolved
+only by an official or company source. PB-03 (version 1.1.0) receives the opportunity's mapped patterns, labelled
+evidence or industry prior; they are part of the stored prompt hash.
+
+**Provisional Desire, Urgency and Trust.** Unverified opportunities get an assessment computed by code
+(`sales.provisional`) from their research record, shown as provisional and never used in outreach. Urgency is at
+best "indicated, not verified" (an urgency dimension or urgency module citing company evidence); trust is at best a
+proposed intervention. The verified opportunity keeps the full assessment and readiness L1-L3.
+
+**Compact research output (D-055).** The provider compiles the response schema into a grammar and refuses it when it
+is too large ("compiled grammar is too large"). Nested object arrays are what push it over: the research schema had
+been refused on every call since Phase 2 (the gateway then retried without a schema), and D-054's additions made the
+schema-free retry fail too. Research therefore returns the per-opportunity detail as short strings that code parses
+and checks:
+
+| Field | Format | Code check |
+|---|---|---|
+| `dimensions` | `evidence_quality: 8 \| C1, C2 \| rationale` | unknown dimension ignored; score outside 0-10 or unreadable is unknown, with a note; missing is unknown; a repeat keeps the first |
+| `discovery` | `PB-01: C1, C4` | ID must be PB-01..03; claims must survive grounding |
+| `mappings` | `DP-08: C2, C5`, or `DP-07` with no claims | as in the table above |
+| `intervention` | `sample_workflow: short note` | one of the seven types |
+| `outcomes` | `capacity_expansion` | values outside the six are dropped, with a note |
+
+What is stored is unchanged. The prompt is `engine_research.md` v4. Test gateways cannot detect a grammar refusal, so
+a schema change to a model output should get one live check (a tiny call, well under $0.001).
+
+**Request deadline.** httpx's read timeout restarts whenever bytes arrive, and OpenRouter sends keep-alive bytes, so a
+call could run for 13 minutes in the pilot. The OpenRouter client now reads the response in chunks and abandons it after
+`deadline_s` (300 s) overall. That error is not retried by the client; the gateway moves on to the next model.
+
+**Opportunity page.** Shows outcomes, how the opportunity was found, the proposed value-first step, each mapped
+module with its basis and whether it ran, the playbooks that actually ran, and the company's other opportunities
+with their (provisional) Desire, Urgency and Trust.
+
+## Selection, reassessment and economic levels (D-056)
+
+**Model call log.** Every model attempt an engine task makes is a row in `engine_model_calls`: stage, worker, model
+asked for and used, prompt version, schema name and SHA-256, response format asked for and used, whether it fell back
+to no schema and why, attempt and escalation level, outcome (`valid`, `invalid_output`, `provider_error`), validation
+errors, provider error, tokens, cost and latency. No prompt or response text is stored. Example:
+
+```sql
+SELECT worker, model_used, format_used, fallback, outcome, cost_usd FROM engine_model_calls WHERE task_id = '…';
+```
+
+**Live contract tests.** `DENTREBAIR_LIVE_TESTS=1 .venv/bin/python -m pytest tests/test_live_contracts.py -rs` sends
+each engine output schema to every model of its stage's tier with a tiny prompt; the run prints what it spent and stops
+at `live_tests.max_usd` ($0.01). Run it after changing an output model, a tier or the provider preferences. Off by default.
+
+**Dimensions.** The research prompt (v5) defines each scoring dimension from this consultancy's side, about the
+company's own operations. Urgency is the company's own dated reason to change; a deadline its clients face is demand for
+the service it sells. Trust potential is how readily we could earn its trust, not its reputation.
+
+**Selection audit.** `engine_opportunity_selections` holds one row each time code picks an opportunity (playbook
+routing, verification, reassessment): every opportunity of the company with score, coverage, usable company evidence
+and mapped modules, which one was picked, and why each was picked or passed over. The opportunity page shows it under
+"Why this opportunity".
+
+**Playbook effectiveness.** A run records why it was selected, its question, findings, resolved and remaining gaps,
+why a gap stayed open (`not_public`, `official_source_silent`, `wrong_playbook`, `question_mismatch`,
+`insufficient_findings`, `needs_private_info`, or `unstated`), the opportunity score before and after, and its cost.
+Findings are information; only `resolved_gaps` counts as a gap resolved. The playbook may rescore dimensions its
+findings change: lowering is always allowed, raising needs a grounded finding of the same run.
+
+**Reassessment.** A playbook earns its opportunity a verification, not outreach. After verification:
+
+| Verification result | What happens |
+|---|---|
+| supported, no grounded existing solution | the opportunity goes on to solution engineering |
+| weakened (verdict below supported, or a grounded adequate or partial existing solution) | look for an unverified alternative with at least as much usable company evidence and a score at most 5 points lower (`verification.reassessment`) |
+| such an alternative exists | it gets one replacement verification (inside the verification budget, no playbook); the stronger verdict, then more evidence, then the higher score goes on; a tie keeps the original |
+| none exists | the original goes on if its verdict allows it |
+
+No further research is bought. Company ranking prefers the opportunity that reached solution engineering.
+
+**Economic levels.** On every solution, `economics.level`:
+
+| Level | Meaning | Where it can appear |
+|---|---|---|
+| E1 | a qualitative statement of value citing usable claims | the operator page; the draft gets the sentence, without figures |
+| E2 | low, base and high scenarios computed by code, some inputs labelled assumptions | operator page only |
+| E3 | a return computed from verified inputs and the operator's implementation price | readiness L3 and return wording |
+
+Missing financial inputs block the return figure, never the qualitative statement.
+
+**Buyers.** The model rates each person's closeness (1-5) to the process the opportunity changes. Code picks an owner
+of the outcome first, otherwise the closest adjacent role, a founder or chief executive only when no one else
+qualifies, and stores the reason.
+
 ## Budgets
 
 Each campaign has two money pools:
@@ -38,6 +476,9 @@ Each campaign has two money pools:
 
 Within the research pool, each company gets $0.25 and 6 web searches. Each stage also has a per-company search
 ceiling: screening 0, research 2, playbook 2, verification 1, buyer 1.
+
+$0.05 of each company's money is held back for verification and buyer discovery; the optional playbook stage
+cannot spend it (AT-54).
 
 A reservation is checked in this order: pool, company money, company searches, then the stage ceiling. Because the
 global limits come first, they win over stage ceilings.
@@ -79,5 +520,23 @@ inside the gateway (`models.max_validation_retries`), then the task ends `failed
 - the state guards;
 - strict-schema behaviour;
 - concurrent reservations.
+
+`tests/test_engine_screening.py` covers acceptance tests AT-01 to AT-11, AT-65 to AT-70 and AT-72. The Apify and
+DataForSEO adapters run against `httpx.MockTransport` with response shapes taken from real responses sampled on
+2026-12-08.
+
+`tests/test_engine_research.py` covers AT-12 to AT-21, AT-61, AT-63 and AT-64.
+
+`tests/test_engine_playbooks.py` covers AT-22 to AT-30, AT-54, AT-59, AT-60 and the D-048 exceptions.
+
+`tests/test_engine_verification.py` covers AT-31 to AT-37: verdict rules, the verification and solution tasks,
+economics and the registry.
+
+`tests/test_engine_outreach.py` covers AT-38 to AT-44 and AT-62: readiness gates, buyer checks, email status, draft
+checks, review, suppression rechecks, export, ranking, metrics and the review pages.
+
+`tests/test_engine_sending.py` covers Phase 5b: the send-time checks, dry run and live, reconciliation, the limits
+and duplicates shared with the legacy pipeline, typed addresses, replies, bounces, opt-outs, outcomes and the send
+step on the page. The mailbox is a simulated one (`tests/helpers.py` `FakeTransport`); nothing is sent.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

@@ -1,0 +1,48 @@
+// Two behaviours on top of server-rendered pages; everything still works without scripts.
+
+// Dark mode switch. The button stays hidden when scripts are off, because then it could do nothing.
+(function () {
+  var btn = document.getElementById("theme-toggle");
+  if (!btn) return;
+  var root = document.documentElement, system = window.matchMedia("(prefers-color-scheme: dark)");
+  function dark() { return root.dataset.theme ? root.dataset.theme === "dark" : system.matches; }
+  function show() { btn.setAttribute("aria-pressed", String(dark())); }
+  btn.hidden = false;
+  show();
+  system.addEventListener("change", show);
+  btn.addEventListener("click", function () {
+    var next = dark() ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch (e) {}
+    show();
+  });
+})();
+
+// Busy state: once a form is sent, its button says it is working and a second click is ignored, so a slow action
+// (a playbook preview takes about a minute) is never run, or paid for, twice.
+(function () {
+  var note = document.getElementById("busy-note");
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (form.dataset.busy) { e.preventDefault(); return; }
+    form.dataset.busy = "1";
+    var used = e.submitter;
+    form.querySelectorAll("button").forEach(function (b) {
+      b.setAttribute("aria-disabled", "true");
+      if (b === used) { b.setAttribute("aria-busy", "true"); b.dataset.label = b.textContent; b.textContent = "Working…"; }
+    });
+    if (note) note.textContent = "Working on it. The page updates when it is done.";
+  });
+  // Coming back with the browser's Back button restores a page from memory: make its forms usable again.
+  window.addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    document.querySelectorAll("form[data-busy]").forEach(function (form) {
+      delete form.dataset.busy;
+      form.querySelectorAll("button").forEach(function (b) {
+        b.removeAttribute("aria-disabled"); b.removeAttribute("aria-busy");
+        if (b.dataset.label) b.textContent = b.dataset.label;
+      });
+    });
+    if (note) note.textContent = "";
+  });
+})();
