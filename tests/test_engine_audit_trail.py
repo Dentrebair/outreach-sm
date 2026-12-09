@@ -229,6 +229,24 @@ def test_a_weakened_opportunity_is_replaced_by_a_stronger_existing_one(db, reass
     assert db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE company_id=%s AND kind='playbook'", (co,))["n"] == 0
 
 
+def test_ranking_follows_the_latest_reassessment_even_when_both_were_solved(db, reassess_flow):
+    # opportunities solved before reassessment existed (KGRN, 2026-12-09) both have solutions; the latest pick leads
+    rt, cid, co, llm = reassess_flow({"Opportunity 1": "supported", "Opportunity 2": "supported"})
+    work(db, rt, {"verify"})
+    work(db, rt, {"solution"})
+    o2 = db.one("SELECT id FROM engine_opportunities WHERE company_id=%s AND title='Opportunity 2'", (co,))["id"]
+    db.run("UPDATE engine_opportunities SET verdict='supported' WHERE id=%s", (o2,))
+    db.run("INSERT INTO engine_solutions(company_id, campaign_id, opportunity_id, verification_id, current_process, "
+           "proposed_process, outcome, steps, options, recommended, capabilities, design, validation, trust, economics, notes) "
+           "SELECT company_id, campaign_id, %s, verification_id, current_process, proposed_process, outcome, steps, options, "
+           "recommended, capabilities, design, validation, trust, economics, notes FROM engine_solutions WHERE company_id=%s",
+           (o2, co))
+    assert [r["opportunity"] for r in rank(db, cid, rt.cfg, TODAY)] == ["Opportunity 1"]        # higher score
+    selection.record(db, campaign_id=cid, company_id=co, step="reassessment", selected=str(o2), rationale="synthetic",
+                     summary=[], reasons={})
+    assert [r["opportunity"] for r in rank(db, cid, rt.cfg, TODAY)] == ["Opportunity 2"]
+
+
 def test_when_the_replacement_is_weaker_the_original_goes_on(db, reassess_flow):
     rt, cid, co, llm = reassess_flow({"Opportunity 1": "validation_first", "Opportunity 2": "insufficient_evidence"})
     work(db, rt, {"verify"})

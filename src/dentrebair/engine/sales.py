@@ -201,8 +201,11 @@ def rank(db: Database, campaign_id: str, cfg: EngineConfig, today: dt.date) -> l
             continue
         solved = {r["opportunity_id"] for r in db.all("SELECT opportunity_id FROM engine_solutions WHERE opportunity_id = ANY(%s)",
                                                       ([o["id"] for o in verified],))}
-        # D-056: the opportunity reassessment sent to solution engineering leads, whatever its score
-        best = max(verified, key=lambda o: (o["id"] in solved, o["score"] is not None, o["score"] or 0))
+        picked = db.one("SELECT selected_opportunity_id AS id FROM engine_opportunity_selections WHERE company_id=%s "
+                        "AND campaign_id=%s AND step='reassessment' ORDER BY created_at DESC LIMIT 1", (co["id"], campaign_id))
+        # D-056: reassessment's latest pick leads, then the opportunity that reached solution engineering, whatever its score
+        best = max(verified, key=lambda o: (picked is not None and o["id"] == picked["id"], o["id"] in solved,
+                                            o["score"] is not None, o["score"] or 0))
         screen = db.one("SELECT score FROM engine_company_assessments WHERE company_id=%s AND campaign_id=%s "
                         "ORDER BY version DESC LIMIT 1", (co["id"], campaign_id))
         access = buyer_access(db, str(best["id"]))
