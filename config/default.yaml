@@ -332,3 +332,7 @@ engine:
       qualification: 0.2
       buyer_access: 0.1
       recent_days: 30
+  sending:                     # Phase 5b (D-053): one approved draft at a time, started by the operator; no batch, no follow-ups
+    campaign_daily_limit: 20   # engine emails per campaign per sending day; the mailbox (20) and global (60) limits also apply
+    verified_max_age_days: 30  # a VALID address older than this is checked again before a live send
+    company_gap_days: 30       # at most one first email to a company in this many days

@@ -2,8 +2,9 @@
 
 The five-stage pipeline of D-042, built inside the existing Python app (D-044). Phase 0 (foundation), Phase 1
 (source and screen), Phase 2 (research and opportunities), Phase 3 (optional playbook) and Phase 4 (verification and
-solutions) and Phase 5 (sales assessment, buyer discovery, drafts and review) are in place. Implementation choices
-are recorded in D-045 to D-052. Nothing in the engine sends; sending is Phase 5b.
+solutions), Phase 5 (sales assessment, buyer discovery, drafts and review) and Phase 5b (sending, replies and
+outcomes) are in place. Implementation choices are recorded in D-045 to D-053. Only `engine/sending.py` sends, one
+approved email at a time when the operator clicks, and only when live sending is on.
 
 ## Layout
 
@@ -255,6 +256,58 @@ or `@` are escaped. Excluded drafts are counted in the `X-Excluded-Drafts` heade
 named buyer without one, 0 when nobody was found), over the known parts, with coverage shown. Ties go to the company
 with more other open opportunities.
 
+## Sending, replies and outcomes (Phase 5b)
+
+`engine/sending.py` sends an approved draft through the legacy Hostinger path (D-053). It reuses:
+- the shared `outbox` ledger, where a row is either a legacy message or an engine draft;
+- the mailbox counters, so the per-mailbox (20) and global (60) daily limits cover both pipelines;
+- the transport behind the `execution` tool principal, the renderer, the unsubscribe footer, suppression, the
+  jurisdiction table, the controls attestation and the emergency stop.
+
+**Send step.** On `/engine/opportunities/{id}`, once the draft is approved, the page shows the email exactly as it
+will leave: sender mailbox, recipient, subject, body, signature and footer. The button carries a hash of that email,
+and the server refuses the send if anything changed since the page was opened. There is no batch, schedule or
+follow-up (D-027).
+
+**Mailbox.** A person keeps the mailbox that first wrote to them (`engine_contacts.mailbox_id`). New people rotate
+across the authorised, active mailboxes, sharing the rotation with the legacy pipeline.
+
+**Checks at send time,** all of which must pass:
+- the approval matches the stored content, and the draft still passes its text, claim and verdict checks;
+- the opportunity is `approved`;
+- the recipient is verified or operator-supplied, and is not a fixture contact on a live send;
+- a typed address, or a verified one older than `engine.sending.verified_max_age_days`, gets the free Reacher check
+  before a live send; an address the server rejects is refused, and without Reacher (`EMAIL_FINDER=reacher`) a typed
+  address cannot go out live;
+- suppression of the address and its domain;
+- the email is the one shown;
+- the mailbox, global and campaign limits (`engine.sending.campaign_daily_limit`);
+- the mailbox is authorised, active and passed a health check in the last 24 hours (live only);
+- no emergency stop; for live sends, `LIVE_SENDING_ENABLED=true`, a live transport and a recent controls attestation;
+- not a duplicate: this draft already sent, the address already emailed by either pipeline, or someone at the company
+  emailed within `engine.sending.company_gap_days`;
+- the country rule: `block` refuses, `review` needs the operator's tick; the footer names the sender and the opt-out,
+  and a live send needs `SENDER_POSTAL_ADDRESS`.
+
+**Outcomes of a send.** The protocol is the legacy one:
+- Accepted: the draft becomes `sent` and never changes again, the approval is consumed, and the opportunity moves to
+  `sent`.
+- Definite failure: the slot is released.
+- Timeout or 5xx: the send is `UNCERTAIN`, and nothing is retried until `dentrebair poll` (or the worker) searches the
+  Sent folder. If a copy is found, the send counts as accepted. If none is found after the grace period, it becomes a
+  retryable failure and the approval is active again.
+- Live sending off: the send is recorded as a dry run and nothing is called.
+
+"I sent it myself" records that the operator sent the approved version from their own mail (for example from the CSV).
+
+**Replies.** `dentrebair poll` and the worker match replies, bounces and opt-outs to engine emails as well. A hard bounce
+or an opt-out suppresses the address. A reply is labelled by the existing reply classifier and listed on the
+opportunity page with a suggested outcome. Nothing is recorded automatically.
+
+**Outcomes (FR-13).** The operator records one of: no response, positive response, problem confirmed or denied,
+already solved, no budget, wrong contact, later timing, meeting, pilot, closed deal, opted out or bounced. The first
+outcome closes the opportunity (`sent → closed`); later ones are added to its history.
+
 ## Budgets
 
 Each campaign has two money pools:
@@ -321,5 +374,9 @@ economics and the registry.
 
 `tests/test_engine_outreach.py` covers AT-38 to AT-44 and AT-62: readiness gates, buyer checks, email status, draft
 checks, review, suppression rechecks, export, ranking, metrics and the review pages.
+
+`tests/test_engine_sending.py` covers Phase 5b: the send-time checks, dry run and live, reconciliation, the limits
+and duplicates shared with the legacy pipeline, typed addresses, replies, bounces, opt-outs, outcomes and the send
+step on the page. The mailbox is a simulated one (`tests/helpers.py` `FakeTransport`); nothing is sent.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).

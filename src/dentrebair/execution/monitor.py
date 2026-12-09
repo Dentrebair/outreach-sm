@@ -20,6 +20,10 @@ from dentrebair.schemas.outreach import ReplyClassification
 from dentrebair.telemetry.tracing import span
 
 
+def _id(value) -> str | None:
+    return str(value) if value else None
+
+
 class MailboxMonitor:
     def __init__(self, rt):
         self.rt = rt
@@ -75,47 +79,52 @@ class MailboxMonitor:
             source = self.tools.invoke("mail.get_source", {"mailbox_ref": mb["provider_ref"], "folder": msg.folder, "uid": msg.uid}).text
             recipients, hard = parse_bounce(source)
             for rcpt in recipients:
-                ob = self.db.one("SELECT o.id, m.contact_id FROM outbox o JOIN messages m ON m.id=o.message_id WHERE lower(o.recipient)=%s "
-                                 "AND o.mailbox_id=%s AND o.status='ACCEPTED' AND o.dry_run=false ORDER BY o.accepted_at DESC LIMIT 1",
-                                 (rcpt, mb["id"]))
+                ob = self.db.one("SELECT o.id, m.contact_id FROM outbox o LEFT JOIN messages m ON m.id=o.message_id "
+                                 "WHERE lower(o.recipient)=%s AND o.mailbox_id=%s AND o.status='ACCEPTED' AND o.dry_run=false "
+                                 "ORDER BY o.accepted_at DESC LIMIT 1", (rcpt, mb["id"]))
                 if not ob:
                     continue
                 if hard:
                     self.db.run("UPDATE outbox SET status='BOUNCED', updated_at=now() WHERE id=%s", (ob["id"],))
-                    suppress(self.db, reason="HARD_BOUNCE", source="mailbox_monitor", email=rcpt, contact_id=str(ob["contact_id"]))
+                    suppress(self.db, reason="HARD_BOUNCE", source="mailbox_monitor", email=rcpt, contact_id=_id(ob["contact_id"]))
                 self._event(mb, msg, "BOUNCE", ob["id"], ob["contact_id"], "HARD" if hard else "SOFT", {"recipient": rcpt})
             return "bounces"
 
         ob = None
+        # Legacy messages and engine drafts (D-053) share the outbox; an engine row has no legacy message or contact.
         if msg.in_reply_to:
-            ob = self.db.one("SELECT o.id, o.message_id, m.contact_id FROM outbox o JOIN messages m ON m.id=o.message_id "
-                             "WHERE o.provider_message_id=%s AND o.dry_run=false", (msg.in_reply_to,))
+            ob = self.db.one("SELECT o.id, o.message_id, o.engine_draft_id, m.contact_id FROM outbox o LEFT JOIN messages m "
+                             "ON m.id=o.message_id WHERE o.provider_message_id=%s AND o.dry_run=false", (msg.in_reply_to,))
         if ob is None and msg.from_address:
-            ob = self.db.one("SELECT o.id, o.message_id, m.contact_id FROM outbox o JOIN messages m ON m.id=o.message_id "
-                             "WHERE lower(o.recipient)=%s AND o.mailbox_id=%s AND o.status IN ('ACCEPTED','UNCERTAIN') AND o.dry_run=false "
-                             "ORDER BY o.accepted_at DESC NULLS LAST LIMIT 1", (msg.from_address.lower(), mb["id"]))
+            ob = self.db.one("SELECT o.id, o.message_id, o.engine_draft_id, m.contact_id FROM outbox o LEFT JOIN messages m "
+                             "ON m.id=o.message_id WHERE lower(o.recipient)=%s AND o.mailbox_id=%s AND o.status IN ('ACCEPTED','UNCERTAIN') "
+                             "AND o.dry_run=false ORDER BY o.accepted_at DESC NULLS LAST LIMIT 1", (msg.from_address.lower(), mb["id"]))
         if ob is None:
             self._event(mb, msg, "UNMATCHED")
             return "unmatched"
 
         text = self.tools.invoke("mail.get_text", {"mailbox_ref": mb["provider_ref"], "folder": msg.folder, "uid": msg.uid}).text
         if is_opt_out(text):
-            suppress(self.db, reason="OPT_OUT", source="reply", email=msg.from_address, contact_id=str(ob["contact_id"]))
+            suppress(self.db, reason="OPT_OUT", source="reply", email=msg.from_address, contact_id=_id(ob["contact_id"]))
             self._event(mb, msg, "OPT_OUT", ob["id"], ob["contact_id"], "OPT_OUT")
-            self._feedback(ob, "REPLY_OPT_OUT", None)
+            if ob["message_id"]:
+                self._feedback(ob, "REPLY_OPT_OUT", None)
             return "opt_outs"
 
-        label, summary = "UNCLASSIFIED", None
+        label, summary, meeting = "UNCLASSIFIED", None, False
         if self.rt.llm is not None:
             try:
                 screened = screen(text[:4000]).text
                 res = run_worker(self.rt, "reply_classifier", wrap_untrusted("R1", "mailbox reply", screened), ReplyClassification, None)
-                label, summary = res.output.label.value, res.output.summary
+                label, summary, meeting = res.output.label.value, res.output.summary, res.output.meeting_requested
                 if res.output.label.value == "OPT_OUT":
-                    suppress(self.db, reason="OPT_OUT", source="reply_classifier", email=msg.from_address, contact_id=str(ob["contact_id"]))
+                    suppress(self.db, reason="OPT_OUT", source="reply_classifier", email=msg.from_address, contact_id=_id(ob["contact_id"]))
             except WorkerFailed:
                 pass
-        if self._event(mb, msg, "REPLY", ob["id"], ob["contact_id"], label, {"summary": summary}):
+        is_new = self._event(mb, msg, "REPLY", ob["id"], ob["contact_id"], label, {"summary": summary, "meeting_requested": meeting})
+        if is_new and not ob["message_id"]:     # an engine email: the reply waits on the opportunity page for the operator
+            return "replies"
+        if is_new:
             self.db.run("UPDATE threads SET status='REPLIED' WHERE id=(SELECT thread_id FROM messages WHERE id=%s)", (ob["message_id"],))
             self._feedback(ob, f"REPLY_{label}", summary)
             p = self.db.one("SELECT o.prospect_id, p.state FROM messages m JOIN opportunities o ON o.id=m.opportunity_id "

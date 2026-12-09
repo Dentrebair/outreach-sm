@@ -474,14 +474,69 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         if draft:
             ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
                        versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
-                       checks=dr.problems(db, engine_cfg(), draft) if draft["status"] != "rejected" else [],
+                       checks=dr.problems(db, engine_cfg(), draft) if draft["status"] not in ("rejected", "sent") else [],
                        recipient_problem=dr.recipient_problem(db, draft))
+            ctx.update(engine_send_context(db, draft, opp))
         return render(request, "engine_opportunity.html", **ctx)
+
+    def engine_send_context(db, draft: dict, opp: dict) -> dict:
+        """Phase 5b (D-053): the email exactly as it would leave, the send record, replies and outcomes."""
+        from dentrebair.engine.enums import Outcome
+        from dentrebair.engine.sending import EngineSender, SendError, events_for, suggested_outcome
+        out = dict(preview=None, preview_error=None, sends=[], events=[], outcomes=[], outcome_choices=[o.value for o in Outcome],
+                   suggestion=None)
+        did = str(draft["id"])
+        if draft["status"] == "approved" and opp["state"] == "approved":
+            try:
+                out["preview"] = EngineSender(runtime(), engine_cfg()).preview(did)
+            except SendError as exc:
+                out["preview_error"] = str(exc)
+        out["sends"] = db.all("SELECT o.*, mb.address AS mailbox FROM outbox o JOIN mailboxes mb ON mb.id=o.mailbox_id "
+                              "WHERE o.engine_draft_id=%s ORDER BY o.created_at", (did,))
+        out["events"] = [dict(e, suggested=suggested_outcome(e)) for e in events_for(db, did)]
+        out["outcomes"] = db.all("SELECT * FROM engine_outcomes WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
+        out["suggestion"] = next((e["suggested"] for e in reversed(out["events"]) if e["suggested"]), None)
+        return out
+
+    @app.post("/engine/drafts/{did}/send", dependencies=[Depends(csrf)])
+    def engine_draft_send(did: str, send_hash: str = Form(...), mailbox_id: str = Form(...), jurisdiction_ack: str = Form(""),
+                          user: str = Depends(operator)):
+        """One approved email, started by the operator; a dry run unless live sending is on (D-002, D-027, D-053)."""
+        from dentrebair.engine.runtime import email_verifier
+        from dentrebair.engine.sending import EngineSender, SendError
+        did, mailbox_id = uid(did), uid(mailbox_id)
+        r = runtime()
+        row = r.db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        try:
+            rep = EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy)).send(
+                did, mailbox_id=mailbox_id, send_hash=send_hash, jurisdiction_ack=jurisdiction_ack == "1", actor=user)
+        except SendError as exc:
+            raise HTTPException(409, str(exc))
+        if rep.status in ("BLOCKED", "LIMIT_REACHED", "DUPLICATE"):
+            raise HTTPException(409, "not sent: " + (rep.detail or rep.status.lower()))
+        if rep.status == "FAILED":
+            raise HTTPException(409, "not sent: the mail service refused it (" + rep.detail[:300] + ")")
+        return back(f"/engine/opportunities/{row['opportunity_id']}")
+
+    @app.post("/engine/opportunities/{oid}/outcome", dependencies=[Depends(csrf)])
+    def engine_outcome(oid: str, outcome: str = Form(...), note: str = Form(""), event_id: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine.sending import SendError, record_outcome
+        oid = uid(oid)
+        db = runtime().db
+        db.one("SELECT 1 AS x FROM engine_opportunities WHERE id=%s", (oid,)) or _404()
+        try:
+            record_outcome(db, oid, outcome, actor=user, note=note, event_id=uid(event_id) if event_id else None)
+        except ValueError:
+            raise HTTPException(422, "pick an outcome from the list")
+        except SendError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine/opportunities/{oid}")
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
                             note: str = Form(""), user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
+        from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
         db = runtime().db
         row = db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
@@ -494,9 +549,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 dr.approve(db, engine_cfg(), did, actor=user)
             elif action == "reject":
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
+            elif action == "sent_elsewhere":
+                mark_sent_elsewhere(db, engine_cfg(), did, actor=user)
             else:
                 raise HTTPException(400, "unknown action")
-        except dr.DraftError as exc:
+        except (dr.DraftError, SendError) as exc:
             raise HTTPException(409, str(exc))
         return back(f"/engine/opportunities/{row['opportunity_id']}")
 

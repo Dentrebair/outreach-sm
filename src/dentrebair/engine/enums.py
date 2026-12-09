@@ -232,3 +232,22 @@ class DraftStatus(StrEnum):
     BLOCKED = "blocked"        # fails a check (AT-43); cannot be approved until edited
     APPROVED = "approved"      # a human approved this exact content hash
     REJECTED = "rejected"
+    SENT = "sent"              # the provider accepted it, or the operator recorded sending it elsewhere (D-053)
+
+
+class Outcome(StrEnum):
+    """FR-13 outcomes, plus the two the mailbox reports. Only the operator records one; a reply may suggest it."""
+
+    NO_RESPONSE = "no_response"          # not proof of no demand (FR-13)
+    POSITIVE_RESPONSE = "positive_response"
+    PROBLEM_CONFIRMED = "problem_confirmed"
+    PROBLEM_DENIED = "problem_denied"
+    ALREADY_SOLVED = "already_solved"
+    NO_BUDGET = "no_budget"
+    WRONG_CONTACT = "wrong_contact"
+    LATER_TIMING = "later_timing"
+    MEETING = "meeting"
+    PILOT = "pilot"
+    CLOSED_DEAL = "closed_deal"
+    OPTED_OUT = "opted_out"
+    BOUNCED = "bounced"

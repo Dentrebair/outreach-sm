@@ -13,7 +13,7 @@ A draft that fails is blocked: it can be edited, never approved.
 Review (web page or functions below): an edit makes a new version and voids the approval (AT-44). Approval binds the
 SHA-256 of recipient, subject and body, and needs a recipient (a verified address, or one the operator entered
 themself, shown as operator-supplied and never as verified: AT-41). Suppression and claim validity are rechecked at
-approval and at export. Nothing here sends; sending is Phase 5b (D-002).
+approval and at export. Nothing here sends; sending is engine.sending (Phase 5b, D-053).
 """
 from __future__ import annotations
 
@@ -299,6 +299,15 @@ def _draft(c, draft_id: str) -> dict:
     return row
 
 
+def _frozen(c, row: dict) -> None:
+    """A sent draft never changes (D-053), nor one whose live send is still being confirmed against the Sent folder."""
+    if row["status"] == DraftStatus.SENT:
+        raise DraftError("this email was sent; it can no longer be changed")
+    if c.execute("SELECT 1 AS x FROM outbox WHERE engine_draft_id=%s AND NOT dry_run AND status IN ('SENDING','UNCERTAIN')",
+                 (row["id"],)).fetchone():
+        raise DraftError("a send of this draft is still being confirmed; wait for the Sent-folder check")
+
+
 def problems(db: Database, cfg: EngineConfig, draft: dict) -> list[str]:
     """Every check on the draft as it stands now: the text, its claims (still approved?), the opportunity, the recipient."""
     d = gather(db, cfg, str(draft["opportunity_id"]))
@@ -316,6 +325,8 @@ def problems(db: Database, cfg: EngineConfig, draft: dict) -> list[str]:
 def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[str]]:
     row = _draft(c, did)
     found = problems(db, cfg, row)
+    if row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):      # final: the checks are reported, the status kept
+        return row["status"], found
     status = DraftStatus.BLOCKED if found else DraftStatus.READY
     c.execute("UPDATE engine_drafts SET status=%s, problems=%s, updated_at=now() WHERE id=%s", (status.value, J(found), did))
     return status.value, found
@@ -348,6 +359,7 @@ def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: 
         row = _draft(c, draft_id)
         if row["status"] == DraftStatus.REJECTED:
             raise DraftError("a rejected draft cannot be edited")
+        _frozen(c, row)
         v = _new_version(c, row, subject=subject, body=body, recipient=row["recipient"], email_id=row["contact_email_id"],
                          actor=actor, why="edited")
     with db.tx() as c:
@@ -367,6 +379,7 @@ def set_recipient(db: Database, cfg: EngineConfig, draft_id: str, *, email: str,
         row = _draft(c, draft_id)
         if row["status"] == DraftStatus.REJECTED:
             raise DraftError("a rejected draft cannot be changed")
+        _frozen(c, row)
         if row["contact_id"] is None:
             raise DraftError("no buyer was identified for this draft; there is no contact to attach the address to")
         em = c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, note) VALUES (%s,%s,'NOT_VERIFIED','operator',%s) "
@@ -399,6 +412,7 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> st
         row = _draft(c, draft_id)
         if row["status"] == DraftStatus.REJECTED:
             raise DraftError("the draft was rejected")
+        _frozen(c, row)
         if found:
             raise DraftError("blocked: " + "; ".join(found))
         why = recipient_problem(db, row)
@@ -423,6 +437,7 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> st
 def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
     with db.tx() as c:
         row = _draft(c, draft_id)
+        _frozen(c, row)
         c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
                   (f"rejected by {actor}", draft_id))
         c.execute("UPDATE engine_drafts SET status='rejected', updated_at=now() WHERE id=%s", (draft_id,))

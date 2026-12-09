@@ -21,11 +21,64 @@
   {% if checks %}<ul>{% for c in checks %}<li class="bad">{{ c }}</li>{% endfor %}</ul>{% elif draft.status != 'rejected' %}<p class="ok">Text, claims and verdict checks pass.</p>{% endif %}
   {% if recipient_problem and draft.status != 'rejected' %}<p class="warn">{{ recipient_problem }}</p>{% endif %}
   {% if approval %}<p class="ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…</p>{% endif %}
-  <p class="note">Nothing is sent from here. Approval binds this exact recipient, subject and body; any edit makes a new version and voids it.</p>
+  <p class="note">Approval binds this exact recipient, subject and body; any edit makes a new version and voids it. Sending is a separate step after approval.</p>
 </section>
 </div>
 
-{% if draft.status != 'rejected' %}<section><h2>Review</h2>
+{% if preview %}{% set p = preview %}<section aria-labelledby="send-head"><h2 id="send-head">Send this email</h2>
+{% if p.dry_run %}<div class="banner warn"><p>Dry run: live sending is off, so nothing leaves this machine. The send is recorded and counted.</p></div>{% endif %}
+<div class="split">
+<article class="sheet" aria-label="The email exactly as it will be sent">
+  <dl class="sheet-head">
+    <dt>From</dt><dd>{{ p.mailbox.display_name or '' }} &lt;{{ p.mailbox.address }}&gt;</dd>
+    <dt>To</dt><dd>{{ p.recipient }}</dd>
+    <dt>Subject</dt><dd>{{ p.subject }}</dd>
+  </dl>
+  <div class="sheet-body prose-pre">{{ p.text }}</div>
+</article>
+<div>
+  <h3>Before it goes</h3>
+  <ul>{% for c in p.checks %}<li class="{{ 'ok' if c.passed else 'bad' }}"><span class="visually-hidden">{{ 'Passes' if c.passed else 'Fails' }}: </span>{{ state(c.name) }}: {{ c.detail }}</li>{% endfor %}</ul>
+  {% if p.address_check and not p.dry_run %}<p class="note">{{ p.address_check|capitalize }}.</p>{% endif %}
+  <form method="post" action="/engine/drafts/{{ draft.id }}/send" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="send_hash" value="{{ p.send_hash }}"><input type="hidden" name="mailbox_id" value="{{ p.mailbox.id }}">
+  {% if p.rule == 'review' %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1"> I checked the cold-email rules for {{ p.country or 'this country' }}</label>{% endif %}
+  <p><button>{{ 'Record a dry run' if p.dry_run else 'Send this email now' }}</button></p>
+  <p class="note">One email to one person. There are no follow-ups; replies show up below.</p></form>
+  <form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
+  <p><button name="action" value="sent_elsewhere" class="secondary">I sent it myself</button></p>
+  <p class="note">Records that you sent this approved version from your own mail (for example from the CSV export).</p></form>
+</div>
+</div></section>
+{% elif preview_error %}<div class="banner bad" role="alert"><p>Cannot send: {{ preview_error }}.</p></div>{% endif %}
+
+{% if sends %}<section><h2>Send record</h2>
+<div class="table-scroll"><table><thead><tr><th>Status</th><th>From</th><th>To</th><th class="num">Attempts</th><th>When</th></tr></thead><tbody>
+{% for o in sends %}<tr><td>{{ {'DRY_RUN_RECORDED': 'Dry run recorded (nothing sent)', 'ACCEPTED': 'Accepted by Hostinger', 'UNCERTAIN': 'Not confirmed yet: checking the Sent folder', 'SENDING': 'Sending', 'FAILED': 'Not sent', 'BOUNCED': 'Bounced', 'RESERVED': 'Queued'}.get(o.status, state(o.status)) }}{% if o.last_error %}<span class="sub">{{ o.last_error }}</span>{% endif %}</td>
+<td>{{ o.mailbox }}</td><td>{{ o.recipient }}</td><td class="num">{{ o.attempts }}</td><td class="nowrap muted">{{ o.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+{% if draft.status == 'sent' %}<p class="note">Sent {{ 'through Hostinger' if draft.sent_via == 'hostinger' else 'by you, outside this app' }} on {{ draft.sent_at.strftime('%Y-%m-%d %H:%M') }}. A sent email cannot be changed.</p>{% endif %}
+
+{% if events or opp.state in ('sent', 'closed') %}<section aria-labelledby="replies-head"><h2 id="replies-head">Replies</h2>
+<div class="table-scroll"><table><thead><tr><th>What came back</th><th>From</th><th>Suggests</th><th>When</th></tr></thead><tbody>
+{% for e in events %}<tr><td>{{ state(e.kind) }}{% if e.classification %}, {{ state(e.classification)|lower }}{% endif %}{% if e.details.summary %}<span class="sub">{{ e.details.summary }}</span>{% endif %}</td>
+<td>{{ e.from_address or '' }}<span class="sub">{{ e.subject or '' }}</span></td><td>{{ state(e.suggested) if e.suggested else '' }}</td>
+<td class="nowrap muted">{{ (e.received_at or e.created_at).strftime('%m-%d %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="4" class="empty">No reply yet. Replies, bounces and opt-outs are matched when the worker checks the mailbox.</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+
+{% if opp.state in ('sent', 'closed') %}<section aria-labelledby="outcome-head"><h2 id="outcome-head">Record the outcome</h2>
+{% if outcomes %}<ul>{% for o in outcomes %}<li>{{ state(o.outcome) }}{% if o.note %}: {{ o.note }}{% endif %} <span class="muted">({{ o.recorded_by }}, {{ o.created_at.strftime('%Y-%m-%d') }})</span></li>{% endfor %}</ul>{% endif %}
+<form method="post" action="/engine/opportunities/{{ opp.id }}/outcome" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if events %}<input type="hidden" name="event_id" value="{{ events[-1].id }}">{% endif %}
+<div class="field"><label for="o-outcome">Outcome</label><select id="o-outcome" name="outcome">
+{% for o in outcome_choices %}<option value="{{ o }}"{% if o == suggestion %} selected{% endif %}>{{ state(o) }}</option>{% endfor %}</select>
+{% if suggestion %}<p class="note">Suggested from the latest reply: {{ state(suggestion)|lower }}. Check it before saving.</p>{% endif %}</div>
+<div class="field"><label for="o-note">Note</label><input id="o-note" type="text" name="note"></div>
+<p><button>{{ 'Add outcome' if outcomes else 'Save outcome and close' }}</button></p>
+<p class="note">No response is not proof of no demand.</p></form></section>{% endif %}
+
+{% if draft.status not in ('rejected', 'sent') %}<section><h2>Review</h2>
 <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="d-subject">Subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}"></div>
 <div class="field"><label for="d-body">Body</label><textarea id="d-body" name="body" aria-describedby="d-body-help">{{ draft.body }}</textarea>

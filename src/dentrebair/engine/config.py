@@ -157,6 +157,12 @@ class OutreachConfig(StrictModel):
     ranking: RankingConfig
 
 
+class SendingConfig(StrictModel):
+    campaign_daily_limit: int = Field(ge=0, le=60)      # never above the global hard maximum
+    verified_max_age_days: int = Field(ge=1, le=365)
+    company_gap_days: int = Field(ge=0, le=365)
+
+
 class EngineConfig(StrictModel):
     budgets: BudgetDefaults
     screening: ScreeningConfig
@@ -166,6 +172,7 @@ class EngineConfig(StrictModel):
     solutions: SolutionsConfig
     buyers: BuyersConfig
     outreach: OutreachConfig
+    sending: SendingConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)
