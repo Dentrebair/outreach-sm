@@ -318,6 +318,14 @@ engine:
     page_paths: ["/team", "/our-team", "/about", "/about-us", "/contact", "/contact-us"]
     max_pages: 2               # company pages that returned text; fetched with the safe fetcher, no search cost
     page_chars: 6000
+    reachhunt:                 # D-062: the third way to find the buyer's email, only after (1) an address published on
+                               # the company's pages and (2) Reacher's pattern check both failed with a real answer
+      enabled: true            # also needs ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY
+      max_lookups_per_day: 10
+      import_wait_hours: 6
+      find_wait_hours: 24
+      credits_per_lead: 1000
+      credits_per_email: 20000
     roles:                     # who owns the affected outcome and budget; never the founder by default (CR-001 §13)
       problem_resolution: {who: "operations head, or the owner in a small company", query: "operations manager OR head of operations"}
       cost_optimization: {who: "operations head or finance head", query: "operations manager OR finance manager"}

@@ -76,6 +76,12 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
+    templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
+        r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
+        (" (USD)" if m.group(0).endswith("_usd") else ""), str(v or ""))
+    templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "person found, being added",
+                                             "finding": "searching for the email", "found": "found an address",
+                                             "not_found": "no address found", "failed": "gave up"}
     app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
 
     def runtime() -> Runtime:
@@ -449,6 +455,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     @app.get("/engine/opportunities/{oid}", response_class=HTMLResponse)
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
+        from dentrebair.engine.email_lookup import lookups_for
         from dentrebair.engine.sales import usable_claims
         oid = uid(oid)
         db = runtime().db
@@ -470,7 +477,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                                             "JOIN engine_evidence ev ON ev.id=ce.evidence_id WHERE ce.claim_id=%s", (cl["id"],))
         usable = {c.id for c in usable_claims(db, oid).values()}
         ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
-                   approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words)
+                   approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words,
+                   lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)})  # D-062
         ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
             ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
@@ -478,6 +486,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        checks=dr.problems(db, engine_cfg(), draft) if draft["status"] not in ("rejected", "sent") else [],
                        recipient_problem=dr.recipient_problem(db, draft))
             ctx.update(engine_send_context(db, draft, opp))
+            ctx.update(engine_email_view(draft))
             from dentrebair.engine.capabilities import load_capabilities
             from dentrebair.engine.images import images_of
             ctx.update(images=images_of(db, str(draft["id"])), image_problem=dr.image_problem(engine_cfg(), draft),
@@ -537,6 +546,23 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             s["this"] = next((c for c in s["candidates"] if c["opportunity_id"] == str(opp["id"])), None)
         return {"mapped": mapped, "discovery": discovery, "executed": executed, "others": others,
                 "dut": None if opp["desire"] else provisional(opp, evidenced), "selections": selections}
+
+    def engine_email_view(draft: dict) -> dict:
+        """The draft as the recipient will see it: the same composer the send uses (paragraphs, links, the image and the
+        page it opens, the signature and footer of the mailbox it would go from). Inline images point at local routes."""
+        from dentrebair.engine.sending import EngineSender, SendError
+        try:
+            s = EngineSender(runtime(), engine_cfg())
+            mailbox = s.mailbox_for(draft)
+            payload, _ = s.compose(draft, mailbox)
+        except SendError as exc:
+            return {"email_html": None, "email_from": None, "email_error": str(exc)}
+        out = re.sub(r"^.*?<body[^>]*>|</body></html>$", "", payload["html"], flags=re.S)
+        if payload.get("image"):
+            out = out.replace(f'src="cid:{payload["image"]["cid"]}"', f'src="/engine/drafts/{draft["id"]}/image/{draft["image_id"]}"')
+        if payload.get("signature_logo"):
+            out = out.replace(f'src="cid:{payload["signature_logo"]["cid"]}"', 'src="/brand/signature-logo"')
+        return {"email_html": out, "email_from": mailbox["address"], "email_error": None}
 
     def engine_send_context(db, draft: dict, opp: dict) -> dict:
         """Phase 5b (D-053): the email exactly as it would leave, the send record, replies and outcomes."""

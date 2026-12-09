@@ -22,7 +22,11 @@ def test_unsafe_text_is_escaped_and_only_http_links_are_made():
 def test_paragraphs_are_spaced_and_width_is_capped():
     html_doc, text = render("Hello team,\n\nFirst point.\n\nA question?", "Deepak", "Footer")
     assert f"max-width:{MAX_WIDTH}px" in html_doc and MAX_WIDTH <= 640
-    assert html_doc.count('<p style="margin:0 0 16px 0">') == 3
+    # Operator, 2026-12-09: margins alone were dropped by the mail client. Each paragraph is a table row and a spacer row
+    # (fixed height, a non-breaking space) separates them, so the gap survives clients that strip CSS.
+    from dentrebair.execution.render import SPACER
+    assert html_doc.count("<tr><td style=") == 5 and html_doc.count(SPACER) == 4   # 3 paragraphs, signature, footer
+    assert "&nbsp;" in SPACER and 'height="18"' in SPACER
     assert text.startswith("Hello team,\n\nFirst point.\n\nA question?")
 
 

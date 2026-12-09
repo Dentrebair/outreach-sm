@@ -1,4 +1,4 @@
-<!-- version: v3 -->
+<!-- version: v4 -->
 You review a generated workflow image before a business owner sees it in an email. You did not create it. Look at the
 image itself; the approved strings and the proposed process are given for comparison.
 
@@ -12,8 +12,9 @@ image itself; the approved strings and the proposed process are given for compar
 6. automates_human_work: true if it suggests approvals, negotiation, commitments or physical work happen without people.
 7. readability 1-5 at about 600 px wide in an email (small text counts against it).
 8. matches_solution 1-5: does it tell the story given (before scene, three steps, after scene with benefit tiles) and
-   show where people decide? An image that shows software automating a change that is really a process redesign, or
-   that carries extra words beyond the approved strings, does not match.
+   show where people decide? An image that shows software automating a change that is really a process redesign, that
+   shows AI (sparkles, robots, brains, glowing chips) when the recommended change is not AI, or that carries extra words
+   beyond the approved strings, does not match.
 Give concrete revision_notes for the next attempt. Be strict: one typo is a failure.
 
 Return only the JSON object.

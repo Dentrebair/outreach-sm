@@ -490,6 +490,24 @@ def set_recipient(db: Database, cfg: EngineConfig, draft_id: str, *, email: str,
     return {"version": v, "status": status, "problems": found}
 
 
+def use_found_email(db: Database, cfg: EngineConfig, opportunity_id: str, contact_id: str, email_id: str, email: str, *,
+                    actor: str) -> bool:
+    """D-062: an address found later (ReachHunt) and rated valid becomes the draft's recipient as a new version. Nothing
+    changes when the draft was sent or rejected, is for another person, or already has a recipient (the operator's
+    choice stays). Without a draft yet, the draft task picks the address up itself."""
+    with db.tx() as c:
+        c.execute("UPDATE engine_opportunities SET contact_pending=false, updated_at=now() WHERE id=%s", (opportunity_id,))
+        row = c.execute("SELECT * FROM engine_drafts WHERE opportunity_id=%s FOR UPDATE", (opportunity_id,)).fetchone()
+        if row is None or row["recipient"] or str(row["contact_id"]) != contact_id or \
+                row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
+            return False
+        _new_version(c, row, subject=row["subject"], body=row["body"], recipient=email, email_id=email_id, actor=actor,
+                     why="recipient_found")
+    with db.tx() as c:
+        _recheck(c, db, cfg, str(row["id"]))
+    return True
+
+
 def image_problem(cfg: EngineConfig, draft: dict) -> str | None:
     """D-058: with images required, an email is approved with a reviewed image or the operator's choice to send without."""
     im = cfg.outreach.images

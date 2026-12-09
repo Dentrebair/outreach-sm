@@ -5,7 +5,9 @@ https:// URLs (linked; trailing punctuation stays outside the link) and a single
 [[infographic]] marker for the inline image. The signature supports links and a [[logo]] line (the sender's logo,
 attached inline at send time from config `outreach.signature_logo`). Everything else is escaped; only http(s) links are emitted.
 Rendering is deterministic, so the approved body (which is hashed) fully determines the HTML that is sent.
-The HTML is capped at MAX_WIDTH pixels (a table, so desktop Outlook honours it) with explicit paragraph spacing.
+The HTML is capped at MAX_WIDTH pixels (a table, so desktop Outlook honours it). Each paragraph is its own table row and
+paragraphs are separated by a fixed-height spacer row (operator, 2026-12-09: paragraph margins alone were dropped by the
+mail client, so the lines ran together). Spacer rows survive clients that strip CSS margins.
 """
 from __future__ import annotations
 
@@ -19,7 +21,11 @@ _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _BARE = re.compile(r"https?://[^\s<>\"')\]]+")
 _TRAIL = ".,;:!?"
 MAX_WIDTH = 600
-P_STYLE = "margin:0 0 16px 0"
+GAP = 18                                                   # px between paragraphs
+P_STYLE = "margin:0"
+FONT = "font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;color:#1c2530"
+SPACER = (f'<tr><td height="{GAP}" style="height:{GAP}px;line-height:{GAP}px;font-size:{GAP}px;mso-line-height-rule:exactly">'
+          '&nbsp;</td></tr>')
 
 
 def _plain_html(text: str) -> str:
@@ -93,7 +99,7 @@ def render(body: str, signature: str, footer: str, *, image_cid: str | None = No
                        f'width="{image_width}" style="max-width:100%;height:auto;border:0;display:block">')
                 if image_link:   # the image opens the matching page on dentrebair.com (D-060)
                     img = f'<a href="{html.escape(image_link, quote=True)}" target="_blank" rel="noopener">{img}</a>'
-                html_parts.append(f'<p style="{P_STYLE}">{img}</p>')
+                html_parts.append(img)
                 text_parts.append(" ".join(x for x in [f"[Image: {image_alt}]" if image_alt else "",
                                                        f"How it works: {image_link}" if image_link else ""] if x))
             continue
@@ -110,14 +116,13 @@ def render(body: str, signature: str, footer: str, *, image_cid: str | None = No
         html_parts.append(sig_html)
         text_parts.append(sig_text)
     if footer.strip():
-        html_parts.append('<p style="color:#6b7684;font-size:11px;line-height:1.45;margin:8px 0 0 0">'
+        html_parts.append('<p style="color:#6b7684;font-size:11px;line-height:1.45;margin:0">'
                           + "<br>".join(html.escape(ln) for ln in footer.strip().splitlines()) + "</p>")
         text_parts.append(footer.strip())
-    doc = ('<!doctype html><html><body style="margin:0;padding:16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-           'line-height:1.6;color:#1c2530">'
+    rows = SPACER.join(f'<tr><td style="{FONT}">{part}</td></tr>' for part in html_parts)
+    doc = (f'<!doctype html><html><body style="margin:0;padding:16px;{FONT}">'
            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:{MAX_WIDTH}px">'
-           '<tr><td style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#1c2530">'
-           + "".join(html_parts) + "</td></tr></table></body></html>")
+           + rows + "</table></body></html>")
     return doc, "\n\n".join(p for p in text_parts if p)
 
 

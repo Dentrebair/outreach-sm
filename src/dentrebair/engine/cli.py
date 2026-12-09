@@ -10,9 +10,10 @@ from dentrebair.config import get_policy
 
 
 def _runtime(db):
-    from dentrebair.engine.runtime import build_engine, email_verifier, image_generator
+    from dentrebair.engine.runtime import build_engine, email_verifier, image_generator, reachhunt_provider
     from dentrebair.telemetry.usage import UsageRecorder
-    return build_engine(db, usage=UsageRecorder(db, get_policy()), email=email_verifier(), image=image_generator())
+    return build_engine(db, usage=UsageRecorder(db, get_policy()), email=email_verifier(), image=image_generator(),
+                        reachhunt=reachhunt_provider(db=db))
 
 
 def _campaign(db, cfg, a) -> str:
@@ -31,7 +32,7 @@ def cmd_source(a) -> None:
     from dentrebair.engine.tasks import enqueue
     from dentrebair.persistence.db import get_db
     db = get_db()
-    cid = _campaign(db, EngineConfig.load(), a)
+    cid = _campaign(db, EngineConfig.load(get_policy()), a)
     tid, created = enqueue(db, maps_search_task(cid, term=a.term, city=a.city, country=a.country, max_places=a.max))
     print(json.dumps({"campaign": cid, "task": tid, "created": created}, indent=2))
 
@@ -106,7 +107,7 @@ def cmd_image(a) -> None:
     from dentrebair.engine.drafts import DraftError
     from dentrebair.engine.images import queue_image
     from dentrebair.persistence.db import get_db
-    db, cfg, out = get_db(), EngineConfig.load(), {}
+    db, cfg, out = get_db(), EngineConfig.load(get_policy()), {}
     for did in a.draft:
         try:
             out[did] = queue_image(db, cfg, did, actor=a.actor)
@@ -121,7 +122,7 @@ def cmd_rank(a) -> None:
     from dentrebair.engine.sales import metrics, rank
     from dentrebair.persistence.db import get_db
     db = get_db()
-    print(json.dumps({"ranking": rank(db, a.campaign, EngineConfig.load(), dt.date.today()), "metrics": metrics(db, a.campaign)},
+    print(json.dumps({"ranking": rank(db, a.campaign, EngineConfig.load(get_policy()), dt.date.today()), "metrics": metrics(db, a.campaign)},
                      indent=2, default=str))
 
 
@@ -138,6 +139,9 @@ def cmd_work(a) -> None:
         out = run_one(db, rt.gateway, rt.handlers, lease_seconds=rt.cfg.lease_seconds, campaign_id=a.campaign)
         if out is None:
             print("queue empty")
+            looked = _lookups(db)
+            if looked is not None:
+                print("reachhunt email lookups:", json.dumps(looked, default=str))
             return
         tid, status = out
         t = db.one("SELECT kind, termination_reason, result, last_error FROM engine_research_tasks WHERE id=%s", (tid,))
@@ -146,6 +150,31 @@ def cmd_work(a) -> None:
         if t["last_error"] and status.value != "completed":
             print(f"  error: {t['last_error'][:300]}")
     print(f"stopped after {a.max_tasks} tasks")
+
+
+def _lookups(db) -> dict | None:
+    """D-062: move ReachHunt email lookups on by one step (None when ReachHunt is not configured)."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.email_lookup import run_lookups
+    from dentrebair.engine.runtime import email_verifier, reachhunt_provider
+    rh = reachhunt_provider(db=db)
+    return None if rh is None else run_lookups(db, EngineConfig.load(get_policy()), rh, verifier=email_verifier())
+
+
+def cmd_emails(a) -> None:
+    """D-062: find buyers' emails. --retry runs steps 1 and 2 again for contact-pending buyers (published address,
+    Reacher's patterns); a real failure queues ReachHunt. Then every open ReachHunt lookup moves on one step."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.email_lookup import retry_pending
+    from dentrebair.engine.runtime import email_verifier, reachhunt_provider
+    from dentrebair.persistence.db import get_db
+    db, cfg = get_db(), EngineConfig.load(get_policy())
+    out: dict = {}
+    if a.retry:
+        rh_on = reachhunt_provider(db=db) is not None and cfg.buyers.reachhunt.enabled
+        out["retry"] = retry_pending(db, cfg, email_verifier(), reachhunt=rh_on, campaign_id=a.campaign)
+    out["reachhunt"] = _lookups(db) or "not configured (ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY)"
+    print(json.dumps(out, indent=2, default=str))
 
 
 def cmd_status(a) -> None:
@@ -236,6 +265,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--campaign")
     s.add_argument("--max-tasks", type=int, default=50)
     s.set_defaults(fn=cmd_work)
+    s = es.add_parser("emails", help="find buyers' emails: --retry steps 1-2 for contact-pending buyers, then move ReachHunt lookups on (D-062)")
+    s.add_argument("--campaign")
+    s.add_argument("--retry", action="store_true", help="check the published address and Reacher's patterns again first")
+    s.set_defaults(fn=cmd_emails)
     s = es.add_parser("status", help="campaign spend, tasks and screened companies")
     s.add_argument("--campaign")
     s.set_defaults(fn=cmd_status)

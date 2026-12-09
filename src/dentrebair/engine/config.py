@@ -137,6 +137,16 @@ class BuyerRole(StrictModel):
     query: str = Field(max_length=80)              # role words for the one buyer search
 
 
+class ReachHuntLookupConfig(StrictModel):
+    """D-062: the third way to find a buyer's email, only after the published address and Reacher's patterns failed."""
+    enabled: bool
+    max_lookups_per_day: int = Field(ge=0, le=100)   # people searched per day (adding a lead and finding an email cost credits)
+    import_wait_hours: int = Field(ge=1, le=72)      # an added person who never appears in the lead list is given up after this
+    find_wait_hours: int = Field(ge=1, le=72)        # an email search that never finishes is given up after this
+    credits_per_lead: int = Field(ge=0)              # ReachHunt docs: 1,000 per new lead
+    credits_per_email: int = Field(ge=0)             # ReachHunt docs: 20,000 per email found
+
+
 class BuyersConfig(StrictModel):
     model_tier: str
     max_tokens: int = Field(ge=500)
@@ -146,6 +156,7 @@ class BuyersConfig(StrictModel):
     max_pages: int = Field(ge=0, le=4)
     page_chars: int = Field(ge=500)
     roles: dict[str, BuyerRole]                    # opportunity category -> who owns the outcome (CR-001 §13)
+    reachhunt: ReachHuntLookupConfig
 
 
 class RankingConfig(StrictModel):

@@ -17,6 +17,11 @@ emailCheckedAt were observed live on 2026-11-30 and are documented since (re-rea
                                                     refusals: 200 status=false, code invalid | credits
   * GET  /leads/prospects/{prospectId}               one lead; enrichingEmail is true while the search runs
 Cost (docs): 20,000 credits per email found; nothing when none is found or LinkedIn already shows it.
+Re-read 2026-12-10 for D-062 (one real people search made with the operator's key, free):
+  * POST /search/people {keyword, companyKeywords, limit}  free; data {contacts, hasMore, nextFrom, total}. Each contact
+    has id (LinkedIn member ID, ACoA...), firstName only (the full name shows once added), jobTitle, company, website.
+  * POST /search/people/import {memberIds, targetLeadListId, accountId?}  adds them as leads (an import job);
+    1,000 credits per new lead, nothing for one already in the workspace (contact alreadyExists).
 """
 from __future__ import annotations
 
@@ -104,10 +109,13 @@ class ReachHuntClient:
             body["accountId"] = account_id
         return self._call("POST", f"/leads/{list_id}/import", json=body)
 
-    def leads(self, list_id: str) -> list[dict]:
+    def leads(self, list_id: str, search: str | None = None) -> list[dict]:
         out, page = [], 1
         while True:
-            data = self._call("GET", f"/leads/{list_id}/prospects", params={"page": page, "limit": 100})
+            params: dict[str, Any] = {"page": page, "limit": 100}
+            if search:
+                params["search"] = search
+            data = self._call("GET", f"/leads/{list_id}/prospects", params=params)
             out += data.get("items", [])
             if page >= int(data.get("totalPages") or 1):
                 return out
@@ -115,6 +123,18 @@ class ReachHuntClient:
 
     def lead(self, lead_id: str) -> dict:
         return self._call("GET", f"/leads/prospects/{lead_id}")
+
+    def search_people(self, keyword: str, company_keywords: list[str], limit: int = 10) -> list[dict]:
+        """Free LinkedIn people search. Names stay hidden (firstName only) until a person is added."""
+        data = self._call("POST", "/search/people", json={"keyword": keyword, "companyKeywords": company_keywords, "limit": limit})
+        return (data or {}).get("contacts", [])
+
+    def import_people(self, member_ids: list[str], list_id: str, account_id: str | None = None) -> dict:
+        """Add people from a search to a lead list (1,000 credits per new lead; no email search here)."""
+        body: dict[str, Any] = {"memberIds": member_ids, "targetLeadListId": list_id}
+        if account_id:
+            body["accountId"] = account_id
+        return self._call("POST", "/search/people/import", json=body) or {}
 
     def find_email_async(self, lead_id: str) -> dict:
         return self._call("POST", f"/leads/prospects/{lead_id}/email/find/async")

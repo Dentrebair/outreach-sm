@@ -10,8 +10,9 @@ One model call reads people from those sources. Code then keeps a person only wh
 The buyer is the person who owns the affected outcome and budget (CR-001 §13): a founder or chief executive is
 chosen only when nobody else owns the outcome. Their email is verified (Reacher, when configured): a published
 address is checked; otherwise common patterns are tried and only an address the mail server accepts counts. A
-guessed or catch-all address is never stored as verified (AT-41). Without a verified address the opportunity is
-contact-pending and the draft is kept (AT-40).
+guessed or catch-all address is never stored as verified (AT-41). When both got a real answer and neither confirmed an
+address, ReachHunt is asked (D-062, email_lookup.py). Without a verified address the opportunity is contact-pending
+and the draft is kept (AT-40).
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
+from dentrebair.engine.email_lookup import escalation, queue as queue_lookup
 from dentrebair.engine.enums import OpportunityState, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.identity import canonical_domain, mentions_name, search_name
 from dentrebair.engine.opportunities import normalise, quote_found
@@ -166,6 +168,7 @@ class BuyerDeps:
     email: Any = None                          # ReacherFinder (verify / find) or None
     today: Callable[[], dt.date] = dt.date.today
     on_found: Callable[[str, str, str], dict] | None = None     # (campaign, company, opportunity) -> draft queueing
+    reachhunt: bool = False                    # D-062: ReachHunt configured and switched on (the third way to find an email)
 
 
 def _pages(ctx: TaskContext, deps: BuyerDeps, co: dict) -> list[str]:
@@ -213,33 +216,49 @@ def _search(ctx: TaskContext, deps: BuyerDeps, co: dict, role_query: str) -> lis
     return [f"search unavailable: {query}"] if entry.get("error") else [f"search: {entry.get('tied_to_company', 0)} results tied to the company"]
 
 
-def _verify_email(deps: BuyerDeps, db: Database, person: Person, co: dict, notes: list[str]) -> dict | None:
-    """Returns {email, status, source, provider, note} or None. Only the verifier's VALID counts as verified."""
+def _verify_email(deps: BuyerDeps, db: Database, person: Person, co: dict, notes: list[str]) -> tuple[dict | None, Any]:
+    """Steps 1 and 2 (D-062): a published address checked by Reacher, else Reacher's common patterns. Returns
+    ({email, status, source, provider, note} or None, Reacher's answer or None). Only the verifier's VALID counts as verified."""
     from dentrebair.integrations.enrichment.adapter import EnrichmentRequest
     if person.email:
         if is_suppressed(db, email=person.email):
             notes.append(f"{person.email} is suppressed; not used")
-            return None
+            return None, None
         if deps.email is None:
             return {"email": person.email, "status": "NOT_VERIFIED", "source": "published", "provider": None,
-                    "note": "published on a company source; no verifier configured"}
+                    "note": "published on a company source; no verifier configured"}, None
         r = deps.email.verify(person.email)
         return {"email": person.email, "status": r.status.value if r.status.value != "ERROR" else "UNKNOWN", "source": "published",
-                "provider": r.provider, "note": r.failure_reason}
+                "provider": r.provider, "note": r.failure_reason}, r
     if deps.email is None or not co["canonical_domain"]:
         notes.append("no published email and no email verifier configured: contact-pending")
-        return None
+        return None, None
     if is_suppressed(db, email=f"x@{co['canonical_domain']}"):
         notes.append(f"domain {co['canonical_domain']} is suppressed; no address looked up")
-        return None
+        return None, None
     r = deps.email.find(EnrichmentRequest(full_name=person.name, company_domain=co["canonical_domain"], company_name=co["name"]))
     if not r.email:
         notes.append(f"no address confirmed by the mail server ({r.status.value}: {r.failure_reason or 'no detail'})")
-        return None
+        return None, r
     if is_suppressed(db, email=r.email):
         notes.append(f"{r.email} is suppressed; not used")
+        return None, None
+    return {"email": r.email.lower(), "status": r.status.value, "source": "pattern", "provider": r.provider, "note": r.failure_reason}, r
+
+
+def third_step(deps: BuyerDeps, person: Person, co: dict, email: dict | None, answer: Any, notes: list[str]) -> str | None:
+    """D-062: the reason ReachHunt may look for this buyer, or None (with a note saying why not)."""
+    if email and email["status"] == "VALID":
         return None
-    return {"email": r.email.lower(), "status": r.status.value, "source": "pattern", "provider": r.provider, "note": r.failure_reason}
+    ok, why = escalation(person.email, deps.email, co["canonical_domain"], answer)
+    if not ok:
+        notes.append(why)
+        return None
+    if not deps.reachhunt:
+        notes.append(f"steps 1 and 2 failed ({why}); ReachHunt is not configured or is switched off")
+        return None
+    notes.append(f"steps 1 and 2 failed ({why}); ReachHunt will look for the address")
+    return why
 
 
 def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
@@ -293,8 +312,9 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
         else:
             notes.append("no company page, homepage or search result to read people from")
         buyer_p, why = buyer_choice(people)
-        email = _verify_email(deps, ctx.db, buyer_p, co, notes) if buyer_p else None
-        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why)
+        email, answer = _verify_email(deps, ctx.db, buyer_p, co, notes) if buyer_p else (None, None)
+        lookup = third_step(deps, buyer_p, co, email, answer, notes) if buyer_p else None
+        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why, lookup=lookup)
         if deps.on_found:
             result["draft"] = deps.on_found(str(ctx.task["campaign_id"]), str(co["id"]), oid)
         return result
@@ -303,7 +323,8 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
 
 
 def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p: Person | None, email: dict | None,
-           notes: list[str], model: str | None, version: str | None, why: str | None = None) -> dict[str, Any]:
+           notes: list[str], model: str | None, version: str | None, why: str | None = None, *,
+           lookup: str | None = None) -> dict[str, Any]:
     oid = str(opp["id"])
     pending = not (email and email["status"] == "VALID")
     with ctx.db.tx() as c:
@@ -331,11 +352,14 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
                           "provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note",
                           (bid, email["email"], email["status"], email["source"], email["provider"],
                            dt.datetime.now(dt.timezone.utc) if email["provider"] else None, email["note"]))
+            if lookup and pending:
+                queue_lookup(c, bid, oid, lookup)
         c.execute("UPDATE engine_opportunities SET contact_pending=%s, updated_at=now() WHERE id=%s", (pending, oid))
         audit(c, "engine:buyers", "engine:buyer_found" if buyer_p else "engine:buyer_not_found", "engine_opportunity", oid,
               {"people": len(people), "buyer": buyer_p.name if buyer_p else None, "why": why,
-               "email_status": email["status"] if email else None,
+               "email_status": email["status"] if email else None, "reachhunt_queued": bool(lookup and pending),
                "notes": notes[-10:], "model": model, "prompt_version": version})
     ctx.save_partial(recorded=True)
     return {"people": len(people), "buyer": f"{buyer_p.name} ({buyer_p.role})" if buyer_p else None,
-            "email": email["status"] if email else None, "contact_pending": pending, "notes": notes}
+            "email": email["status"] if email else None, "contact_pending": pending,
+            "reachhunt": bool(lookup and pending), "notes": notes}

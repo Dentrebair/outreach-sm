@@ -1,0 +1,274 @@
+"""D-062: ReachHunt, the third way to find a buyer's email, used only after the first two failed.
+
+The order for the chosen buyer (buyers.py):
+  1. an address written on the company's own pages, checked by Reacher;
+  2. Reacher's check of the common address patterns with the company's mail server;
+  3. ReachHunt, only when 1 and 2 got a real answer and none was a confirmed address. "Could not connect to the mail
+     server" is not an answer: it means this machine cannot reach port 25, so ReachHunt is not paid for that. Run
+     `dentrebair engine emails --retry` once Reacher can reach mail servers (for example after deploying).
+
+ReachHunt is asynchronous, so a lookup is a row (`engine_email_lookups`) moved on by `run_lookups`:
+  queued   -> free people search (by name and company words, then by name alone): one LinkedIn member whose company
+              website is the company's domain and whose first name matches; none or several is `not_found`. The match is added to the enrichment
+              lead list (1,000 credits for a new lead) -> adding
+  adding   -> the lead appears with its full name; a name that is not the buyer's is `not_found`. An email LinkedIn
+              already shows is used (free); otherwise ReachHunt's email search starts (20,000 credits if found) -> finding
+  finding  -> the lead's email, once the search ends -> found or not_found
+Only an address ReachHunt (or Reacher) rates valid and that is on the company's domain becomes the recipient (AT-41,
+AT-42); anything else is stored with its status and not used. The draft then gets a new version with that recipient,
+unless it was sent, rejected, or already has a recipient (the operator's choice stays).
+"""
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from dentrebair.engine.config import EngineConfig
+from dentrebair.engine.identity import canonical_domain, search_name
+from dentrebair.engine.states import audit
+from dentrebair.execution.suppression import is_suppressed
+from dentrebair.integrations.email_finder.reacher import NO_CONNECT, name_parts
+from dentrebair.integrations.reachhunt.client import linkedin_handle, map_email_status
+from dentrebair.persistence.db import Database
+
+ACTOR = "engine:email_lookup"
+OPEN = ("queued", "adding", "finding")
+
+
+# ---------------------------------------------------------------- when ReachHunt may be used
+def escalation(published: str | None, verifier: Any, domain: str | None, result: Any) -> tuple[bool, str]:
+    """Whether steps 1 and 2 failed with a real answer (ReachHunt may run), and why. `result` is Reacher's answer for
+    the published address or the pattern search, or None when Reacher did not run."""
+    if verifier is None:
+        return False, "Reacher is not configured, so the address patterns were never checked; ReachHunt not used"
+    if not domain:
+        return False, "the company has no domain to check addresses on; ReachHunt not used"
+    if result is None:
+        return False, "no answer from Reacher to act on (suppressed, or not checked); ReachHunt not used"
+    if result.failure_reason == NO_CONNECT:
+        return False, ("Reacher could not reach the mail server from this machine (outbound port 25 is probably blocked); "
+                       "ReachHunt not used. Run `dentrebair engine emails --retry` where port 25 is open")
+    if result.email and result.status.value == "VALID":
+        return False, "confirmed by the mail server"
+    what = f"published address {published}" if published else "the common address patterns"
+    return True, f"{what}: {result.status.value} ({result.failure_reason or 'no detail'})"
+
+
+def queue(c, contact_id: str, opportunity_id: str, reason: str) -> bool:
+    row = c.execute("INSERT INTO engine_email_lookups(contact_id, opportunity_id, reason) VALUES (%s,%s,%s) "
+                    "ON CONFLICT (contact_id, provider) DO NOTHING RETURNING id", (contact_id, opportunity_id, reason)).fetchone()
+    return row is not None
+
+
+# ---------------------------------------------------------------- matching
+def _key(text: str) -> list[str]:
+    from dentrebair.engine.buyers import person_key
+    return person_key(text).split()
+
+
+def first_name_matches(shown: str | None, full_name: str) -> bool:
+    """The search shows only a first name, sometimes with a title ("CA Ravi")."""
+    first, _ = name_parts(full_name)
+    return bool(first) and first.lower() in _key(shown or "")
+
+
+def full_name_matches(shown: str | None, full_name: str) -> bool:
+    """Every word of the buyer's name (titles aside) is in the lead's name."""
+    first, last = name_parts(full_name)
+    words = _key(shown or "")
+    return bool(first) and first.lower() in words and (not last or all(w in words for w in _key(last)))
+
+
+def _domain_of(url: str | None) -> str | None:
+    if not url:
+        return None
+    return canonical_domain(url if "://" in url else f"https://{url}")
+
+
+# ---------------------------------------------------------------- the lookup steps
+def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = None, now: dt.datetime | None = None,
+                actor: str = ACTOR) -> dict[str, Any]:
+    """Move every open lookup on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id)."""
+    conf = cfg.buyers.reachhunt
+    now = now or dt.datetime.now(dt.timezone.utc)
+    stats: dict[str, Any] = {"searched": 0, "added": 0, "finding": 0, "found": 0, "not_found": 0, "failed": 0, "waiting": 0,
+                             "credits": 0, "attached": 0}
+    if not conf.enabled:
+        return {**stats, "skipped": "engine.buyers.reachhunt.enabled is false"}
+    rows = db.all("SELECT l.*, ct.full_name, ct.company_id, co.name AS company_name, co.canonical_domain "
+                  "FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
+                  "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) ORDER BY l.created_at", (list(OPEN),))
+    started_today = int(db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= date_trunc('day', %s::timestamptz)",
+                               (now,))["n"])
+    for row in rows:
+        try:
+            if row["status"] == "queued":
+                if started_today >= conf.max_lookups_per_day:
+                    stats["waiting"] += 1
+                    stats["deferred"] = "daily ReachHunt lookup limit reached; continues tomorrow"
+                    continue
+                started_today += 1
+                _search(db, cfg, rh, row, now, stats, actor)
+            elif row["status"] == "adding":
+                _adding(db, cfg, rh, row, now, stats, verifier, actor)
+            else:
+                _finding(db, cfg, rh, row, now, stats, verifier, actor)
+        except Exception as exc:                     # one person's failure never stops the others
+            if "credit" in str(exc).lower():
+                stats["stopped"] = f"ReachHunt refused for lack of credits: {str(exc)[:200]}"
+                break
+            stats["error"] = str(exc)[:300]
+    return stats
+
+
+def _set(db: Database, lid: str, **cols: Any) -> None:
+    sets = ", ".join(f"{k}=%s" for k in cols)
+    db.run(f"UPDATE engine_email_lookups SET {sets}, updated_at=now() WHERE id=%s", (*cols.values(), lid))
+
+
+def _end(db: Database, row: dict, status: str, detail: str, stats: dict, actor: str, **cols: Any) -> None:
+    _set(db, str(row["id"]), status=status, detail=detail, finished_at=dt.datetime.now(dt.timezone.utc), **cols)
+    with db.tx() as c:
+        audit(c, actor, f"engine:email_lookup_{status}", "engine_contact", str(row["contact_id"]),
+              {"provider": "reachhunt", "detail": detail, "credits": cols.get("credits", row["credits"])})
+    stats[status] += 1
+
+
+def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, actor: str) -> None:
+    lid = str(row["id"])
+    _set(db, lid, started_at=now)
+    stats["searched"] += 1
+    domain = row["canonical_domain"]
+    matches: list[dict] = []
+    for company in ([search_name(row["company_name"])], []):     # by company words, then by name alone (both free)
+        people = rh.client.search_people(row["full_name"], company, limit=10)
+        matches = [p for p in people if _domain_of(p.get("website")) == domain and first_name_matches(p.get("firstName"), row["full_name"])]
+        if matches:
+            break
+    if len(matches) != 1:
+        why = ("no LinkedIn profile with this first name at " + domain) if not matches else \
+              f"{len(matches)} LinkedIn profiles match; not guessing which one"
+        _end(db, row, "not_found", why, stats, actor)
+        return
+    m = matches[0]
+    rh.client.import_people([m["id"]], rh.lists.get("enrich"), rh.account_id())
+    credits = 0 if m.get("alreadyExists") else cfg.buyers.reachhunt.credits_per_lead
+    _set(db, lid, status="adding", member_id=m["id"], credits=row["credits"] + credits,
+         detail=f"matched {m.get('firstName')} ({m.get('jobTitle') or 'no title'}) at {domain}; being added")
+    stats["added"] += 1
+    stats["credits"] += credits
+
+
+def _adding(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, verifier: Any, actor: str) -> None:
+    _, last = name_parts(row["full_name"])
+    leads = rh.client.leads(rh.lists.get("enrich"), search=last or row["full_name"])
+    lead = next((ld for ld in leads if ld.get("platformId") == row["member_id"]), None)
+    if lead is None:
+        if row["started_at"] and now - row["started_at"] > dt.timedelta(hours=cfg.buyers.reachhunt.import_wait_hours):
+            _end(db, row, "failed", "ReachHunt never added the person to the lead list", stats, actor)
+        else:
+            stats["waiting"] += 1
+        return
+    lid = str(row["id"])
+    profile = lead.get("profileUrl") if linkedin_handle(lead.get("profileUrl")) else None
+    _set(db, lid, lead_id=str(lead["id"]), profile_url=profile)
+    if not full_name_matches(lead.get("name"), row["full_name"]):
+        _end(db, row, "not_found", f"the LinkedIn profile is {lead.get('name')!r}, not {row['full_name']}", stats, actor)
+        return
+    db.run("UPDATE engine_contacts SET profile_url=COALESCE(profile_url, %s), updated_at=now() WHERE id=%s",
+           (profile, row["contact_id"]))
+    if lead.get("foundEmail") or lead.get("linkedinEmail"):
+        _found(db, cfg, row, lead, stats, verifier, actor)
+        return
+    rh.client.find_email_async(str(lead["id"]))
+    _set(db, lid, status="finding", find_started_at=now, detail="ReachHunt is searching for the email")
+    stats["finding"] += 1
+
+
+def _finding(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, verifier: Any, actor: str) -> None:
+    data = rh.client.lead(row["lead_id"])
+    lead = data.get("lead", data) if isinstance(data, dict) else {}
+    if lead.get("foundEmail") or lead.get("linkedinEmail"):
+        _found(db, cfg, row, lead, stats, verifier, actor)
+    elif not lead.get("enrichingEmail") and lead.get("emailCheckedAt"):
+        _end(db, row, "not_found", "ReachHunt's email search found nothing (no charge)", stats, actor)
+    elif row["find_started_at"] and now - row["find_started_at"] > dt.timedelta(hours=cfg.buyers.reachhunt.find_wait_hours):
+        _end(db, row, "failed", "ReachHunt's email search never finished", stats, actor)
+    else:
+        stats["waiting"] += 1
+
+
+def _found(db: Database, cfg: EngineConfig, row: dict, lead: dict, stats: dict, verifier: Any, actor: str) -> None:
+    by_finder = bool(lead.get("foundEmail"))
+    email = (lead.get("foundEmail") or lead.get("linkedinEmail")).strip().lower()
+    status = map_email_status(lead.get("emailStatus")).value if lead.get("emailStatus") else "NOT_VERIFIED"
+    note = f"ReachHunt {'email finder' if by_finder else 'LinkedIn contact info'}; emailStatus={lead.get('emailStatus')!r}"
+    if status == "NOT_VERIFIED" and verifier is not None:        # LinkedIn's own address carries no rating: ask the server
+        r = verifier.verify(email)
+        status = "UNKNOWN" if r.status.value == "ERROR" else r.status.value
+        note += f"; Reacher: {r.status.value} ({r.failure_reason or 'ok'})"
+    on_domain = email.split("@")[-1] == row["canonical_domain"]
+    if not on_domain:
+        note += "; not on the company's domain, so not used"
+    if is_suppressed(db, email=email):
+        note += "; suppressed, so not used"
+    credits = row["credits"] + (cfg.buyers.reachhunt.credits_per_email if by_finder else 0)
+    with db.tx() as c:
+        em = c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at, note) "
+                       "VALUES (%s,%s,%s,'reachhunt','reachhunt',now(),%s) ON CONFLICT (contact_id, email) DO UPDATE SET "
+                       "status=EXCLUDED.status, provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note "
+                       "WHERE engine_contact_emails.source <> 'operator' RETURNING id", (row["contact_id"], email, status, note)).fetchone()
+    stats["credits"] += credits - row["credits"]
+    _end(db, row, "found", note, stats, actor, email=email, email_status=status, credits=credits)
+    if em and status == "VALID" and on_domain and not is_suppressed(db, email=email):
+        from dentrebair.engine.drafts import use_found_email
+        if use_found_email(db, cfg, str(row["opportunity_id"]), str(row["contact_id"]), str(em["id"]), email, actor=actor):
+            stats["attached"] += 1
+
+
+def lookups_for(db: Database, opportunity_id: str) -> list[dict]:
+    return db.all("SELECT l.*, ct.full_name FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
+                  "WHERE l.opportunity_id=%s ORDER BY l.created_at", (opportunity_id,))
+
+
+# ---------------------------------------------------------------- steps 1 and 2 again (after deploying)
+def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: bool, campaign_id: str | None = None,
+                  actor: str = ACTOR) -> list[dict[str, Any]]:
+    """Run steps 1 and 2 again for every contact-pending buyer that has no usable address and no ReachHunt lookup yet,
+    for example once Reacher can reach mail servers. A confirmed address becomes the recipient; a real failure queues
+    ReachHunt (when `reachhunt`)."""
+    from types import SimpleNamespace
+    from dentrebair.engine.buyers import _verify_email, third_step
+    from dentrebair.engine.drafts import use_found_email
+    rows = db.all(
+        "SELECT o.id AS opportunity_id, ct.id AS contact_id, ct.full_name, co.* FROM engine_opportunities o "
+        "JOIN engine_opportunity_contacts oc ON oc.opportunity_id=o.id AND oc.is_buyer JOIN engine_contacts ct ON ct.id=oc.contact_id "
+        "JOIN engine_companies co ON co.id=o.company_id WHERE o.contact_pending AND o.state NOT IN ('rejected','closed','sent') "
+        "AND (%s::uuid IS NULL OR o.campaign_id=%s::uuid) "
+        "AND NOT EXISTS (SELECT 1 FROM engine_contact_emails e WHERE e.contact_id=ct.id AND (e.status='VALID' OR e.source='operator')) "
+        "AND NOT EXISTS (SELECT 1 FROM engine_email_lookups l WHERE l.contact_id=ct.id)", (campaign_id, campaign_id))
+    deps = SimpleNamespace(email=verifier, reachhunt=reachhunt)
+    out = []
+    for r in rows:
+        notes: list[str] = []
+        published = db.one("SELECT email FROM engine_contact_emails WHERE contact_id=%s AND source='published' LIMIT 1",
+                            (r["contact_id"],))
+        person = SimpleNamespace(name=r["full_name"], email=published["email"] if published else None)
+        email, answer = _verify_email(deps, db, person, r, notes)
+        lookup = third_step(deps, person, r, email, answer, notes)
+        with db.tx() as c:
+            em = None
+            if email:
+                em = c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at, note) "
+                               "VALUES (%s,%s,%s,%s,%s,now(),%s) ON CONFLICT (contact_id, email) DO UPDATE SET status=EXCLUDED.status, "
+                               "provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note RETURNING id",
+                               (r["contact_id"], email["email"], email["status"], email["source"], email["provider"], email["note"])).fetchone()
+            if lookup:
+                queue(c, str(r["contact_id"]), str(r["opportunity_id"]), lookup)
+            audit(c, actor, "engine:email_retry", "engine_opportunity", str(r["opportunity_id"]),
+                  {"email_status": email["status"] if email else None, "reachhunt_queued": bool(lookup), "notes": notes})
+        attached = bool(em and email["status"] == "VALID" and
+                        use_found_email(db, cfg, str(r["opportunity_id"]), str(r["contact_id"]), str(em["id"]), email["email"], actor=actor))
+        out.append({"buyer": r["full_name"], "company": r["name"], "email": email["status"] if email else None,
+                    "recipient_set": attached, "reachhunt_queued": bool(lookup), "notes": notes})
+    return out

@@ -38,7 +38,7 @@ from dentrebair.engine.capabilities import CapabilityRegistry, load_capabilities
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.drafts import DraftError, _draft, _frozen, _new_version, _recheck, _value_line, gather
 from dentrebair.engine.economics import numbers_in
-from dentrebair.engine.enums import BudgetLevel, DraftStatus, Stage, TaskStatus, TerminationReason
+from dentrebair.engine.enums import BudgetLevel, DraftStatus, SolutionOption, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
 from dentrebair.persistence.db import Database, J
@@ -193,14 +193,21 @@ def brief_problems(b: ImageBrief, *, automation_allowed: bool, source_terms: lis
     return errs
 
 
-KIND_STYLE = {StepKind.AUTOMATED: "soft green tile with a small gear or spark icon (the system does it)",
+# AI is shown only where the recommended change is AI (operator, 2026-12-09): a subtle touch, never a robot or the word.
+AI_TOUCH = ("soft green tile; the system does this step with AI, shown subtly: a small spark mark on the screen and a "
+            "suggestion or summary appearing on its own (no robot, no brain, no chip, no 'AI' text)")
+NO_AI = ("Show no AI anywhere: no sparkles, robots, brains, chips or glowing effects. The change is made by people and "
+         "the tools named, not by AI.")
+KIND_STYLE = {StepKind.AUTOMATED: "soft green tile with a small gear icon (the software does it)",
               StepKind.HUMAN: "tile with an orange accent and a person icon (a person decides or acts)",
               StepKind.DASHBOARD: "tile showing a simple screen of icons and bars, no words (the owner sees the state)"}
 
 
-def image_prompt(b: ImageBrief, company: str, industry: str, feedback: list[str] | None = None) -> str:
+def image_prompt(b: ImageBrief, company: str, industry: str, feedback: list[str] | None = None, *, ai: bool = False) -> str:
+    """`ai`: the recommended change is AI, so automated steps carry a subtle AI touch; otherwise the image shows none."""
     template = load_file_prompt(TEMPLATE).text
-    turn = "\n".join(f'  {i}. Label: "{t.label}" | Style: {KIND_STYLE[t.kind]} | Icon: {t.icon}' for i, t in enumerate(b.turn, 1))
+    style = lambda k: AI_TOUCH if ai and k == StepKind.AUTOMATED else KIND_STYLE[k]   # noqa: E731
+    turn = "\n".join(f'  {i}. Label: "{t.label}" | Style: {style(t.kind)} | Icon: {t.icon}' for i, t in enumerate(b.turn, 1))
     tiles = "\n".join(f'  - Figure: "{x.figure}" | Label: "{x.label}" | Icon: {x.icon}' if x.figure else
                       f'  - Label: "{x.label}" | Icon (shown large, in place of a figure): {x.icon}' for x in b.benefits)
     spec = (f"\n\n## Filled input for this image\nCompany (do not draw a logo or write the company name): {company}\n"
@@ -215,7 +222,8 @@ def image_prompt(b: ImageBrief, company: str, industry: str, feedback: list[str]
                f'Left scene (today): "{b.before.label}" | Draw: {b.before.visual}\n') +
             f"Middle, three steps joined by arrows:\n{turn}\n"
             f'Right scene (with the change): "{b.after.label}" | Draw: {b.after.visual}\n'
-            f"Tiles under the right scene:\n{tiles}")
+            f"Tiles under the right scene:\n{tiles}"
+            + ("" if ai else f"\n\n{NO_AI}"))
     if feedback:
         spec += "\n\n## Corrections from the review of the previous attempt\n" + "\n".join(f"- {f}" for f in feedback)
     return template + spec
@@ -423,7 +431,8 @@ def make_handlers(deps: ImageDeps) -> dict[str, Handler]:
                 if attempts:
                     break                                  # earlier attempts are stored; stop before paying for another
                 raise BudgetRefused(BudgetLevel.COMPANY, room, Decimal("0"), needed)
-            text = image_prompt(brief, d.company["name"], d.company.get("industry") or "", feedback)
+            text = image_prompt(brief, d.company["name"], d.company.get("industry") or "", feedback,
+                                ai=d.solution["recommended"] == SolutionOption.AI)
             r = deps.budget.reserve(ctx.spend, Decimal(str(im.cost_estimate_usd)))
             try:
                 img = deps.generate(text)

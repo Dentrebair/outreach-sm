@@ -391,3 +391,49 @@ def test_no_matching_page_means_no_link(db, policy, drafted):
     set_image_link(db, x.did, "none", actor="operator")                       # and take it off again
     row = draft_of(db, x.oid)
     assert row["image_link"] is None and row["version"] == v + 1 and row["content_hash"] == dr.draft_hash(row)
+
+
+def test_review_page_shows_the_email_as_it_will_be_sent(db, policy, drafted):
+    """Operator, 2026-12-09: the review page showed raw text (no spacing, no clickable link, no signature) and an
+    operator note inside the email. It now shows the composed email; notes sit outside it."""
+    from fastapi.testclient import TestClient
+
+    from dentrebair.api.app import create_app
+    x = drafted
+    with_images(x, FakeImages(), brief={**BRIEF, "page": "real-estate/whatsapp-lead-follow-up"})
+    run_image(db, x)
+    dr.edit(db, x.rt.cfg, x.did, subject=SUBJECT, body=BODY_L1 + "\n\nOur guide: https://dentrebair.com/process-review", actor="operator")
+    w = build(db, policy, x, approve=False)
+    html = TestClient(create_app(w.rt)).get(f"/engine/opportunities/{x.oid}").text
+    email = html.split('class="sheet-body sheet-email">', 1)[1].split("</article>", 1)[0]
+    row = draft_of(db, x.oid)
+    from dentrebair.execution.render import SPACER
+    assert email.count(SPACER) >= 3                                                      # spaced paragraphs
+    assert '<a href="https://dentrebair.com/process-review">https://dentrebair.com/process-review</a>' in email
+    assert f'<a href="{LEADS}" target="_blank" rel="noopener"><img src="/engine/drafts/{x.did}/image/{row["image_id"]}"' in email
+    payload, _ = w.s.compose(w.s._draft(x.did), w.s.mailbox_for(w.s._draft(x.did)))
+    tail = payload["html"].split("</a></p>", 1)[1].split("</body>", 1)[0]               # after the image: question, signature, footer
+    if payload.get("signature_logo"):
+        tail = tail.replace(f'src="cid:{payload["signature_logo"]["cid"]}"', 'src="/brand/signature-logo"')
+    assert tail.strip() and tail.strip() in email and "unsubscribe" in email             # the same email the send composes
+    assert "Clicking the image opens" not in email and "Clicking the image opens" in html  # operator notes stay outside
+
+
+def test_ai_is_shown_only_when_the_recommended_change_is_ai():
+    """Operator, 2026-12-09: a subtle AI touch only where AI is proposed; otherwise the image shows no AI at all."""
+    from dentrebair.engine.images import AI_TOUCH, NO_AI, image_prompt
+    b = ImageBrief.parse_json(BRIEF)                       # two AUTOMATED steps, one HUMAN
+    plain = image_prompt(b, "Synthetic Freight", "freight")
+    assert NO_AI in plain and AI_TOUCH not in plain and "small gear icon (the software does it)" in plain
+    ai = image_prompt(b, "Synthetic Freight", "freight", ai=True)
+    assert NO_AI not in ai and ai.count(AI_TOUCH) == 2 and "person decides or acts" in ai
+
+
+def test_process_redesign_image_is_drawn_without_ai(db, drafted):
+    x = drafted
+    gen = with_images(x, FakeImages(), brief={**BRIEF, "turn": [{**t, "kind": "HUMAN"} for t in BRIEF["turn"]]})
+    db.run("UPDATE engine_solutions SET recommended='process_redesign' WHERE opportunity_id=%s", (x.oid,))
+    x.llm.responses["engine_solution"] = None
+    run_image(db, x)
+    from dentrebair.engine.images import NO_AI
+    assert NO_AI in gen.prompts[-1]

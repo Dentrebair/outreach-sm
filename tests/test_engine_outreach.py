@@ -100,17 +100,17 @@ class FakeVerifier:
 def outreach(db, make):
     """Research -> verify -> solution -> buyer -> draft, every model scripted. Returns the runtime and ids."""
     def _go(*, sol=None, verify=None, people=None, draft=None, pages=None, email=None, scores=ELIGIBLE, until=None,
-            implementation_cost=None):
+            implementation_cost=None, reachhunt=False):
         fetcher = FakeFetcher({TEAM_URL: TEAM} if pages is None else pages)
         rt, cid, co, llm = make(research=research_with((scores, [])), fetcher=fetcher)
         llm.responses.update({"engine_verification": verify or verifier(), "engine_solution": sol or solution(),
                               "engine_buyers": people or buyers(OMAR, SARA), "engine_draft": draft or drafter()})
         if implementation_cost:
             rt.cfg.solutions.implementation_cost_usd = implementation_cost
-        if email is not None:
+        if email is not None or reachhunt:
             rt.handlers.update(buyer_handlers(BuyerDeps(
                 llm=llm, budget=rt.budget, cfg=rt.cfg, search=[], fetcher=fetcher, email=email, today=lambda: TODAY,
-                on_found=lambda c, k, o: queue_draft(db, c, k, o))))
+                reachhunt=reachhunt, on_found=lambda c, k, o: queue_draft(db, c, k, o))))
         run_research(db, rt, cid, co)
         tasks = {}
         while (t := work(db, rt)) is not None:

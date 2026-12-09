@@ -50,6 +50,22 @@ def email_verifier(settings: Settings | None = None, policy: PolicyConfig | None
                          int(p.get("contacts.finder_max_candidates", 8)))
 
 
+def reachhunt_provider(settings: Settings | None = None, db: Database | None = None) -> Any:
+    """ReachHunt (D-062) when ENRICHMENT_PROVIDER=reachhunt and a key is set, else None. Its lead lists are remembered
+    in the same system control the legacy pipeline uses."""
+    s = settings or get_settings()
+    if s.enrichment_provider != "reachhunt" or not s.reachhunt_api_key:
+        return None
+    from dentrebair.integrations.reachhunt.client import ReachHuntClient, ReachHuntEnrichment, ReachHuntLists
+    from dentrebair.persistence.repo import Repo
+    repo = Repo(db) if db is not None else None
+    client = ReachHuntClient(s.reachhunt_api_key.get_secret_value(), timeout_s=60)
+    lists = ReachHuntLists(client, {"enrich": s.reachhunt_enrich_list_id, "dm": s.reachhunt_dm_list_id},
+                           load=lambda: ((repo.get_control("reachhunt_lists") or {}).get("value", {}) if repo else {}),
+                           save=lambda v: repo.set_control("reachhunt_lists", v, "system") if repo else None)
+    return ReachHuntEnrichment(client, lists, s.reachhunt_account_id)
+
+
 def image_generator(settings: Settings | None = None, policy: PolicyConfig | None = None) -> Any:
     """OpenRouter image generation (D-058), trying `models.image` in order. None without an OpenRouter key.
     Not built inside `build_engine`: the CLI passes it explicitly, so tests and scripts never pay for an image by accident."""
@@ -98,10 +114,11 @@ class EngineRuntime:
 def build_engine(db: Database, *, settings: Settings | None = None, policy: PolicyConfig | None = None, llm: LLMGateway | None = None,
                  places: list[Provider] | None = None, jobs: list[Provider] | None = None, reviews: list[Provider] | None = None,
                  search: list[Provider] | None = None, fetcher: Any = None, usage: Any = None, today=None,
-                 email: Any = None, image: Any = None) -> EngineRuntime:
+                 email: Any = None, image: Any = None, reachhunt: Any = None) -> EngineRuntime:
     """`email`: the buyer email verifier (Reacher). Not built from Settings here: the CLI passes it explicitly
     (`email_verifier`), so tests and scripts never make SMTP checks by accident. `image`: the image generator
-    (`image_generator`), passed the same way; without it no image task is queued."""
+    (`image_generator`), passed the same way; without it no image task is queued. `reachhunt`: the ReachHunt
+    provider (`reachhunt_provider`), passed the same way; without it no ReachHunt lookup is queued (D-062)."""
     s = settings or get_settings()
     p = policy or get_policy()
     cfg = EngineConfig.load(p)
@@ -153,6 +170,7 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
     vdeps = VerificationDeps(llm=llm, budget=budget, cfg=cfg, search=search, today=sdeps.today,
                              on_verified=lambda campaign, company, opp: queue_solution(db, campaign, company, opp))
     bdeps = BuyerDeps(llm=llm, budget=budget, cfg=cfg, search=search, fetcher=fetcher, email=email, today=sdeps.today,
+                      reachhunt=reachhunt is not None and cfg.buyers.reachhunt.enabled,
                       on_found=lambda campaign, company, opp: queue_draft(db, campaign, company, opp))
     handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
                 **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),
