@@ -1,4 +1,4 @@
-# Playbook guidance (PLAYBOOKS.md v1.0, D-008, D-041, D-049). Versioned in git (AT-60): change the text, bump the
+# Playbook guidance (PLAYBOOKS.md v2, D-008, D-041, D-049, D-054). Versioned in git (AT-60): change the text, bump the
 # version. Each run stores the version and the SHA-256 of the guidance and prompt it used; `git log -p` on this
 # file restores any earlier version. Code decides which playbook runs; the model only follows it.
 PB-01:
@@ -23,15 +23,16 @@ PB-02:
     implications, second-order effects, the processes affected, alternative interpretations and commercial
     relevance. Hiring is not proof of inefficiency or of intent to replace staff. An undated event is not a trigger.
 PB-03:
-  version: "1.0.0"
+  version: "1.1.0"
   name: Diagnostic
   question: The process is known but its constraint is unclear. What most plausibly causes it?
   guidance: |
     Work only from the sources given; make no searches. Decompose the process into inputs, outputs, dependencies,
-    bottlenecks and exceptions. Apply first principles, Theory of Constraints, Five Whys and inversion. Return a
-    process hypothesis, root-cause candidates with the evidence for and against each, existing solutions, the
-    questions that would validate them, and non-AI alternatives. An internal cause without direct evidence stays a
-    hypothesis.
+    bottlenecks and exceptions. Apply first principles, Theory of Constraints, Five Whys and inversion, and test the
+    diagnostic patterns listed for this opportunity (if any) against the sources: say which the evidence supports,
+    which it contradicts and which it cannot tell. Return a process hypothesis, root-cause candidates with the
+    evidence for and against each, existing solutions, the questions that would validate them, and non-AI
+    alternatives. An internal cause without direct evidence stays a hypothesis; a pattern is never evidence.
 PB-04:
   version: "1.0.0"
   name: Value-first
@@ -74,3 +75,44 @@ PB-07:
     the least certain input; say so plainly when there is no crossover or the inputs are unknown. Give low, base and
     high scenarios, mark every input as evidenced or assumed, and classify derived numbers as estimates. Time saved
     is not automatically cash saved.
+PB-08:
+  version: "1.0.0"
+  name: Economic flow mapping
+  question: How do money, resources and value move through this process, and where do they stall or leak?
+  guidance: |
+    Work only from the sources given; make no searches. This is EM-02. Trace the flow the opportunity touches from
+    first customer contact to cash received (or from purchase to use): who hands what to whom, what waits for what,
+    and where money, materials or time are tied up. Name the bottleneck the sources point to and the step whose
+    delay or failure costs most. Mark every volume, delay and amount as evidenced (with a quote) or assumed, classify
+    derived numbers as estimates with the arithmetic shown, and say plainly when the sources do not show the flow.
+PB-09:
+  version: "1.0.0"
+  name: Substitute the substitute
+  question: What does the company already spend on people, software or workarounds to cope with this, and could that spend be replaced?
+  guidance: |
+    Work only from the sources given; make no searches. This is EM-03. Look for the current substitute: roles
+    advertised for the work, tools and subscriptions named, outsourced services, manual workarounds described in
+    reviews or on the website. For each, state what it does, the evidence and what it plausibly costs (estimate,
+    arithmetic shown, inputs marked evidenced or assumed). A job advert shows a role is advertised, not that it is
+    wasted; time saved is not automatically cash saved. Say which part of the spend a change could displace and
+    which it could not.
+PB-10:
+  version: "1.0.0"
+  name: Stranded assets
+  question: Which data, equipment, knowledge or customer relationships does the company already have but underuse?
+  guidance: |
+    Work only from the sources given; make no searches. This is EM-04. Look for assets the sources show: equipment
+    or fleet, records and data the company collects, know-how its staff hold, its customer base and reviews. For
+    each, state the evidence that it exists, the evidence (if any) that it is underused, and the value it could
+    create (new service, better utilisation, retention), classified as a hypothesis unless the company says so.
+    Never assume an asset exists because the industry usually has it.
+PB-11:
+  version: "1.0.0"
+  name: Contract renewal
+  question: Is there a dated, public purchasing or vendor commitment (tender, contract term, renewal) that applies to this company?
+  guidance: |
+    This is UM-01. Look for official tender or contract-award notices, the company's own statements about contracts
+    and suppliers, and public procurement records naming the company. Record the buyer, the contract, its dates and
+    the source. A purchasing window counts only with a dated official or company source; a renewal guessed from a
+    typical contract length is a hypothesis, never a fact. Never invent a deadline, a purchasing window or financial
+    pressure. Unknown timing means no urgency.

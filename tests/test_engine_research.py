@@ -122,7 +122,8 @@ def dims(**scores):
 def opp(key, current, *, d=None, title="Quote preparation is manual", category="capacity_expansion",
         process="preparing freight quotes for customers", constraint="quotes are assembled manually from emails",
         desired="customers get quotes the same day", gaps=None):
-    return {"key": key, "title": title, "category": category, "process": process, "constraint": constraint,
+    return {"key": key, "title": title, "category": category, "outcomes": ["capacity_expansion"], "process": process,
+            "constraint": constraint,
             "current_state": "Quotes are prepared by hand.", "current_state_claims": current, "desired_state": desired,
             "gap": "turnaround", "awareness": None, "value_hypothesis": "faster quotes win more shipments",
             "alternative_explanations": [], "existing_solutions": [], "non_ai_alternatives": ["a rate card"],

@@ -95,8 +95,8 @@ class PlaybookConfig(StrictModel):
     def _table(self) -> "PlaybookConfig":
         if sorted(self.order) != sorted(PlaybookId) or len(set(self.order)) != len(self.order):
             raise ValueError("playbook order must list every playbook exactly once")
-        if set(self.searching) - {PlaybookId.PB01, PlaybookId.PB02, PlaybookId.PB06}:
-            raise ValueError("only PB-01, PB-02 and PB-06 may search (D-042, AT-25)")
+        if set(self.searching) - {PlaybookId.PB01, PlaybookId.PB02, PlaybookId.PB06, PlaybookId.PB11}:
+            raise ValueError("only PB-01, PB-02, PB-06 and PB-11 may search (D-042, D-054, AT-25)")
         if set(self.estimated_usd) != {"search", "template"} or any(v < 0 for v in self.estimated_usd.values()):
             raise ValueError("estimated_usd needs non-negative search and template estimates")
         return self

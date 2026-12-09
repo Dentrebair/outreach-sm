@@ -13,8 +13,10 @@ Routing is code, never the model (AT-27). After research, and when the operator 
      gaps, lower estimated cost, fixed playbook order) and the first group of the first candidate wins (AT-23).
   4. At most `max_activations` per company per campaign; a further request is refused (AT-26).
 
-The `playbook` task: PB-01, PB-02 and PB-06 may search (at most `max_searches`, grounded like research); the others
-are analysis templates with zero searches (AT-25). One model call returns findings tied to the task's gaps. Code
+The `playbook` task: PB-01, PB-02, PB-06 and PB-11 may search (at most `max_searches`, grounded like research); the
+others are analysis templates with zero searches (AT-25, D-054). PB-03 also receives the diagnostic patterns mapped on
+the opportunity (D-054); a deadline (PB-06) or purchasing window (PB-11) is resolved only with an official or company
+source. One model call returns findings tied to the task's gaps. Code
 rejects mismatched IDs (AT-29), queues findings about anything else as unrelated signals (AT-29), grounds every
 finding like a research claim, and decides which gaps are resolved. Cost and duration come from the application.
 """
@@ -41,6 +43,7 @@ from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.enums import (Classification, GapKind, GapSeverity, PlaybookId, Stage, TaskStatus,
                                      TerminationReason)
 from dentrebair.engine.identity import canonical_domain
+from dentrebair.engine.intelligence import load_taxonomy
 from dentrebair.engine.opportunities import ClaimOut, GroundedClaim, ground_claims
 from dentrebair.engine.providers.base import Provider
 from dentrebair.engine.registry import Registry
@@ -73,8 +76,22 @@ def load_playbooks() -> dict[PlaybookId, PlaybookDef]:
     return out
 
 
-def prompt_sha(prompt_text: str, pb: PlaybookDef) -> str:
-    return hashlib.sha256(f"{prompt_text}\n---\n{pb.version}\n{pb.guidance}".encode()).hexdigest()
+def prompt_sha(prompt_text: str, pb: PlaybookDef, extra: str = "") -> str:
+    """Hash of everything the run was told: prompt, playbook guidance and (PB-03) the mapped patterns."""
+    tail = f"\n---\n{extra}" if extra else ""
+    return hashlib.sha256(f"{prompt_text}\n---\n{pb.version}\n{pb.guidance}{tail}".encode()).hexdigest()
+
+
+def pattern_block(opp: dict) -> str:
+    """D-054: the diagnostic patterns mapped on the opportunity, for a PB-03 run. Empty when none are mapped."""
+    tax = load_taxonomy()
+    lines = []
+    for m in opp.get("mappings") or []:
+        mod = tax.patterns.get(m["module"])
+        if mod:
+            basis = "supported by recorded claims" if m["basis"] == "evidence" else "industry prior, not a company fact"
+            lines.append(f"- {m['module']} {mod.name}: {mod.investigation} ({basis})")
+    return ("DIAGNOSTIC PATTERNS mapped on this opportunity (test each against the sources):\n" + "\n".join(lines)) if lines else ""
 
 
 # ---------------------------------------------------------------- model-facing schema
@@ -372,9 +389,10 @@ def make_handlers(deps: PlaybookDeps) -> dict[str, Handler]:
         known = ctx.db.all("SELECT cl.text, cl.classification, cl.basis FROM engine_opportunity_claims oc JOIN engine_claims cl "
                            "ON cl.id=oc.claim_id WHERE oc.opportunity_id=%s ORDER BY cl.created_at, cl.id", (opp_id,))
         prompt = load_file_prompt(WORKER)
-        sha = prompt_sha(prompt.text, book)
+        patterns = pattern_block(opp) if pb == PlaybookId.PB03 else ""
+        sha = prompt_sha(prompt.text, book, patterns)
         instructions = (f"{prompt.text}\n\nPLAYBOOK {pb.value} {book.name} (version {book.version})\n"
-                        f"Question: {book.question}\n{book.guidance}")
+                        f"Question: {book.question}\n{book.guidance}" + (f"\n{patterns}" if patterns else ""))
         payload = "\n".join(_company_lines(co, deps.today()) + [
             f"playbook_id: {pb.value}", f"opportunity_id: {opp_id}",
             f"Opportunity: {opp['title']} | process: {opp['process']} | constraint: {opp['constraint_text']} | "
@@ -425,11 +443,11 @@ def make_handlers(deps: PlaybookDeps) -> dict[str, Handler]:
             for k, cl in grounded.items():
                 if label not in by_key[k].gaps or not cl.company_evidenced or cl.classification == Classification.HYPOTHESIS:
                     continue
-                if gap["kind"] == GapKind.DEADLINE and not any(
+                if gap["kind"] in (GapKind.DEADLINE, GapKind.PURCHASING_WINDOW) and not any(
                         r.relation == "supports" and r.evidence_id and (official_source(labels[r.label]["url"])
                                                                         or cl.basis.value == "company_statement")
                         for r in cl.refs):
-                    continue                                    # PB-06: a deadline needs an official or company source
+                    continue                        # PB-06/PB-11: a deadline or purchasing window needs an official or company source
                 return True
             return False
 

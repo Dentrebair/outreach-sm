@@ -14,6 +14,7 @@ from pydantic import Field, model_validator
 
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.enums import Lens
+from dentrebair.engine.intelligence import IndustryIntelligence, load_taxonomy
 
 PATH = Path(__file__).with_name("registry.yaml")
 
@@ -35,6 +36,7 @@ class Industry(StrictModel):
     maps_terms: list[str] = Field(min_length=1)
     category_keywords: list[str] = Field(min_length=1)
     archetypes: list[str] = Field(min_length=1)
+    intelligence: IndustryIntelligence = Field(default_factory=IndustryIntelligence)
 
 
 class Registry(StrictModel):
@@ -48,7 +50,18 @@ class Registry(StrictModel):
             unknown = set(ind.archetypes) - set(self.archetypes)
             if unknown:
                 raise ValueError(f"industry {key} names unknown archetypes {sorted(unknown)}")
+            tax = load_taxonomy()
+            for kind, ids in (("pattern", ind.intelligence.patterns), ("economic", ind.intelligence.economic),
+                              ("urgency", ind.intelligence.urgency)):
+                wrong = [m for m in ids if tax.kind(m) != kind]
+                if wrong:
+                    raise ValueError(f"industry {key}: {wrong} are not {kind} modules")
         return self
+
+    def priorities(self, industry: str | None) -> IndustryIntelligence:
+        """An industry's research priorities (D-054); empty for an unknown or unmapped industry."""
+        ind = self.industries.get(industry or "")
+        return ind.intelligence if ind else IndustryIntelligence()
 
     def match_industry(self, categories: list[str], search_term: str | None = None) -> str | None:
         """The industry whose keywords match the most Maps categories (ties: registry order). None if nothing matches."""

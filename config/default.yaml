@@ -278,9 +278,11 @@ engine:
     merge_similarity: 0.5        # token overlap of process and constraint for merging opportunities (FR-05)
   playbooks:                   # Phase 3: optional playbook (CR-001 §9, D-041, D-048, D-049)
     routing: {problem_awareness: PB-01, recent_change: PB-02, deadline: PB-06, root_cause: PB-03,
-              proof_of_capability: PB-04, revenue_impact: PB-05, economic_justification: PB-07}   # other gap kinds: none
-    searching: [PB-01, PB-02, PB-06]          # the others are zero-search analysis templates (AT-25)
-    order: [PB-01, PB-02, PB-06, PB-03, PB-04, PB-05, PB-07]   # last tie-break
+              proof_of_capability: PB-04, revenue_impact: PB-05, economic_justification: PB-07,
+              economic_bottleneck: PB-08, existing_expenditure: PB-09, underutilized_resources: PB-10,
+              purchasing_window: PB-11}   # D-054; other gap kinds: none
+    searching: [PB-01, PB-02, PB-06, PB-11]   # the others are zero-search analysis templates (AT-25, D-054)
+    order: [PB-01, PB-02, PB-06, PB-11, PB-03, PB-04, PB-05, PB-07, PB-08, PB-09, PB-10]   # last tie-break
     max_activations: 1           # per company per campaign in the pilot (AT-26)
     max_searches: 2              # per searching activation; also capped by the playbook stage ceiling
     results_per_query: 5

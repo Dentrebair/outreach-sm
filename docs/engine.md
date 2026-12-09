@@ -19,13 +19,14 @@ approved email at a time when the operator clicks, and only when live sending is
 | `untrusted.py` | Screens external text and wraps it as data before it reaches any prompt. |
 | `llm.py` | Structured model calls through the existing OpenRouter gateway, charged to the engine budget. |
 | `providers/` | Interfaces for Places (Apify Maps), Jobs (Apify Indeed), Reviews (DataForSEO) and Search (Exa); mocks in `mocks.py`, live adapters in `apify.py`, `dataforseo.py`, `exa.py`. |
-| `registry.yaml`, `registry.py` | Static archetype registry (D-030): 18 industries with Maps search terms, 8 archetypes. Industry assumptions, never company facts. |
+| `registry.yaml`, `registry.py` | Static archetype registry (D-030): 18 industries with Maps search terms, 8 archetypes, and each industry's priority patterns and modules (D-054). Industry assumptions, never company facts. |
 | `identity.py` | Canonical domains, name matching, duplicate and possible-duplicate lookups (AT-10). |
 | `evidence.py` | Evidence records and converters from Maps, Indeed, homepage and reviews. |
 | `sourcing.py` | `source_maps` task (Maps search or place IDs) and CSV import. |
 | `screening.py`, `scoring.py` | `screen` and `screen_followup` tasks; the screening schema, grounding, score, coverage and route. |
 | `research.py`, `opportunities.py` | `research` task; the research output schema, claim and opportunity checks, scoring and merging. |
-| `playbooks.py`, `playbooks.yaml` | Playbook router and `playbook` task; the seven versioned playbook guidance texts. |
+| `playbooks.py`, `playbooks.yaml` | Playbook router and `playbook` task; the eleven versioned playbook guidance texts (PB-08 to PB-11 added by D-054). |
+| `intelligence.py`, `intelligence.yaml` | Intelligence taxonomy (D-054): discovery playbooks, diagnostic patterns DP-01 to DP-09, economic modules EM-01 to EM-04, urgency modules UM-01 to UM-03, and the playbook that runs each module. |
 | `verification.py` | `verify` task: selects one opportunity per company, runs the independent verifier and sets the verdict in code. |
 | `solutions.py`, `economics.py` | `solution` task: solution engineering, option comparison, registry checks; economics computed by code. |
 | `sales.py` | Desire, Urgency and Trust, readiness gates (L1 to L3), ranking and FR-08 metrics. Code only, no model call. |
@@ -307,6 +308,56 @@ opportunity page with a suggested outcome. Nothing is recorded automatically.
 **Outcomes (FR-13).** The operator records one of: no response, positive response, problem confirmed or denied,
 already solved, no budget, wrong contact, later timing, meeting, pilot, closed deal, opted out or bounced. The first
 outcome closes the opportunity (`sent → closed`); later ones are added to its history.
+
+## Intelligence mapping (D-054)
+
+The PRD amendment `docs/prd-amendment-playbooks-v2.md` adds a taxonomy on top of the playbooks. **Mapping is not
+execution**: an opportunity can map many patterns and modules, research stays one model call with no extra
+searches, and at most one playbook runs per company, for a critical or material public gap (D-049 unchanged).
+
+**IDs.** PB-01 to PB-07 keep their IDs, versions and history. The amendment's IDs are tags:
+
+| Amendment | Runs as | Searches |
+|---|---|---|
+| Explicit Problem, Trigger-Based, Diagnostic-Based, Value-First | PB-01, PB-02, PB-03, PB-04 | PB-01, PB-02 only |
+| EM-01 Revenue leakage | PB-05 | no |
+| EM-02 Economic flow mapping | PB-08 (new) | no |
+| EM-03 Substitute the substitute | PB-09 (new) | no |
+| EM-04 Stranded assets | PB-10 (new) | no |
+| UM-01 Contract renewal | PB-11 (new) | at most 2 |
+| UM-02 Economic breakpoint | PB-07 | no |
+| UM-03 Deadline-driven | PB-06 | at most 2 |
+| DP-01 to DP-09 | never run on their own; given to a PB-03 run | — |
+
+**Industry priorities.** `registry.yaml` stores the amendment's industry table under each industry's `intelligence`
+(a test checks it against the amendment document). Research receives them as one labelled line: an assumption about
+the industry that company evidence overrides. Industries without the block have no priorities.
+
+**What an opportunity stores** (migration `019_engine_intelligence.sql`):
+
+| Column | Content | Rule |
+|---|---|---|
+| `outcomes` | 1-3 of revenue improvement, cost optimization, capacity expansion, capability expansion, risk reduction, asset utilization | required in the research output; FR-05 `category` is kept |
+| `discovery` | PB-01, PB-02 or PB-03 with the claims that show it | dropped without surviving company evidence |
+| `mappings` | module, kind (pattern, economic, urgency), basis, claims, reason | `evidence` when it cites surviving company-evidenced claims; `industry_prior` when it cites none but the industry lists it; otherwise dropped. Evidence first. |
+| `intervention` | one of the seven value-first types, with a note, always `proposed` | a case study needs one in `capabilities.yaml` |
+
+Opportunities with the same process and constraint and a shared outcome are merged; mappings are combined, evidence
+winning over a prior. Rows stored before 019 keep empty values and still render.
+
+**Routing.** Four gap kinds were added: `economic_bottleneck` → PB-08, `existing_expenditure` → PB-09,
+`underutilized_resources` → PB-10, `purchasing_window` → PB-11. A purchasing window, like a deadline, is resolved
+only by an official or company source. PB-03 (version 1.1.0) receives the opportunity's mapped patterns, labelled
+evidence or industry prior; they are part of the stored prompt hash.
+
+**Provisional Desire, Urgency and Trust.** Unverified opportunities get an assessment computed by code
+(`sales.provisional`) from their research record, shown as provisional and never used in outreach. Urgency is at
+best "indicated, not verified" (an urgency dimension or urgency module citing company evidence); trust is at best a
+proposed intervention. The verified opportunity keeps the full assessment and readiness L1-L3.
+
+**Opportunity page.** Shows outcomes, how the opportunity was found, the proposed value-first step, each mapped
+module with its basis and whether it ran, the playbooks that actually ran, and the company's other opportunities
+with their (provisional) Desire, Urgency and Trust.
 
 ## Budgets
 

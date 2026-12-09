@@ -25,7 +25,9 @@ from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.enums import CompanyReason, CompanyState, GapSeverity, Lens, Stage, TaskStatus, TerminationReason
+from dentrebair.engine.capabilities import load_capabilities
 from dentrebair.engine.identity import on_shared_host, search_name
+from dentrebair.engine.intelligence import load_taxonomy
 from dentrebair.engine.opportunities import (GroundedClaim, GroundedOpportunity, NothingSolid, ResearchOutput, ResearchPlan,
                                              ground_claims, ground_opportunities)
 from dentrebair.engine.providers.base import Place, Provider, SearchPage, SearchRequest
@@ -144,6 +146,15 @@ def _company_lines(co: dict, today: dt.date) -> list[str]:
             f"Today's date: {today.isoformat()}"]
 
 
+def industry_priorities_line(registry: Registry, industry: str | None) -> str:
+    """D-054: the industry's priority modules, labelled as an assumption that company evidence overrides."""
+    pri = registry.priorities(industry)
+    tax = load_taxonomy()
+    named = [f"{m} {tax.module(m).name}" for m in pri.modules() if tax.module(m)]
+    return ("Industry research priorities (an assumption about the industry, never a company fact; look here first, "
+            "but company evidence overrides them and other modules may apply): " + ("; ".join(named) or "none"))
+
+
 def retry_note(worker: str, res) -> list[str]:
     """Validation retries are paid for (D-025); record why they happened."""
     if res.attempts <= 1:
@@ -224,11 +235,13 @@ def analyse(ctx: TaskContext, deps: ResearchDeps, co: dict, rows: list[dict], le
     sources += [as_data(k, f"registry:{k}", f"{k} | industry assumption\n{text}") for k, text in registry.items()]
     payload = "\n".join(_company_lines(co, deps.today()) + [
         f"Priority lenses: {', '.join(l.value for l in lenses)}",
+        industry_priorities_line(deps.registry, co["industry"]),
         "Company sources: " + "; ".join(f"{k} {r['source_type']} {r['published_at'] or 'undated'}" for k, r in labels.items()),
         "Industry assumption sources: " + (", ".join(registry) or "none"),
         "Collection notes: " + ("; ".join(notes) if notes else "none")])
     prompt = load_file_prompt(WORKER)
-    res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=sources,
+    instructions = f"{prompt.text}\n\n{load_taxonomy().describe()}"      # D-054: one source of truth, intelligence.yaml
+    res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=instructions, sources=sources,
                                 payload=payload, output_model=ResearchOutput, tier=deps.cfg.research.model_tier,
                                 max_tokens=deps.cfg.research.max_tokens, prompt_version=prompt.version)
     return res.output, labels, registry, res.model, res.prompt_version, retry_note(WORKER, res)
@@ -266,13 +279,17 @@ def record(ctx: TaskContext, deps: ResearchDeps, co: dict, *, lenses: list[Lens]
             oid = str(c.execute(
                 "INSERT INTO engine_opportunities(company_id, campaign_id, research_id, title, category, process, constraint_text, "
                 "current_state, desired_state, gap, awareness, value_hypothesis, alternative_explanations, existing_solutions, "
-                "non_ai_alternatives, archetypes, dimensions, score, coverage, enrichment_eligible, merged_from, recommended_playbook) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "non_ai_alternatives, archetypes, dimensions, score, coverage, enrichment_eligible, merged_from, recommended_playbook, "
+                "outcomes, discovery, mappings, intervention) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (cid, ctx.task["campaign_id"], rid, out.title, out.category.value, out.process, out.constraint, out.current_state,
                  out.desired_state, out.gap, out.awareness, out.value_hypothesis, J(out.alternative_explanations),
                  J(out.existing_solutions), J(out.non_ai_alternatives), J(o.archetypes),
                  J({n: {**d, "claims": [ids[k] for k in d["claims"]]} for n, d in o.dimensions.items()}), o.score, o.coverage,
-                 o.eligible, J(o.merged_from), out.recommended_playbook)).fetchone()["id"])
+                 o.eligible, J(o.merged_from), out.recommended_playbook, J(o.outcomes),
+                 J([{**d, "claims": [ids[k] for k in d["claims"]]} for d in o.discovery]),
+                 J([{**m, "claims": [ids[k] for k in m["claims"]]} for m in o.mappings]),
+                 J(o.intervention) if o.intervention else None)).fetchone()["id"])
             for role, keys in (("current_state", o.current_claims), ("supporting", o.supporting_claims)):
                 for k in keys:
                     c.execute("INSERT INTO engine_opportunity_claims(opportunity_id, claim_id, role) VALUES (%s,%s,%s) "
@@ -324,7 +341,9 @@ def make_handlers(deps: ResearchDeps) -> dict[str, Handler]:
         out, labels, registry, model, version, analysis_notes = analyse(ctx, deps, co, rows, p.priority_lenses, notes)
         notes += analysis_notes
         claims, claim_notes = ground_claims(out.claims, sources=labels, registry=registry, company_domain=co["canonical_domain"])
-        opps, opp_notes = ground_opportunities(out, claims, archetypes=set(deps.registry.archetypes), cfg=deps.cfg.research)
+        opps, opp_notes = ground_opportunities(out, claims, archetypes=set(deps.registry.archetypes), cfg=deps.cfg.research,
+                                               priors=set(deps.registry.priorities(co["industry"]).modules()),
+                                               case_studies=bool(load_capabilities().case_studies))
         notes += claim_notes + opp_notes
         nothing = None
         if not opps:

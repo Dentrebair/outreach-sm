@@ -471,6 +471,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         usable = {c.id for c in usable_claims(db, oid).values()}
         ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
                    approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words)
+        ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
             ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
                        versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
@@ -478,6 +479,47 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        recipient_problem=dr.recipient_problem(db, draft))
             ctx.update(engine_send_context(db, draft, opp))
         return render(request, "engine_opportunity.html", **ctx)
+
+    def engine_intelligence_context(db, opp: dict, claims: list[dict]) -> dict:
+        """D-054: what is mapped on the opportunity versus what actually ran, and the company's other opportunities."""
+        from dentrebair.engine.intelligence import load_taxonomy
+        from dentrebair.engine.playbooks import load_playbooks
+        from dentrebair.engine.sales import provisional
+        tax = load_taxonomy()
+        text = {str(c["id"]): c["text"] for c in claims}
+        runs = db.all("SELECT playbook_id, playbook_version, status, outcome, cost_usd, created_at FROM engine_playbook_runs "
+                      "WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
+        books = load_playbooks()
+
+        def ran(playbook: str | None) -> str:
+            hit = [r for r in runs if r["playbook_id"] == playbook]
+            return f"Ran: {(hit[-1]['outcome'] or hit[-1]['status']).replace('_', ' ')}" if hit else "Not run"
+
+        mapped = []
+        for m in opp.get("mappings") or []:
+            mod = tax.module(m["module"])
+            if mod is None:
+                continue
+            if m["kind"] == "pattern":
+                status = "Guidance in the PB-03 run" if any(r["playbook_id"] == "PB-03" for r in runs) else "Guidance only, never run on its own"
+            else:
+                status = ran(mod.playbook)
+            mapped.append({**m, "name": mod.name, "investigation": mod.investigation, "playbook": mod.playbook,
+                           "claim_texts": [text[c] for c in m["claims"] if c in text], "status": status})
+        discovery = [{**d, "name": tax.discovery[d["playbook"]].name, "claim_texts": [text[c] for c in d["claims"] if c in text]}
+                     for d in opp.get("discovery") or [] if d["playbook"] in tax.discovery]
+        executed = [{**r, "label": tax.playbook_label(r["playbook_id"]),
+                     "name": books[r["playbook_id"]].name if r["playbook_id"] in books else ""} for r in runs]
+        evidenced = {str(c["id"]) for c in claims if c["basis"] != "industry_assumption" and not c["contradicted"]}
+        others = []
+        for o in db.all("SELECT * FROM engine_opportunities WHERE company_id=%s AND campaign_id=%s AND id<>%s "
+                        "ORDER BY score DESC NULLS LAST, created_at", (opp["company_id"], opp["campaign_id"], opp["id"])):
+            ids = {str(r["claim_id"]) for r in db.all("SELECT oc.claim_id FROM engine_opportunity_claims oc JOIN engine_claims cl "
+                                                      "ON cl.id=oc.claim_id WHERE oc.opportunity_id=%s AND cl.basis<>'industry_assumption' "
+                                                      "AND NOT cl.contradicted", (o["id"],))}
+            others.append({**o, "dut": None if o["desire"] else provisional(o, ids)})
+        return {"mapped": mapped, "discovery": discovery, "executed": executed, "others": others,
+                "dut": None if opp["desire"] else provisional(opp, evidenced)}
 
     def engine_send_context(db, draft: dict, opp: dict) -> dict:
         """Phase 5b (D-053): the email exactly as it would leave, the send record, replies and outcomes."""

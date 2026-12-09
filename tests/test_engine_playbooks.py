@@ -116,18 +116,20 @@ def opportunity(db, co, title):
 
 # ================================================================ schema and configuration
 def test_sql_check_lists_match_enums():
-    sql = (ROOT / "migrations" / "015_engine_playbooks.sql").read_text()
-    block = sql[sql.index("ADD COLUMN kind"):]
-    assert set(re.findall(r"'([a-z_]+)'", block[: block.index("),")])) == {k.value for k in GapKind}
+    sql = (ROOT / "migrations" / "019_engine_intelligence.sql").read_text()      # D-054 replaced 015's list
+    block = sql[sql.index("engine_intelligence_gaps_kind_check CHECK"):]
+    assert set(re.findall(r"'([a-z_]+)'", block[: block.index(");")])) == {k.value for k in GapKind}
 
 
 def test_routing_table_is_config_and_validated():
     cfg = EngineConfig.load()
     assert {k.value: v.value for k, v in cfg.playbooks.routing.items()} == {
         "problem_awareness": "PB-01", "recent_change": "PB-02", "deadline": "PB-06", "root_cause": "PB-03",
-        "proof_of_capability": "PB-04", "revenue_impact": "PB-05", "economic_justification": "PB-07"}
+        "proof_of_capability": "PB-04", "revenue_impact": "PB-05", "economic_justification": "PB-07",
+        "economic_bottleneck": "PB-08", "existing_expenditure": "PB-09", "underutilized_resources": "PB-10",
+        "purchasing_window": "PB-11"}                                                     # D-054
     data = cfg.playbooks.to_json()
-    with pytest.raises(ValidationError):                                   # only PB-01, PB-02, PB-06 may search
+    with pytest.raises(ValidationError):                                   # only PB-01, PB-02, PB-06, PB-11 may search
         PlaybookConfig.parse_json({**data, "searching": ["PB-01", "PB-03"]})
     with pytest.raises(ValidationError):                                   # unknown gap kind
         PlaybookConfig.parse_json({**data, "routing": {**data["routing"], "gossip": "PB-01"}})

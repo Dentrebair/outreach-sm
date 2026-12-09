@@ -86,6 +86,29 @@ def assess(opp: dict, verification: dict, solution: dict, usable: dict[str, Usab
     return {"desire": desire, "urgency": urgency, "trust": trust}
 
 
+def provisional(opp: dict, evidenced: set[str]) -> dict[str, Any]:
+    """D-054: Desire, Urgency and Trust for an opportunity that has not been verified, from its research record only.
+    `evidenced`: IDs of its company-evidenced, uncontradicted claims. Always labelled provisional and never used in
+    outreach; urgency is at best "indicated" (unverified), trust at best a proposed intervention."""
+    value, u, t = _dim(opp, "commercial_value"), _dim(opp, "urgency"), _dim(opp, "trust_potential")
+    mappings = opp.get("mappings") or []
+    urgency_modules = [m["module"] for m in mappings if m["kind"] == "urgency" and m["basis"] == "evidence"
+                       and set(m["claims"]) & evidenced]
+    backed = [c for c in u.get("claims") or [] if c in evidenced]
+    if (u.get("score") is not None and backed) or urgency_modules:
+        urgency = {"status": "indicated", "modules": urgency_modules,
+                   "note": u.get("rationale") or "an urgency module cites company evidence; not verified"}
+    else:
+        urgency = {"status": "unknown", "modules": [], "note": "no evidenced reason to act now in the research"}
+    iv = opp.get("intervention")
+    return {"provisional": True,
+            "desire": {"outcomes": opp.get("outcomes") or [], "value_hypothesis": opp.get("value_hypothesis"),
+                       "commercial_value_score": value.get("score"),
+                       "modules": [m["module"] for m in mappings if m["kind"] == "economic"]},
+            "urgency": urgency,
+            "trust": {"status": "proposed" if iv else "none", "intervention": iv, "trust_potential_score": t.get("score")}}
+
+
 # ---------------------------------------------------------------- readiness gates
 @dataclass
 class Gate:

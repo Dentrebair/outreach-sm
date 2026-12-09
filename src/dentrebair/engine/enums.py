@@ -168,6 +168,10 @@ class GapKind(StrEnum):
     EXISTING_SOLUTIONS = "existing_solutions"
     FEASIBILITY = "feasibility"
     BUYER_ROLE = "buyer_role"
+    ECONOMIC_BOTTLENECK = "economic_bottleneck"            # D-054: EM-02
+    EXISTING_EXPENDITURE = "existing_expenditure"          # EM-03
+    UNDERUTILIZED_RESOURCES = "underutilized_resources"    # EM-04
+    PURCHASING_WINDOW = "purchasing_window"                # UM-01
 
 
 class PlaybookId(StrEnum):
@@ -178,6 +182,33 @@ class PlaybookId(StrEnum):
     PB05 = "PB-05"
     PB06 = "PB-06"
     PB07 = "PB-07"
+    PB08 = "PB-08"          # D-054: EM-02 Economic flow mapping
+    PB09 = "PB-09"          # EM-03 Substitute the substitute
+    PB10 = "PB-10"          # EM-04 Stranded assets
+    PB11 = "PB-11"          # UM-01 Contract renewal
+
+
+class OutcomeCategory(StrEnum):
+    """Commercial outcomes (PRD amendment v2 §4, D-054). An opportunity has one to three."""
+
+    REVENUE_IMPROVEMENT = "revenue_improvement"
+    COST_OPTIMIZATION = "cost_optimization"
+    CAPACITY_EXPANSION = "capacity_expansion"
+    CAPABILITY_EXPANSION = "capability_expansion"
+    RISK_REDUCTION = "risk_reduction"
+    ASSET_UTILIZATION = "asset_utilization"
+
+
+class Intervention(StrEnum):
+    """Value-first interventions (amendment v2 §5E). Always proposed; a case study must exist in the registry."""
+
+    SOLUTION_MAPPING = "cross_industry_solution_mapping"
+    PROCESS_ASSESSMENT = "process_assessment"
+    SAMPLE_WORKFLOW = "sample_workflow"
+    ECONOMIC_COMPARISON = "economic_comparison"
+    REVERSIBLE_PILOT = "reversible_pilot"
+    CASE_STUDY = "case_study"
+    SCOPED_OFFER = "scoped_offer"
 
 
 class Verdict(StrEnum):

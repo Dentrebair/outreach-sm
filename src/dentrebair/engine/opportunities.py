@@ -10,7 +10,9 @@ opportunities built on those claims. Code then:
       - any contradicting source: contradicted, never a verified fact (AT-16);
   * drops an opportunity whose current state rests on no company evidence (no invented opportunity, AT-64);
   * nulls an opportunity dimension that cites no surviving claim, then scores it on its own (AT-17, AT-18);
-  * merges opportunities with the same process, constraint and outcome (AT-19).
+  * merges opportunities with the same process, constraint and outcome (AT-19);
+  * keeps an intelligence mapping (D-054) only when it cites surviving company evidence, or, without evidence, when
+    the company's industry lists it as a priority (basis `industry_prior`); evidence-based mappings come first.
 """
 from __future__ import annotations
 
@@ -25,8 +27,10 @@ from pydantic import Field
 
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.config import OPPORTUNITY_DIMENSIONS, ResearchConfig
-from dentrebair.engine.enums import Basis, Classification, GapKind, GapSeverity, Lens, OpportunityCategory, PlaybookId
+from dentrebair.engine.enums import (Basis, Classification, GapKind, GapSeverity, Intervention, Lens, OpportunityCategory,
+                                     OutcomeCategory, PlaybookId)
 from dentrebair.engine.identity import canonical_domain
+from dentrebair.engine.intelligence import Taxonomy, load_taxonomy
 from dentrebair.engine.scoring import weighted
 
 
@@ -84,10 +88,30 @@ class GapOut(StrictModel):
     query: str | None = Field(default=None, max_length=160)   # one public search that could close it
 
 
+class DiscoveryOut(StrictModel):
+    """How the opportunity was found (D-054): explicit problem, trigger or diagnosis, with the claims that show it."""
+    playbook: Literal["PB-01", "PB-02", "PB-03"]
+    claims: list[str] = Field(default_factory=list, max_length=6)
+    reason: str = Field(max_length=200)
+
+
+class MappingOut(StrictModel):
+    """A diagnostic pattern, economic or urgency module that applies (D-054). Mapping never runs anything."""
+    module: str = Field(pattern=r"^(DP|EM|UM)-\d\d$")
+    claims: list[str] = Field(default_factory=list, max_length=6)
+    reason: str = Field(max_length=200)
+
+
+class InterventionOut(StrictModel):
+    type: Intervention
+    note: str = Field(max_length=300)
+
+
 class OpportunityOut(StrictModel):
     key: str = Field(pattern=r"^O\d+$")
     title: str = Field(min_length=3, max_length=120)
     category: OpportunityCategory
+    outcomes: list[OutcomeCategory] = Field(min_length=1, max_length=3)   # D-054
     process: str = Field(min_length=3, max_length=200)
     constraint: str = Field(min_length=3, max_length=300)
     current_state: str = Field(max_length=600)
@@ -103,6 +127,9 @@ class OpportunityOut(StrictModel):
     dimensions: OppDimensions
     gaps: list[GapOut] = Field(default_factory=list, max_length=11)
     recommended_playbook: PlaybookId | None = None  # stored only; code decides whether any playbook runs (AT-27)
+    discovery: list[DiscoveryOut] = Field(default_factory=list, max_length=3)
+    mappings: list[MappingOut] = Field(default_factory=list, max_length=12)
+    intervention: InterventionOut | None = None
 
 
 class NothingSolid(StrictModel):
@@ -224,6 +251,10 @@ class GroundedOpportunity:
     archetypes: list[str]
     gaps: list[GapOut]
     merged_from: list[str] = field(default_factory=list)
+    outcomes: list[str] = field(default_factory=list)
+    discovery: list[dict] = field(default_factory=list)       # {playbook, claims (keys), reason}
+    mappings: list[dict] = field(default_factory=list)        # {module, kind, basis, claims (keys), reason}
+    intervention: dict | None = None                          # {type, note, status: proposed}
     score: Decimal | None = None
     coverage: Decimal = Decimal("0")
     eligible: bool = False
@@ -235,8 +266,52 @@ def _score(o: GroundedOpportunity, cfg: ResearchConfig) -> None:
                   and all(o.dimensions[d]["score"] is not None for d in cfg.required))
 
 
+def _evidenced(keys: list[str], claims: dict[str, GroundedClaim]) -> list[str]:
+    return list(dict.fromkeys(k for k in keys if k in claims and claims[k].company_evidenced))
+
+
+def ground_mapping(o: OpportunityOut, claims: dict[str, GroundedClaim], *, priors: set[str], taxonomy: Taxonomy,
+                   case_studies: bool) -> tuple[list[dict], list[dict], dict | None, list[str]]:
+    """D-054: discovery entries need company evidence; a module mapping needs company evidence or, failing that, the
+    industry's priority list (then it is an industry prior, never a company fact). Evidence-based mappings first."""
+    notes: list[str] = []
+    discovery: dict[str, dict] = {}
+    for d in o.discovery:
+        cited = _evidenced(d.claims, claims)
+        if not cited:
+            notes.append(f"{o.key} discovery {d.playbook}: dropped, it cites no surviving company evidence")
+        elif d.playbook not in discovery:
+            discovery[d.playbook] = {"playbook": d.playbook, "claims": cited, "reason": d.reason}
+    mapped: dict[str, dict] = {}
+    for m in o.mappings:
+        kind = taxonomy.kind(m.module)
+        if kind is None:
+            notes.append(f"{o.key} mapping {m.module}: dropped, not a module in the taxonomy")
+            continue
+        cited = _evidenced(m.claims, claims)
+        if cited:
+            entry = {"module": m.module, "kind": kind, "basis": "evidence", "claims": cited, "reason": m.reason}
+        elif m.module in priors:
+            entry = {"module": m.module, "kind": kind, "basis": "industry_prior", "claims": [], "reason": m.reason}
+        else:
+            notes.append(f"{o.key} mapping {m.module}: dropped, no company evidence and not an industry priority")
+            continue
+        if m.module not in mapped or (entry["basis"] == "evidence" and mapped[m.module]["basis"] != "evidence"):
+            mapped[m.module] = entry
+    mappings = sorted(mapped.values(), key=lambda x: x["basis"] != "evidence")
+    intervention = None
+    if o.intervention:
+        if o.intervention.type == Intervention.CASE_STUDY and not case_studies:
+            notes.append(f"{o.key} intervention: a case study was proposed but the registry has none; dropped")
+        else:
+            intervention = {"type": o.intervention.type.value, "note": o.intervention.note, "status": "proposed"}
+    return list(discovery.values()), mappings, intervention, notes
+
+
 def ground_opportunities(out: ResearchOutput, claims: dict[str, GroundedClaim], *, archetypes: set[str],
-                         cfg: ResearchConfig) -> tuple[list[GroundedOpportunity], list[str]]:
+                         cfg: ResearchConfig, priors: set[str] = frozenset(), taxonomy: Taxonomy | None = None,
+                         case_studies: bool = True) -> tuple[list[GroundedOpportunity], list[str]]:
+    taxonomy = taxonomy or load_taxonomy()
     kept: list[GroundedOpportunity] = []
     notes: list[str] = []
     for o in out.opportunities:
@@ -254,8 +329,13 @@ def ground_opportunities(out: ResearchOutput, claims: dict[str, GroundedClaim], 
                 score = None
             dims[name] = {"score": score, "rationale": d.rationale, "claims": cited}
         supporting = sorted({k for d in dims.values() for k in d["claims"]} - set(current))
+        discovery, mappings, intervention, map_notes = ground_mapping(o, claims, priors=set(priors), taxonomy=taxonomy,
+                                                                      case_studies=case_studies)
+        notes += map_notes
         g = GroundedOpportunity(out=o, current_claims=current, supporting_claims=supporting, dimensions=dims,
-                                archetypes=[a for a in o.archetypes if a in archetypes], gaps=list(o.gaps))
+                                archetypes=[a for a in o.archetypes if a in archetypes], gaps=list(o.gaps),
+                                outcomes=[x.value for x in dict.fromkeys(o.outcomes)], discovery=discovery,
+                                mappings=mappings, intervention=intervention)
         _score(g, cfg)
         kept.append(g)
     return merge(kept, cfg), notes
@@ -275,9 +355,10 @@ def similarity(a: str, b: str) -> float:
 
 
 def same_opportunity(a: OpportunityOut, b: OpportunityOut, threshold: float) -> bool:
-    """Same process, same underlying constraint and same outcome (FR-05)."""
+    """Same process, same underlying constraint and same outcome (FR-05; D-054: a shared commercial outcome counts)."""
     return (similarity(a.process, b.process) >= threshold and similarity(a.constraint, b.constraint) >= threshold
-            and (a.category == b.category or similarity(a.desired_state, b.desired_state) >= threshold))
+            and (a.category == b.category or bool(set(a.outcomes) & set(b.outcomes))
+                 or similarity(a.desired_state, b.desired_state) >= threshold))
 
 
 def merge(opps: list[GroundedOpportunity], cfg: ResearchConfig) -> list[GroundedOpportunity]:
@@ -297,5 +378,14 @@ def merge(opps: list[GroundedOpportunity], cfg: ResearchConfig) -> list[Grounded
         seen = {g.item.lower() for g in target.gaps}
         target.gaps += [g for g in o.gaps if g.item.lower() not in seen]
         target.archetypes = list(dict.fromkeys(target.archetypes + o.archetypes))
+        target.outcomes = list(dict.fromkeys(target.outcomes + o.outcomes))
+        have = {d["playbook"] for d in target.discovery}
+        target.discovery += [d for d in o.discovery if d["playbook"] not in have]
+        by_module = {m["module"]: m for m in target.mappings}
+        for m in o.mappings:
+            if m["module"] not in by_module or (m["basis"] == "evidence" and by_module[m["module"]]["basis"] != "evidence"):
+                by_module[m["module"]] = m
+        target.mappings = sorted(by_module.values(), key=lambda x: x["basis"] != "evidence")
+        target.intervention = target.intervention or o.intervention
         _score(target, cfg)
     return merged

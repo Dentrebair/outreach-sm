@@ -2,6 +2,8 @@
 # about a company: it guides where to look and what evidence would confirm an opportunity (stored and shown as
 # labelled context, D-021). Industries are the PRD's 18 seeds (hypotheses, not market rankings). `maps_terms` are the
 # Google Maps search terms used for sourcing; `category_keywords` match Maps categories to an industry.
+# `intelligence` (D-054, PRD amendment v2 §6): the industry's priority diagnostic patterns, economic and urgency modules.
+# They tell research where to look first; they never restrict discovery, and company evidence overrides them.
 
 basis: industry_assumption
 
@@ -93,88 +95,106 @@ industries:
     maps_terms: [accountant, accounting firm, bookkeeping service]
     category_keywords: [accountant, accounting, bookkeeping, tax preparation, tax consultant, auditor, chartered]
     archetypes: [document_intensive, transaction_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-02, DP-03, DP-06], economic: [EM-02, EM-03], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
   freight_forwarding:
     label: Freight forwarding
     maps_terms: [freight forwarder, freight forwarding company, cargo agent]
     category_keywords: [freight, forwarding, cargo, shipping, logistics]
     archetypes: [coordination_intensive, document_intensive, quotation_intensive]
+    intelligence: {patterns: [DP-07, DP-08, DP-09], economic: [EM-01, EM-02], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
   customs_brokerage:
     label: Customs brokerage
     maps_terms: [customs broker, customs clearance agent]
     category_keywords: [customs, clearing agent, clearance]
     archetypes: [document_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-01, DP-02, DP-07], economic: [EM-02, EM-03], urgency: [UM-03]}   # D-054 priorities, not facts
   insurance_brokerage:
     label: Insurance brokerage
     maps_terms: [insurance broker, insurance agency]
     category_keywords: [insurance]
     archetypes: [document_intensive, quotation_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-02, DP-04, DP-09], economic: [EM-01, EM-04], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
   certification:
     label: Certification bodies
     maps_terms: [certification body, ISO certification consultant]
     category_keywords: [certification, iso consultant, accreditation]
     archetypes: [verification_intensive, compliance_intensive, document_intensive]
+    intelligence: {patterns: [DP-02, DP-03, DP-09], economic: [EM-02, EM-03], urgency: [UM-03]}   # D-054 priorities, not facts
   testing_laboratories:
     label: Testing laboratories
     maps_terms: [testing laboratory, materials testing lab]
     category_keywords: [laboratory, testing, analytical, lab]
     archetypes: [verification_intensive, scheduling_intensive, document_intensive]
+    intelligence: {patterns: [DP-01, DP-03, DP-07], economic: [EM-03, EM-04], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
   facility_management:
     label: Facility management
     maps_terms: [facility management company, building maintenance service]
     category_keywords: [facility, facilities, building maintenance, janitorial, cleaning service, commercial cleaning]
     archetypes: [scheduling_intensive, coordination_intensive]
+    intelligence: {patterns: [DP-02, DP-07, DP-08], economic: [EM-02, EM-03], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
   construction_subcontracting:
     label: Construction subcontracting
     maps_terms: [construction subcontractor, electrical contractor, plumbing contractor]
     category_keywords: [contractor, subcontractor, construction, electrician, plumbing, hvac]
     archetypes: [quotation_intensive, coordination_intensive, scheduling_intensive]
+    intelligence: {patterns: [DP-07, DP-08, DP-09], economic: [EM-01, EM-02], urgency: [UM-03]}   # D-054 priorities, not facts
   equipment_rental:
     label: Equipment rental
     maps_terms: [equipment rental, construction equipment rental, tool hire]
     category_keywords: [rental, hire, equipment]
     archetypes: [scheduling_intensive, transaction_intensive, quotation_intensive]
+    intelligence: {patterns: [DP-03, DP-08, DP-09], economic: [EM-01, EM-04], urgency: [UM-02]}   # D-054 priorities, not facts
   medical_billing:
     label: Medical billing
     maps_terms: [medical billing service, healthcare billing company]
     category_keywords: [medical billing, billing service, revenue cycle]
     archetypes: [transaction_intensive, document_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-01, DP-02, DP-07], economic: [EM-01, EM-02], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
   agricultural_exports:
     label: Agricultural exports
     maps_terms: [agricultural exporter, spice exporter, rice exporter]
     category_keywords: [exporter, export, agricultural, agro]
     archetypes: [document_intensive, compliance_intensive, coordination_intensive]
+    intelligence: {patterns: [DP-07, DP-08, DP-09], economic: [EM-01, EM-02], urgency: [UM-03]}   # D-054 priorities, not facts
   property_management:
     label: Property management
     maps_terms: [property management company, letting agent]
     category_keywords: [property management, letting, real estate agency, estate agent]
     archetypes: [coordination_intensive, transaction_intensive, scheduling_intensive]
+    intelligence: {patterns: [DP-06, DP-07, DP-08], economic: [EM-01, EM-03], urgency: [UM-01]}   # D-054 priorities, not facts
   security_services:
     label: Security services
     maps_terms: [security guard company, security services]
     category_keywords: [security guard, security service]
     archetypes: [scheduling_intensive, compliance_intensive]
+    intelligence: {patterns: [DP-02, DP-03, DP-08], economic: [EM-02, EM-03], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
   waste_management:
     label: Waste management
     maps_terms: [waste management company, waste collection service, recycling company]
     category_keywords: [waste, recycling, rubbish, garbage, skip hire]
     archetypes: [scheduling_intensive, compliance_intensive, coordination_intensive]
+    intelligence: {patterns: [DP-03, DP-07, DP-08], economic: [EM-02, EM-04], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
   franchise_operators:
     label: Franchise operators
     maps_terms: [franchise]
     category_keywords: [franchise]
     archetypes: [information_intensive, transaction_intensive]
+    intelligence: {patterns: [DP-05, DP-06, DP-08], economic: [EM-01, EM-02], urgency: [UM-01, UM-02]}   # D-054 priorities, not facts
   legal_services:
     label: Legal services
     maps_terms: [law firm, solicitor, lawyer]
     category_keywords: [law firm, lawyer, solicitor, attorney, legal]
     archetypes: [document_intensive, information_intensive, scheduling_intensive]
+    intelligence: {patterns: [DP-02, DP-04, DP-06], economic: [EM-03, EM-04], urgency: [UM-02, UM-03]}   # D-054 priorities, not facts
   travel_management:
     label: Travel management
     maps_terms: [corporate travel agency, travel management company]
     category_keywords: [travel agency, travel agent, tour operator]
     archetypes: [coordination_intensive, quotation_intensive, transaction_intensive]
+    intelligence: {patterns: [DP-05, DP-07, DP-09], economic: [EM-01, EM-03], urgency: [UM-02]}   # D-054 priorities, not facts
   market_research:
     label: Market research
     maps_terms: [market research company, market research agency]
     category_keywords: [market research, research firm, survey]
     archetypes: [information_intensive, document_intensive]
+    intelligence: {patterns: [DP-02, DP-04, DP-06], economic: [EM-03, EM-04], urgency: [UM-03]}   # D-054 priorities, not facts

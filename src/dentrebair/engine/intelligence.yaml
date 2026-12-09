@@ -1,0 +1,27 @@
+# Intelligence taxonomy (PRD amendment v2, D-054). Mapping a module to an opportunity never runs it: only a material,
+# public gap routed by code runs one playbook (D-049). Runnable modules name the playbook that runs them.
+discovery:                      # how an opportunity was found
+  PB-01: {name: Explicit problem, investigation: "the company, its staff or customers acknowledge the problem"}
+  PB-02: {name: Trigger-based, investigation: "a dated business change creates a new need"}
+  PB-03: {name: Diagnostic-based, investigation: "a hidden constraint or improvement inferred from how the company works"}
+patterns:                       # analytical lenses inside research and PB-03; never run on their own
+  DP-01: {name: Normalized pain, investigation: "routine inefficiencies accepted as unavoidable"}
+  DP-02: {name: Shadow workforce, investigation: "staff doing administrative work outside their role"}
+  DP-03: {name: Growth ceiling, investigation: "processes that cannot scale economically"}
+  DP-04: {name: Capability unlock, investigation: "unserved customers, services or markets"}
+  DP-05: {name: Competitive asymmetry, investigation: "competitors with superior operating capabilities"}
+  DP-06: {name: Organizational memory loss, investigation: "undocumented or lost business knowledge"}
+  DP-07: {name: Exception economics, investigation: "disproportionate cost of failures and exceptions"}
+  DP-08: {name: Coordination tax, investigation: "excessive handoffs, approvals and status updates"}
+  DP-09: {name: Decision latency, investigation: "delayed decisions and their commercial consequences"}
+economic:
+  EM-01: {name: Revenue leakage, investigation: "potential lost or recoverable revenue", playbook: PB-05}
+  EM-02: {name: Economic flow mapping, investigation: "movement of money, resources and value", playbook: PB-08}
+  EM-03: {name: Substitute the substitute, investigation: "existing spend on labour, software and workarounds", playbook: PB-09}
+  EM-04: {name: Stranded assets, investigation: "underused data, equipment, knowledge and customer assets", playbook: PB-10}
+urgency:                        # never fabricate deadlines, purchasing windows or financial pressure
+  UM-01: {name: Contract renewal, investigation: "an upcoming purchasing or vendor commitment", playbook: PB-11}
+  UM-02: {name: Economic breakpoint, investigation: "when the current operating model becomes uneconomical", playbook: PB-07}
+  UM-03: {name: Deadline-driven, investigation: "time-sensitive regulatory, contractual or operational requirements", playbook: PB-06}
+value_first:                    # run by PB-04; always a proposed deliverable unless it is a real case study
+  PB-04: {name: Value-first, investigation: "the trust-building intervention that suits the opportunity"}
