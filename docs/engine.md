@@ -237,7 +237,28 @@ L3 a direct proposal. Code checks every version, the model's and the operator's:
 - only approved claims (confirmed, outreach-eligible, company-specific), and at least one;
 - every number in the subject and body appears in a cited claim or in the cited proof's verbatim figures;
 - links only to the cited proof;
-- no urgency words without evidenced urgency, and no ROI or guarantee words without computed ROI.
+- no urgency words without evidenced urgency, and no ROI or guarantee words without computed ROI;
+- never a review source, rating or review count (`outreach.source_terms`, except words in the company's own name):
+  "customers mention …" is the observation (D-057);
+- short paragraphs separated by blank lines, none over `outreach.max_paragraph_words` (40) words (D-057).
+
+The email is rendered at most 600px wide with spaced paragraphs, and bare URLs become links (D-057).
+
+**Redraft** (D-057): `dentrebair engine redraft <draft_id>…` (or the Redraft button) queues a fresh model version; `dentrebair engine work` runs it. It becomes the next version of the same draft, keeps the recipient, voids any approval and runs every check again; a redraft that fails the checks leaves the draft as it was. Rejected and sent drafts cannot be redrafted.
+
+**Workflow image** (D-058, D-059): once a draft exists, the `image` task plans a Before -> Turn -> After story (a heading of
+at most 4 words, a before scene from one approved claim, 3 icon steps, an after scene, 2-3 benefit tiles, at most 28
+words). Code checks the plan: a claim's number only on the before scene as today's state, a benefit figure only if the
+proposed process states it, no review sources, a human step, the automated style only for software solutions. It fills
+`prompts/engine_image.md`, generates the image, stamps the logo strip and has a vision model of another family review it
+(at most 2 generations per task, 6 per draft, about $0.065 per attempt with its review, from the company budget; a
+generation starts only when the company has room for it and its review). Code also fails any transcribed text that is
+not an approved string; out of OpenRouter credits stops the task at once. The plan also picks the dentrebair.com page the
+image opens (D-060: a page, case study or guide from `capabilities.yaml` about the same problem or the prospect's
+industry; no match, no link; the operator can change or remove it). A passed image becomes the
+draft's next version and is part of the approved hash; a new image voids an approval. Approval needs a reviewed image or
+the operator's "Send without an image". The worker only makes images when the CLI gives it the generator
+(`dentrebair engine work` does); `dentrebair engine image <draft_id>…` queues one for existing drafts.
 
 A model draft that fails is retried, then the task fails with nothing stored. An edit that fails leaves the draft
 blocked: it can be edited again but not approved.

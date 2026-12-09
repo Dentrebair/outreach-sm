@@ -23,6 +23,7 @@ from dentrebair.config import get_policy  # noqa: E402
 from dentrebair.engine.buyers import BuyerOutput  # noqa: E402
 from dentrebair.engine.config import EngineConfig  # noqa: E402
 from dentrebair.engine.drafts import DraftOutput  # noqa: E402
+from dentrebair.engine.images import ImageBrief, ImageReview  # noqa: E402
 from dentrebair.engine.opportunities import ResearchOutput, ResearchPlan  # noqa: E402
 from dentrebair.engine.playbooks import PlaybookOutput  # noqa: E402
 from dentrebair.engine.screening import ScreeningOutput  # noqa: E402
@@ -35,7 +36,8 @@ STAGES = [("screening", ScreeningOutput, CFG.screening.model_tier), ("research_p
           ("research", ResearchOutput, CFG.research.model_tier), ("playbook", PlaybookOutput, CFG.playbooks.model_tier),
           ("verification", VerifierOutput, CFG.verification.model_tier),
           ("solution", SolutionOutput, CFG.solutions.model_tier), ("buyers", BuyerOutput, CFG.buyers.model_tier),
-          ("draft", DraftOutput, CFG.outreach.model_tier)]
+          ("draft", DraftOutput, CFG.outreach.model_tier),
+          ("image_brief", ImageBrief, CFG.outreach.images.brief_tier), ("image_review", ImageReview, CFG.outreach.images.review_tier)]
 CASES = [(stage, model_cls, tier, m) for stage, model_cls, tier in STAGES for m in POLICY.get(f"models.{tier}") or []]
 SPENT = {"usd": 0.0}
 CAP = float(POLICY.get("live_tests.max_usd", 0.01))

@@ -385,6 +385,26 @@ def test_at43_text_checks():
     assert not any("urgency" in p for p in check_text("s", "Our urgentology team. Quotes take 3 days.", ["K1"], ctx()))
 
 
+def test_draft_never_names_a_review_source_or_rating():
+    """Operator rule 2026-12-09: the observation is what customers mention, never the site, score or review count."""
+    rules = ctx(claims={"K1": "Google shows a 4.6 rating from 1,170 reviews; customers mention broken items"},
+                source_terms=["google", "rating", "reviews", "stars"], company_name="AlFares Cargo")
+    for body in ("Google shows a 4.6 rating. Is that right?", "Customers mention broken items in 1,170 reviews.",
+                 "You are rated 4.6 stars."):
+        assert any("review source" in p for p in check_text("s", body, ["K1"], rules)), body
+    assert check_text("s", "Customers mention broken items. Does that match?", ["K1"], rules) == []
+    named = ctx(source_terms=["stars"], company_name="Five Stars Removals")         # part of the company's own name
+    assert check_text("Five Stars Removals", "Your customers wait 3 days for a quote.", ["K1"], named) == []
+
+
+def test_draft_paragraphs_are_short():
+    rules = ctx(max_paragraph_words=12)
+    one_block = "Your customers wait 3 days for a quote and I wonder whether a shared log would help. Could that be faster?"
+    assert any("paragraph has 21 words" in p for p in check_text("s", one_block, ["K1"], rules))
+    split = "Hello team,\n\nYour customers wait 3 days for a quote.\n\nCould a shared log make that faster?"
+    assert check_text("s", split, ["K1"], rules) == []
+
+
 def test_at43_model_draft_that_breaks_a_rule_is_not_stored(db, outreach):
     x = outreach(draft=drafter(body=BODY_L1 + " Most forwarders save 12 hours a week."))
     assert x.tasks["draft"]["status"] != "completed"
@@ -421,6 +441,47 @@ def test_at44_edit_after_approval_makes_a_new_version_and_voids_the_approval(db,
     assert db.one("SELECT content_hash FROM engine_draft_approvals WHERE id=%s", (second,))["content_hash"] == \
         draft_of(db, x.oid)["content_hash"]
 
+
+REDRAFT = ("Hello,\n\nyour site says your team prepares each quote manually.\n\n"
+           "Would capturing quote requests in one form help you reply the same day?")
+
+
+def test_redraft_is_the_next_version_of_the_same_draft(db, drafted):
+    """D-057: the model writes a new version; the recipient stays, the approval is void, the checks run again."""
+    x = drafted
+    before = draft_of(db, x.oid)
+    dr.approve(db, x.rt.cfg, x.did, actor="operator")
+    x.llm.responses["engine_draft"] = drafter(body=REDRAFT)
+    assert dr.queue_redraft(db, x.did, actor="operator")["queued"] is True
+    assert dr.queue_redraft(db, x.did, actor="operator")["queued"] is False             # once per version
+    t = work(db, x.rt)
+    assert t["status"] == "completed", t.get("last_error")
+    row = draft_of(db, x.oid)
+    assert (row["id"], row["version"], row["body"], row["status"]) == (before["id"], 2, REDRAFT, "ready")
+    assert row["recipient"] == before["recipient"] and row["prompt_version"] == "v3"
+    assert db.one("SELECT count(*) AS n FROM engine_drafts WHERE opportunity_id=%s", (x.oid,))["n"] == 1
+    assert dr.active_approval(db, x.did) is None and opp_row(db, x.oid)["state"] == "ready_for_review"
+    assert [v["version"] for v in db.all("SELECT version FROM engine_draft_versions WHERE draft_id=%s ORDER BY version",
+                                         (x.did,))] == [1, 2]
+    assert dr.queue_redraft(db, x.did, actor="operator")["queued"] is True              # a later version may be redrafted
+
+
+def test_redraft_that_breaks_a_rule_leaves_the_draft_unchanged(db, drafted):
+    x = drafted
+    before = draft_of(db, x.oid)
+    x.llm.responses["engine_draft"] = drafter(body="Hello,\n\nGoogle shows customers mention slow quotes.\n\nCould we talk?")
+    dr.queue_redraft(db, x.did, actor="operator")
+    t = work(db, x.rt)
+    assert t["status"] != "completed" and "review source" in (t["last_error"] or "")
+    after = draft_of(db, x.oid)
+    assert (after["version"], after["body"]) == (before["version"], before["body"])
+
+
+def test_rejected_or_sent_drafts_cannot_be_redrafted(db, drafted):
+    x = drafted
+    dr.reject(db, x.did, actor="operator", reason="no")
+    with pytest.raises(dr.DraftError, match="rejected"):
+        dr.queue_redraft(db, x.did, actor="operator")
 
 def test_saving_the_same_text_is_not_a_new_version(db, drafted):
     d = draft_of(db, drafted.oid)

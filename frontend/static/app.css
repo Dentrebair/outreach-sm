@@ -118,6 +118,8 @@ a:hover { text-decoration-color: var(--color-accent-2); }
 .sheet-head dd { margin: 0; overflow-wrap: anywhere; }
 .sheet-body { overflow-wrap: break-word; line-height: 1.6; }
 .sheet-body img { height: auto; }
+.sheet-figure { margin-top: var(--space-md); }
+.sheet-figure img { display: block; max-width: 100%; }
 
 /* Status labels */
 .badge { display: inline-flex; align-items: center; min-height: 1.5rem; padding: 0 var(--space-xs); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: transparent; color: var(--color-ink-2); font-size: var(--text-sm); font-weight: 500; line-height: 1.2; white-space: nowrap; text-decoration: none; vertical-align: middle; }

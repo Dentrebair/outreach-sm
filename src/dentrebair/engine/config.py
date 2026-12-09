@@ -155,6 +155,29 @@ class RankingConfig(StrictModel):
     recent_days: int = Field(ge=1)                 # D-005: evidence inside the window ranks a company first
 
 
+class ImagesConfig(StrictModel):
+    """D-058: the workflow image generated for each draft (D-016 stage 1: vision review plus operator approval)."""
+    enabled: bool
+    required: bool                                 # approval needs a passed image, or the operator's choice to send without
+    max_attempts: int = Field(ge=1, le=4)          # generations per image task
+    max_per_draft: int = Field(ge=1, le=20)        # all generations for one draft, regenerations included
+    cost_estimate_usd: float = Field(gt=0, le=1)   # reserved per generation; settled at the provider's reported cost
+    review_reserve_usd: float = Field(gt=0, le=1)  # headroom kept for the review before a generation is paid for
+    aspect_ratio: str
+    resolution: str
+    max_width: int = Field(ge=400, le=4000)
+    max_bytes: int = Field(ge=20_000, le=2_000_000)
+    display_width: int = Field(ge=200, le=800)     # width in the email
+    max_words: int = Field(ge=8, le=60)            # all text in the image: pictures and icons carry the story
+    min_readability: int = Field(ge=1, le=5)
+    min_match: int = Field(ge=1, le=5)
+    brief_tier: str
+    brief_max_tokens: int = Field(ge=500)
+    review_tier: str
+    review_max_tokens: int = Field(ge=500)
+    automation_solutions: list[str]                # recommended solution kinds whose steps may carry the "Automated" badge
+
+
 class OutreachConfig(StrictModel):
     model_tier: str
     max_tokens: int = Field(ge=500)
@@ -162,6 +185,9 @@ class OutreachConfig(StrictModel):
     strong_evidence_score: int = Field(ge=0, le=10)   # L3 "strong evidence": evidence-quality dimension at least this
     urgency_terms: list[str]                       # blocked unless urgency is evidenced (no fabricated urgency)
     roi_terms: list[str]                           # blocked unless economics were computed (no unsupported ROI)
+    source_terms: list[str]                        # always blocked: review sites, ratings and review counts (operator, 2026-12-09)
+    max_paragraph_words: int = Field(ge=10, le=200)   # short paragraphs separated by blank lines
+    images: ImagesConfig
     ranking: RankingConfig
 
 

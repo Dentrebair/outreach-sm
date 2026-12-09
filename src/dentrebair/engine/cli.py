@@ -10,9 +10,9 @@ from dentrebair.config import get_policy
 
 
 def _runtime(db):
-    from dentrebair.engine.runtime import build_engine, email_verifier
+    from dentrebair.engine.runtime import build_engine, email_verifier, image_generator
     from dentrebair.telemetry.usage import UsageRecorder
-    return build_engine(db, usage=UsageRecorder(db, get_policy()), email=email_verifier())
+    return build_engine(db, usage=UsageRecorder(db, get_policy()), email=email_verifier(), image=image_generator())
 
 
 def _campaign(db, cfg, a) -> str:
@@ -84,6 +84,35 @@ def cmd_outreach(a) -> None:
                   "ORDER BY s.opportunity_id, s.created_at DESC", (a.campaign,))
     print(json.dumps({r["title"]: queue_buyer(db, a.campaign, str(r["company_id"]), str(r["opportunity_id"]))
                       for r in rows if r["recommended"] != "no_change"}, indent=2, default=str))
+
+
+def cmd_redraft(a) -> None:
+    """D-057: queue a fresh model version of each draft (run `engine work` afterwards)."""
+    from dentrebair.engine.drafts import DraftError, queue_redraft
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    out = {}
+    for did in a.draft:
+        try:
+            out[did] = queue_redraft(db, did, actor=a.actor)
+        except DraftError as exc:
+            out[did] = {"error": str(exc)}
+    print(json.dumps(out, indent=2, default=str))
+
+
+def cmd_image(a) -> None:
+    """D-058: queue the workflow image (or a new one) for drafts (run `engine work` afterwards)."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.drafts import DraftError
+    from dentrebair.engine.images import queue_image
+    from dentrebair.persistence.db import get_db
+    db, cfg, out = get_db(), EngineConfig.load(), {}
+    for did in a.draft:
+        try:
+            out[did] = queue_image(db, cfg, did, actor=a.actor)
+        except DraftError as exc:
+            out[did] = {"error": str(exc)}
+    print(json.dumps(out, indent=2, default=str))
 
 
 def cmd_rank(a) -> None:
@@ -192,6 +221,14 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s = es.add_parser("outreach", help="queue buyer discovery and drafting for solved opportunities in a campaign")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_outreach)
+    s = es.add_parser("redraft", help="queue a fresh model version of drafts (D-057); then run `engine work`")
+    s.add_argument("draft", nargs="+")
+    s.add_argument("--actor", default="operator")
+    s.set_defaults(fn=cmd_redraft)
+    s = es.add_parser("image", help="queue the workflow image (or a new one) for drafts (D-058); then run `engine work`")
+    s.add_argument("draft", nargs="+")
+    s.add_argument("--actor", default="operator")
+    s.set_defaults(fn=cmd_image)
     s = es.add_parser("rank", help="ranked companies (30-day tier, then score) and FR-08 metrics for a campaign")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_rank)

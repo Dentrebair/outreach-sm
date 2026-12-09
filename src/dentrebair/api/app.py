@@ -478,7 +478,19 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        checks=dr.problems(db, engine_cfg(), draft) if draft["status"] not in ("rejected", "sent") else [],
                        recipient_problem=dr.recipient_problem(db, draft))
             ctx.update(engine_send_context(db, draft, opp))
+            from dentrebair.engine.capabilities import load_capabilities
+            from dentrebair.engine.images import images_of
+            ctx.update(images=images_of(db, str(draft["id"])), image_problem=dr.image_problem(engine_cfg(), draft),
+                       link_options=load_capabilities().link_options(),
+                       image_pending=db.one("SELECT 1 AS x FROM engine_research_tasks WHERE kind='image' AND scope->>'draft_id'=%s "
+                                            "AND status IN ('queued','running') LIMIT 1", (str(draft["id"]),)) is not None)
         return render(request, "engine_opportunity.html", **ctx)
+
+    @app.get("/engine/drafts/{did}/image/{iid}")
+    def engine_draft_image(did: str, iid: str, user: str = Depends(operator)):
+        row = runtime().db.one("SELECT bytes, media_type FROM engine_draft_images WHERE id=%s AND draft_id=%s",
+                               (uid(iid), uid(did))) or _404()
+        return Response(bytes(row["bytes"]), media_type=row["media_type"], headers={"Cache-Control": "private, max-age=86400"})
 
     def engine_intelligence_context(db, opp: dict, claims: list[dict]) -> dict:
         """D-054: what is mapped on the opportunity versus what actually ran, and the company's other opportunities."""
@@ -581,7 +593,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
-                            note: str = Form(""), user: str = Depends(operator)):
+                            note: str = Form(""), page: str = Form(""), user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
@@ -592,6 +604,17 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user)
             elif action == "recipient":
                 dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
+            elif action == "redraft":
+                dr.queue_redraft(db, did, actor=user)
+            elif action == "image":
+                from dentrebair.engine.images import queue_image
+                queue_image(db, engine_cfg(), did, actor=user)
+            elif action == "image_link":
+                from dentrebair.engine.images import set_image_link
+                set_image_link(db, did, page, actor=user)
+            elif action == "waive_image":
+                from dentrebair.engine.images import waive_image
+                waive_image(db, did, actor=user)
             elif action == "approve":
                 dr.approve(db, engine_cfg(), did, actor=user)
             elif action == "reject":

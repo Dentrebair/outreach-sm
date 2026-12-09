@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dentrebair.agents.llm import LLMGateway, OpenRouterGateway
+from dentrebair.agents.outreach.infographic import logo_config
 from dentrebair.config import PolicyConfig, Settings, get_policy, get_settings
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.buyers import BuyerDeps, queue_buyer
@@ -17,6 +18,8 @@ from dentrebair.engine.drafts import DraftDeps, queue_draft
 from dentrebair.engine.drafts import make_handlers as draft_handlers
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.gateway import ProviderGateway
+from dentrebair.engine.images import ImageDeps, queue_image
+from dentrebair.engine.images import make_handlers as image_handlers
 from dentrebair.engine.providers.base import Provider
 from dentrebair.engine.playbooks import PlaybookDeps, route
 from dentrebair.engine.playbooks import make_handlers as playbook_handlers
@@ -31,7 +34,8 @@ from dentrebair.engine.screening import ScreeningDeps
 from dentrebair.engine.screening import make_handlers as screening_handlers
 from dentrebair.engine.sourcing import SourcingDeps
 from dentrebair.engine.sourcing import make_handlers as sourcing_handlers
-from dentrebair.engine.tasks import Handler
+from dentrebair.engine.enums import TaskStatus, TerminationReason
+from dentrebair.engine.tasks import Handler, StopTask
 from dentrebair.persistence.db import Database
 
 
@@ -44,6 +48,34 @@ def email_verifier(settings: Settings | None = None, policy: PolicyConfig | None
     return ReacherFinder(ReacherClient(s.reacher_binary, s.reacher_hello_name, s.reacher_from_email,
                                        float(p.get("contacts.finder_timeout_seconds", 90))),
                          int(p.get("contacts.finder_max_candidates", 8)))
+
+
+def image_generator(settings: Settings | None = None, policy: PolicyConfig | None = None) -> Any:
+    """OpenRouter image generation (D-058), trying `models.image` in order. None without an OpenRouter key.
+    Not built inside `build_engine`: the CLI passes it explicitly, so tests and scripts never pay for an image by accident."""
+    s, p = settings or get_settings(), policy or get_policy()
+    if not s.openrouter_api_key:
+        return None
+    from dentrebair.integrations.openrouter.client import OpenRouterError
+    from dentrebair.integrations.openrouter.images import ImageClient
+    client = ImageClient(s.openrouter_api_key.get_secret_value())
+    cfg = EngineConfig.load(p).outreach.images
+    models = list(p.get("models.image") or [])
+
+    def generate(prompt: str):
+        errors, statuses = [], set()
+        for model in models:
+            try:
+                return client.generate(model=model, prompt=prompt, aspect_ratio=cfg.aspect_ratio, resolution=cfg.resolution)
+            except OpenRouterError as exc:
+                errors.append(f"{model}: {exc}")
+                statuses.add(exc.status)
+        if statuses == {402}:
+            # Out of credits is not transient: a retry would only pay for another brief (seen 2026-12-09).
+            raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE,
+                           "OpenRouter has no credits left; add credits, then regenerate the image")
+        raise RuntimeError("image generation failed: " + "; ".join(errors or ["no image models configured"]))
+    return generate
 
 
 def after_routing(db: Database, decision: dict, campaign_id: str, company_id: str) -> dict:
@@ -66,9 +98,10 @@ class EngineRuntime:
 def build_engine(db: Database, *, settings: Settings | None = None, policy: PolicyConfig | None = None, llm: LLMGateway | None = None,
                  places: list[Provider] | None = None, jobs: list[Provider] | None = None, reviews: list[Provider] | None = None,
                  search: list[Provider] | None = None, fetcher: Any = None, usage: Any = None, today=None,
-                 email: Any = None) -> EngineRuntime:
+                 email: Any = None, image: Any = None) -> EngineRuntime:
     """`email`: the buyer email verifier (Reacher). Not built from Settings here: the CLI passes it explicitly
-    (`email_verifier`), so tests and scripts never make SMTP checks by accident."""
+    (`email_verifier`), so tests and scripts never make SMTP checks by accident. `image`: the image generator
+    (`image_generator`), passed the same way; without it no image task is queued."""
     s = settings or get_settings()
     p = policy or get_policy()
     cfg = EngineConfig.load(p)
@@ -125,8 +158,12 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                 **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),
                 **solution_handlers(SolutionDeps(llm=llm, budget=budget, cfg=cfg,
                                                  on_solved=lambda campaign, company, opp: queue_buyer(db, campaign, company, opp))),
-                **buyer_handlers(bdeps), **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today))}
+                **buyer_handlers(bdeps),
+                **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today,
+                                           on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True)) if image else None)),
+                **image_handlers(ImageDeps(llm=llm, budget=budget, cfg=cfg, generate=image, logo=logo_config(p), usage=usage))}
     names = {"model": [type(llm).__name__] if llm else [], "email": [type(email).__name__] if email else [],
+             "image": ["openrouter_image"] if image else [],
              "places": [x.name for x in places], "jobs": [x.name for x in jobs],
              "reviews": [x.name for x in reviews], "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
     return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names)

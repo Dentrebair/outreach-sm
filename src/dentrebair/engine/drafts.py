@@ -80,6 +80,13 @@ class CheckContext:
     max_words: int = 80
     urgency_terms: list[str] = field(default_factory=list)
     roi_terms: list[str] = field(default_factory=list)
+    source_terms: list[str] = field(default_factory=list)
+    company_name: str = ""
+    max_paragraph_words: int = 200
+
+
+def paragraphs(body: str) -> list[str]:
+    return [b.strip() for b in re.split(r"\n\s*\n", (body or "").strip()) if b.strip()]
 
 
 def words(text: str) -> int:
@@ -117,13 +124,30 @@ def check_text(subject: str, body: str, cited: list[str], ctx: CheckContext) -> 
         hits = [t for t in ctx.roi_terms if _has_term(text, t)]
         if hits:
             problems.append(f"return or guarantee language ({', '.join(hits)}) without computed economics")
+    own = (ctx.company_name or "").lower()
+    hits = [t for t in ctx.source_terms if _has_term(text, t) and not _has_term(own, t)]
+    if hits:
+        problems.append(f"names a review source, rating or review count ({', '.join(hits)}); say what customers mention instead")
+    long = [words(p) for p in paragraphs(body) if words(p) > ctx.max_paragraph_words]
+    if long:
+        problems.append(f"a paragraph has {max(long)} words; write short paragraphs of at most {ctx.max_paragraph_words} "
+                        "words separated by blank lines")
     if ctx.readiness == Readiness.L1 and "?" not in body:
         problems.append("an L1 (validation-first) draft must put the opportunity as a question")
     return problems
 
 
-def content_hash(recipient: str | None, subject: str, body: str) -> str:
-    return hashlib.sha256(json.dumps([(recipient or "").lower(), subject, body], ensure_ascii=False).encode()).hexdigest()
+def content_hash(recipient: str | None, subject: str, body: str, image_sha256: str | None = None,
+                 image_link: str | None = None) -> str:
+    """What an approval binds. Without an image the hash is the one drafts had before images existed (D-058); without a
+    link, the one images had before links (D-060)."""
+    parts = [(recipient or "").lower(), subject, body] + ([image_sha256] if image_sha256 else []) + \
+        ([image_link] if image_sha256 and image_link else [])
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+def draft_hash(row: dict) -> str:
+    return content_hash(row["recipient"], row["subject"], row["body"], row.get("image_sha256"), row.get("image_link"))
 
 
 # ---------------------------------------------------------------- context shared by the task and review
@@ -175,7 +199,9 @@ def check_context(d: DraftInputs, cfg: EngineConfig, readiness: Readiness, cited
                         proof_text=proof_text, proof_urls=urls,
                         urgency_evidenced=d.assessment["urgency"]["status"] == "evidenced",
                         economics_computed=d.solution["economics"]["roi"] == "computed", max_words=cfg.outreach.max_words,
-                        urgency_terms=cfg.outreach.urgency_terms, roi_terms=cfg.outreach.roi_terms)
+                        urgency_terms=cfg.outreach.urgency_terms, roi_terms=cfg.outreach.roi_terms,
+                        source_terms=cfg.outreach.source_terms, company_name=d.company.get("name") or "",
+                        max_paragraph_words=cfg.outreach.max_paragraph_words)
 
 
 # ---------------------------------------------------------------- the task
@@ -196,6 +222,7 @@ class DraftDeps:
     budget: EngineBudget
     cfg: EngineConfig
     today: Callable[[], dt.date] = dt.date.today
+    on_drafted: Callable[[str], Any] | None = None     # D-058: queue the workflow image for a draft that has none
 
 
 FRAMING = {
@@ -210,11 +237,18 @@ FRAMING = {
 def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
     def draft(ctx: TaskContext) -> dict[str, Any]:
         oid = ctx.task["scope"]["opportunity_id"]
-        if ctx.db.one("SELECT 1 AS x FROM engine_drafts WHERE opportunity_id=%s", (oid,)):
-            return {"skipped": "the opportunity already has a draft"}
-        opp = ctx.db.one("SELECT state FROM engine_opportunities WHERE id=%s", (oid,))
-        if opp is None or opp["state"] != OpportunityState.CANDIDATE:
-            raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, "the opportunity is not an open candidate")
+        redraft_of = ctx.task["scope"].get("redraft_of")       # D-057: a new version of an existing draft, not a new draft
+        if redraft_of:
+            row = ctx.db.one("SELECT status FROM engine_drafts WHERE id=%s AND opportunity_id=%s", (redraft_of, oid))
+            if row is None or row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
+                raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS,
+                               "the draft to redraft is gone, rejected or sent")
+        else:
+            if ctx.db.one("SELECT 1 AS x FROM engine_drafts WHERE opportunity_id=%s", (oid,)):
+                return {"skipped": "the opportunity already has a draft"}
+            opp = ctx.db.one("SELECT state FROM engine_opportunities WHERE id=%s", (oid,))
+            if opp is None or opp["state"] != OpportunityState.CANDIDATE:
+                raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, "the opportunity is not an open candidate")
         try:
             d = gather(ctx.db, deps.cfg, oid)
         except DraftError as exc:
@@ -225,7 +259,8 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
                       (J(d.assessment["desire"]), J(d.assessment["urgency"]), J(d.assessment["trust"]),
                        d.readiness.level.value if d.readiness.level else None, J(d.readiness.missing), oid))
         if d.readiness.level is None:
-            return {"readiness": None, "missing": d.readiness.missing, "note": "not ready for outreach; no draft written"}
+            note = "not ready for outreach; " + ("the draft is unchanged" if redraft_of else "no draft written")
+            return {"readiness": None, "missing": d.readiness.missing, "note": note}
         if deps.llm is None:
             raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
         level = d.readiness.level
@@ -246,7 +281,8 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
             # D-056: the qualitative (E1) value only; scenario figures (E2) are operator-only and never reach a draft
             f"Value in plain terms (no figures): {_value_line(d.solution['economics'])}",
             f"Trust item: {trust_line}",
-            f"Word limit for the body: {deps.cfg.outreach.max_words}",
+            f"Word limit for the body: {deps.cfg.outreach.max_words}; for each paragraph: "
+            f"{deps.cfg.outreach.max_paragraph_words}",
             "Approved claims (cite by K label; nothing else may be stated as fact):",
             *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]])
 
@@ -262,7 +298,13 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
                                     max_tokens=deps.cfg.outreach.max_tokens, prompt_version=prompt.version, semantic=semantic)
         out: DraftOutput = res.output
         notes = retry_note(WORKER, res)
-        return store(ctx, d, out, level, res.model, res.prompt_version, notes)
+        if redraft_of:
+            result = replace(ctx, deps.cfg, d, out, level, res.model, res.prompt_version, notes, redraft_of)
+        else:
+            result = store(ctx, d, out, level, res.model, res.prompt_version, notes)
+        if deps.on_drafted is not None:
+            result["image"] = deps.on_drafted(result["draft_id"])
+        return result
 
     return {"draft": draft}
 
@@ -271,8 +313,7 @@ def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, 
           notes: list[str]) -> dict[str, Any]:
     oid = str(d.opp["id"])
     recipient = d.buyer["email"] if deliverable(d.buyer) else None
-    cited = [{"claim_id": d.usable[k].id, "label": k, "text": d.usable[k].text, "sources": d.usable[k].sources}
-             for k in dict.fromkeys(out.claims) if k in d.usable]
+    cited = _cited(d, out)
     h = content_hash(recipient, out.subject, out.body)
     with ctx.db.tx() as c:
         did = str(c.execute(
@@ -291,6 +332,55 @@ def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, 
                                                                        "contact_pending": recipient is None, "notes": notes})
     return {"draft_id": did, "readiness": level.value, "words": words(out.body), "contact_pending": recipient is None,
             "claims": [x["label"] for x in cited], "missing_for_next_level": d.readiness.missing}
+
+
+def _cited(d: DraftInputs, out: DraftOutput) -> list[dict]:
+    return [{"claim_id": d.usable[k].id, "label": k, "text": d.usable[k].text, "sources": d.usable[k].sources}
+            for k in dict.fromkeys(out.claims) if k in d.usable]
+
+
+def replace(ctx: TaskContext, cfg: EngineConfig, d: DraftInputs, out: DraftOutput, level: Readiness, model: str | None,
+            version: str | None, notes: list[str], draft_id: str) -> dict[str, Any]:
+    """A redraft (D-057): the model's text becomes the next version of the same draft. The recipient the operator set is
+    kept, any approval is void (as for an edit) and every check runs again."""
+    cited = _cited(d, out)
+    with ctx.db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
+            raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, "the draft was rejected or sent meanwhile")
+        try:
+            _frozen(c, row)
+        except DraftError as exc:
+            raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, str(exc))
+        v = _new_version(c, row, subject=out.subject, body=out.body, recipient=row["recipient"], email_id=row["contact_email_id"],
+                         actor="engine:redraft", why="redrafted")
+        c.execute("UPDATE engine_drafts SET readiness=%s, claims=%s, proof=%s, arguments=%s, model=%s, prompt_version=%s, "
+                  "task_id=%s, updated_at=now() WHERE id=%s",
+                  (level.value, J(cited), J([d.proof] if out.proof and d.proof else []), J(out.arguments.to_json()), model, version,
+                   ctx.task["id"], draft_id))
+        audit(c, "engine:redraft", "engine:redrafted", "engine_draft", draft_id,
+              {"version": v, "readiness": level.value, "claims": [x["label"] for x in cited], "notes": notes})
+    with ctx.db.tx() as c:
+        status, found = _recheck(c, ctx.db, cfg, draft_id)
+    return {"draft_id": draft_id, "version": v, "status": status, "problems": found, "readiness": level.value,
+            "words": words(out.body)}
+
+
+def queue_redraft(db: Database, draft_id: str, *, actor: str) -> dict[str, Any]:
+    """Queue a fresh model draft as the next version of this draft (D-057). Once per version: asking again before the
+    worker has run returns the same task."""
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("a rejected draft cannot be redrafted")
+        _frozen(c, row)
+        audit(c, actor, "engine:redraft_requested", "engine_draft", draft_id, {"version": row["version"]})
+    spec = TaskSpec(campaign_id=str(row["campaign_id"]), company_id=str(row["company_id"]), stage=Stage.BUYER, kind="draft",
+                    objective="Redraft the outreach email as a new version for human review",
+                    idempotency_key=f"redraft:{draft_id}:v{row['version']}",
+                    scope={"opportunity_id": str(row["opportunity_id"]), "redraft_of": draft_id})
+    tid, created = enqueue(db, spec)
+    return {"queued": created, "task_id": tid}
 
 
 # ---------------------------------------------------------------- review actions (web page)
@@ -334,17 +424,22 @@ def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[st
     return status.value, found
 
 
-def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str) -> int:
-    h = content_hash(recipient, subject, body)
+def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str,
+                 image: tuple[str, str, str | None] | None = None) -> int:
+    """`image`: (image id, sha256, link) to attach; by default the draft keeps its current image and link."""
+    image_id, image_sha, link = image if image else (row.get("image_id"), row.get("image_sha256"), row.get("image_link"))
+    h = content_hash(recipient, subject, body, image_sha, link)
     if h == row["content_hash"]:
         return row["version"]
     v = row["version"] + 1
     c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
               (f"{why}: version {v} by {actor}", row["id"]))
     c.execute("UPDATE engine_drafts SET subject=%s, body=%s, recipient=%s, contact_email_id=%s, content_hash=%s, version=%s, "
-              "updated_at=now() WHERE id=%s", (subject, body, recipient, email_id, h, v, row["id"]))
-    c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by) "
-              "VALUES (%s,%s,%s,%s,%s,%s,%s)", (row["id"], v, subject, body, recipient, h, actor))
+              "image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
+              (subject, body, recipient, email_id, h, v, image_id, image_sha, link, row["id"]))
+    c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by, "
+              "image_sha256, image_link) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+              (row["id"], v, subject, body, recipient, h, actor, image_sha, link))
     opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
     if opp["state"] == OpportunityState.APPROVED:
         transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
@@ -395,6 +490,14 @@ def set_recipient(db: Database, cfg: EngineConfig, draft_id: str, *, email: str,
     return {"version": v, "status": status, "problems": found}
 
 
+def image_problem(cfg: EngineConfig, draft: dict) -> str | None:
+    """D-058: with images required, an email is approved with a reviewed image or the operator's choice to send without."""
+    im = cfg.outreach.images
+    if im.enabled and im.required and not draft.get("image_sha256") and not draft.get("image_waived"):
+        return "no reviewed image yet: wait for it, regenerate it, or choose to send without an image"
+    return None
+
+
 def recipient_problem(db: Database, draft: dict) -> str | None:
     if not draft["recipient"]:
         return "no recipient: the buyer has no verified address (contact-pending); enter one you know, or wait"
@@ -420,8 +523,11 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> st
         why = recipient_problem(db, row)
         if why:
             raise DraftError(why)
-        if content_hash(row["recipient"], row["subject"], row["body"]) != row["content_hash"]:
+        if draft_hash(row) != row["content_hash"]:
             raise DraftError("stored content does not match its hash; reload and review again")
+        why = image_problem(cfg, row)
+        if why:
+            raise DraftError(why)
         opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
         if opp["state"] != OpportunityState.READY_FOR_REVIEW:
             raise DraftError(f"the opportunity is {opp['state']}, not ready for review")
@@ -476,7 +582,7 @@ def export(db: Database, cfg: EngineConfig, campaign_id: str, *, actor: str) -> 
         ap = active_approval(db, str(dr["id"]))
         why = None
         if ap is None or ap["content_hash"] != dr["content_hash"] or \
-                content_hash(dr["recipient"], dr["subject"], dr["body"]) != dr["content_hash"]:
+                draft_hash(dr) != dr["content_hash"]:
             why = "no approval for the current content"
         else:
             why = recipient_problem(db, dr) or ("; ".join(problems(db, cfg, dr)) or None)

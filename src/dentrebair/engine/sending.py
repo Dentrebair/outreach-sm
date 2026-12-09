@@ -32,7 +32,7 @@ from dentrebair.engine.enums import DraftStatus, OpportunityState, Outcome
 from dentrebair.engine.states import audit, transition_opportunity
 from dentrebair.execution.brand import signature_logo
 from dentrebair.execution.mailboxes import sending_day
-from dentrebair.execution.render import LOGO_MARKER, render
+from dentrebair.execution.render import LOGO_MARKER, place_marker, render
 from dentrebair.execution.service import Check, ExecutionService
 from dentrebair.execution.suppression import is_suppressed
 from dentrebair.orchestrator.tools import ToolTimeout
@@ -119,10 +119,18 @@ class EngineSender:
             or f"{mailbox.get('display_name') or s.sender_company_name}\n{mailbox['address']}"
         footer = build_footer(s.sender_company_name, s.sender_postal_address, mailbox["address"])
         logo = signature_logo(policy) if LOGO_MARKER in signature else None
-        html_doc, text = render(draft["body"], signature, footer, logo_cid=logo["cid"] if logo else None,
-                                logo_width=logo["width"] if logo else 120)
+        image = self._image(draft)
+        body = place_marker(draft["body"]) if image else draft["body"]      # the image sits before the closing question
+        html_doc, text = render(body, signature, footer, logo_cid=logo["cid"] if logo else None,
+                                logo_width=logo["width"] if logo else 120,
+                                image_cid=image["cid"] if image else None, image_alt=image["alt_text"] if image else "",
+                                image_width=self.cfg.outreach.images.display_width,
+                                image_link=draft.get("image_link") if image else None)
         payload = {"to": draft["recipient"], "subject": draft["subject"], "display_name": mailbox.get("display_name"),
                    "text": text, "html": html_doc}
+        if image:   # bytes are attached at dispatch from the approved image, checked against this hash (D-058)
+            payload["image"] = {"sha256": image["sha256"], "cid": image["cid"], "media_type": image["media_type"],
+                                "filename": "workflow.jpg"}
         if logo:
             payload["signature_logo"] = {k: logo[k] for k in ("sha256", "cid", "media_type", "filename")}
         canonical = json.dumps({"from": mailbox["address"], **payload}, sort_keys=True, ensure_ascii=False)
@@ -179,11 +187,17 @@ class EngineSender:
 
         # 1 approved, and the approval still matches the stored content
         ap = dr.active_approval(db, did)
-        recomputed = dr.content_hash(draft["recipient"], draft["subject"], draft["body"])
+        recomputed = dr.draft_hash(draft)
         ok = draft["status"] == DraftStatus.APPROVED and ap is not None and ap["content_hash"] == draft["content_hash"] == recomputed
         out.append(Check("draft_approved", ok, f"approved by {ap['approved_by']}, version {draft['version']}" if ok else
                          f"draft is {draft['status']}" + ("" if ap else "; no active approval") +
                          ("" if recomputed == draft["content_hash"] else "; stored content does not match its hash")))
+
+        # 1b the image rule (D-058): a reviewed image, or the operator chose to send without one
+        why = dr.image_problem(self.cfg, draft) if draft["status"] != DraftStatus.SENT else None
+        out.append(Check("image_ready", why is None, why or ("reviewed image attached" if draft.get("image_sha256")
+                                                             else "no image" + (" (operator chose to send without)"
+                                                                                if draft.get("image_waived") else ""))))
 
         # 2 the draft still passes every check (text, claims still approved, verdict)
         found = dr.problems(db, self.cfg, draft) if draft["status"] != DraftStatus.SENT else []
@@ -378,7 +392,7 @@ class EngineSender:
             status, detail, retryable = "DRY_RUN", "dry run: recorded, not sent", False
         else:
             try:
-                res = self.tools.invoke("mail.send", {"mailbox_ref": mailbox["provider_ref"], "payload": self._with_logo(payload)})
+                res = self.tools.invoke("mail.send", {"mailbox_ref": mailbox["provider_ref"], "payload": self._with_logo(payload, draft_id)})
                 status, detail, retryable = res.status, res.detail, res.retryable
             except ToolTimeout as exc:
                 status, detail, retryable = "UNCERTAIN", f"timeout: {exc}", False
@@ -386,16 +400,36 @@ class EngineSender:
                 status, detail, retryable = "UNCERTAIN", f"error during send: {exc}", False
         return self._finalise(outbox_id, draft_id, status, detail, retryable, actor, checks)
 
-    def _with_logo(self, payload: dict) -> dict:
+    def _image(self, draft: dict) -> dict | None:
+        """The draft's approved-content image (D-058), or None."""
+        if not draft.get("image_sha256"):
+            return None
+        row = self.db.one("SELECT sha256, media_type, alt_text FROM engine_draft_images WHERE id=%s AND draft_id=%s",
+                          (draft["image_id"], draft["id"]))
+        if row is None or row["sha256"] != draft["image_sha256"]:
+            raise SendError("the draft's image record does not match its hash")
+        from dentrebair.engine.images import cid_for
+        return {**row, "cid": cid_for(row["sha256"])}
+
+    def _with_logo(self, payload: dict, draft_id: str) -> dict:
+        """Attach the inline image and the signature logo. Each is checked against the hash in the approved payload."""
+        atts = []
+        img = payload.get("image")
+        if img:
+            row = self.db.one("SELECT bytes FROM engine_draft_images WHERE draft_id=%s AND sha256=%s LIMIT 1", (draft_id, img["sha256"]))
+            data = bytes(row["bytes"]) if row else b""
+            if hashlib.sha256(data).hexdigest() != img["sha256"]:
+                raise RuntimeError("the approved image bytes do not match their hash")
+            atts.append({"filename": img["filename"], "content": base64.b64encode(data).decode(), "contentType": img["media_type"],
+                         "cid": img["cid"], "encoding": "base64"})
         lg = payload.get("signature_logo")
-        if not lg:
-            return payload
-        current = signature_logo(self.rt.policy)
-        if current is None or current["sha256"] != lg["sha256"]:
-            raise RuntimeError("the signature logo file changed since the email was shown")
-        att = {"filename": lg["filename"], "content": base64.b64encode(current["path"].read_bytes()).decode(),
-               "contentType": lg["media_type"], "cid": lg["cid"], "encoding": "base64"}
-        return {**payload, "attachments": [att]}
+        if lg:
+            current = signature_logo(self.rt.policy)
+            if current is None or current["sha256"] != lg["sha256"]:
+                raise RuntimeError("the signature logo file changed since the email was shown")
+            atts.append({"filename": lg["filename"], "content": base64.b64encode(current["path"].read_bytes()).decode(),
+                         "contentType": lg["media_type"], "cid": lg["cid"], "encoding": "base64"})
+        return {**payload, "attachments": atts} if atts else payload
 
     def _finalise(self, outbox_id: str, draft_id: str, status: str, detail: str, retryable: bool, actor: str,
                   checks: list[Check]) -> SendReport:
@@ -484,7 +518,7 @@ def mark_sent_elsewhere(db, cfg: EngineConfig, draft_id: str, *, actor: str) -> 
             raise SendError("draft not found")
         ap = c.execute("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND status='active'", (draft_id,)).fetchone()
         if row["status"] != DraftStatus.APPROVED or ap is None or ap["content_hash"] != row["content_hash"] or \
-                dr.content_hash(row["recipient"], row["subject"], row["body"]) != row["content_hash"]:
+                dr.draft_hash(row) != row["content_hash"]:
             raise SendError("only the approved version can be recorded as sent")
         live = c.execute("SELECT status FROM outbox WHERE engine_draft_id=%s AND NOT dry_run AND status = ANY(%s) LIMIT 1",
                          (draft_id, list(IN_FLIGHT))).fetchone()

@@ -337,6 +337,32 @@ engine:
     urgency_terms: ["urgent", "urgently", "asap", "immediately", "deadline", "last chance", "act now", "before it's too late",
                     "running out", "limited time", "don't miss", "time is running out"]
     roi_terms: ["roi", "return on investment", "payback", "pays for itself", "guaranteed", "guarantee"]
+    # Operator rule (2026-12-09): a draft never names where an observation came from, nor a rating or review count.
+    # "Customers mention ..." is the observation; the review site, its score and its count stay on the review page.
+    # A term that is part of the company's own name is not blocked.
+    source_terms: ["google", "trustpilot", "yelp", "tripadvisor", "glassdoor", "rating", "ratings", "rated", "stars",
+                   "reviews", "reviewer", "reviewers"]
+    max_paragraph_words: 40    # the body is short paragraphs separated by blank lines; a longer paragraph is blocked
+    images:                    # D-058: a workflow image per draft (D-016 stage 1), approved with the email
+      enabled: true
+      required: true           # no approval without a passed image, unless the operator chooses to send without one
+      max_attempts: 2          # generations per image task; the review's notes feed the next attempt
+      max_per_draft: 6         # regenerations included
+      cost_estimate_usd: 0.08  # reserved per generation (measured 2026-12-09: $0.044-0.059); settled at the reported cost
+      review_reserve_usd: 0.04 # a generation starts only with room for its review too (measured review: $0.010-0.015)
+      aspect_ratio: "21:9"     # same output as the legacy infographic (outreach.infographic)
+      resolution: "1K"
+      max_width: 1200
+      max_bytes: 250000
+      display_width: 600
+      max_words: 28            # all rendered text (heading <= 4, labels <= 3, benefit labels <= 4): icons carry the story
+      min_readability: 4
+      min_match: 4
+      brief_tier: light
+      brief_max_tokens: 4000
+      review_tier: evaluator   # a different model family reads the image (both accept image input)
+      review_max_tokens: 3000
+      automation_solutions: [existing_software, conventional_automation, ai]
     ranking:                   # plan §9.5: after the 30-day tier, 0.7 best opportunity + 0.2 qualification + 0.1 buyer access
       opportunity: 0.7
       qualification: 0.2
