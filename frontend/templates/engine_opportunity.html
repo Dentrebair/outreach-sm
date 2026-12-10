@@ -37,6 +37,7 @@
 <article class="sheet sheet-wide" aria-label="Draft as it would be sent">
   <dl class="sheet-head">
     <dt>To</dt><dd>{% if draft.recipient %}{{ draft.recipient }}{% else %}<span class="warn">No recipient yet (contact-pending)</span>{% set lk = lookups.get(draft.contact_id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}{% endif %}</dd>
+    {% if linkedin %}<dt>Channel</dt><dd>{{ linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}{% if linkedin.state == 'planned' %}<span class="sub">LinkedIn sending is not built yet, so until it is this email follows the usual path.</span>{% endif %}</dd>{% endif %}
     <dt>Subject</dt><dd>{{ draft.subject }}</dd>
     {% if email_from %}<dt>From</dt><dd>{{ email_from }} <span class="muted">(next mailbox in rotation; fixed when it is sent)</span></dd>{% endif %}
   </dl>
@@ -189,7 +190,7 @@
 
 <details class="fold" id="buyer-head"><summary><h2>Buyer</h2><span class="gist">{% if buyer %}{{ buyer.full_name }}, {{ buyer.role }}{% else %}No one found{% endif %}{% if people|length > 1 %}; {{ people|length }} people considered{% endif %}</span></summary>
 <div class="table-scroll"><table><thead><tr><th>Person</th><th>Fit</th><th>Tied to the company by</th><th>Email</th></tr></thead><tbody>
-{% for p in people %}<tr><td>{{ p.full_name }}{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span></td>
+{% for p in people %}<tr><td>{{ p.full_name }}{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span>{% if linkedin and linkedin.contact_id|string == p.id|string %}<span class="sub">LinkedIn: {{ linkedin_state[linkedin.state] }}{% if linkedin.reason %}. {{ linkedin.reason|first_upper }}{% endif %}{% if linkedin.credits %} ({{ '{:,}'.format(linkedin.credits) }} credits){% endif %}{% if linkedin.profile_url %}. <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">Profile</a>{% endif %}</span>{% endif %}</td>
 <td>{{ state(p.fit) }}{% if p.closeness %}, closeness {{ p.closeness }} of 5{% endif %}<span class="sub">{{ p.relevance }}</span>{% if p.selection_reason %}<span class="sub">Chosen: {{ p.selection_reason }}</span>{% endif %}</td>
 <td>{{ state(p.anchor) }}{% for e in p.evidence %}<span class="sub"><a href="{{ e.url }}" rel="noopener" target="_blank">source</a>: “{{ e.quote }}”</span>{% endfor %}</td>
 <td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}{% set lk = lookups.get(p.id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}{% if lk.credits %} ({{ '{:,}'.format(lk.credits) }} credits){% endif %}</span>{% endif %}</td></tr>

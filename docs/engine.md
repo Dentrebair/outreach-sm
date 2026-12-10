@@ -32,9 +32,10 @@ approved email at a time when the operator clicks, and only when live sending is
 | `sales.py` | Desire, Urgency and Trust, readiness gates (L1 to L3), ranking and FR-08 metrics. Code only, no model call. |
 | `buyers.py` | `buyer` task: company pages and one search, people checked against their sources and anchored to the company, email verification. |
 | `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search). |
+| `linkedin.py` | D-063: LinkedIn or email for each chosen buyer (people search, recent-activity filter, add, full-name check). |
 | `drafts.py` | `draft` task, the text checks (AT-43), and review: edit, recipient, approve, reject, CSV export. |
 | `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
-| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / status`. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / emails / linkedin / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -228,6 +229,16 @@ first name matches. That person is added to the enrichment lead list (1,000 cred
 ReachHunt searches for the email (20,000 credits if found). Only a valid address on the company's domain becomes the
 recipient, as a new draft version; an operator-entered recipient is never replaced. `dentrebair engine emails` moves
 each open lookup one step (`engine work` does too when its queue empties), at most `engine.buyers.reachhunt.max_lookups_per_day` new ones a day.
+
+**LinkedIn or email** (D-063, `linkedin.py`, migration 025; plan in `docs/plan-linkedin-outreach.md`). Choosing a buyer
+queues a check in `engine_linkedin_outreach`. The same free people search as above must find exactly one member on the
+company's domain; the same search again with ReachHunt's "posted on LinkedIn recently" filter says whether they are
+active. Active: they are added to the enrichment lead list (1,000 credits) and, once their full name matches, the
+buyer takes the LinkedIn route (`planned`). No single match, not active, a different full name, or never added: the
+email route, as today. `dentrebair engine linkedin [--queue-existing]` moves each check one step (`engine work` does
+too), at most `engine.linkedin.max_checks_per_day` new ones a day; `--queue-existing` first queues buyers chosen before
+the check existed. The review page shows the route as "Channel". Phase L1 only records the route: sending on LinkedIn,
+the 4-hour waits and the email after them are phases L3 and L4, so until then every draft follows the email path.
 
 **Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
 absent or unknown. Readiness follows the evidence gates:

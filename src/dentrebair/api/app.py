@@ -76,12 +76,19 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
+    templates.env.filters["first_upper"] = lambda v: (str(v)[:1].upper() + str(v)[1:]) if v else ""   # keeps "LinkedIn"
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
         r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
         (" (USD)" if m.group(0).endswith("_usd") else ""), str(v or ""))
     templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "person found, being added",
                                              "finding": "searching for the email", "found": "found an address",
                                              "not_found": "no address found", "failed": "gave up"}
+    templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
+        "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
+        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 4 hours",
+        "invited": "LinkedIn: connection request sent", "accepted": "LinkedIn: request accepted",
+        "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied", "emailed": "email sent after LinkedIn",
+        "withdrawn": "LinkedIn request withdrawn"}
     app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
 
     def runtime() -> Runtime:
@@ -456,6 +463,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.email_lookup import lookups_for
+        from dentrebair.engine.linkedin import check_for
         from dentrebair.engine.sales import usable_claims
         oid = uid(oid)
         db = runtime().db
@@ -478,7 +486,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         usable = {c.id for c in usable_claims(db, oid).values()}
         ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
                    approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words,
-                   lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)})  # D-062
+                   lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)},  # D-062
+                   linkedin=check_for(db, oid))                                      # D-063
         ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
             ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),

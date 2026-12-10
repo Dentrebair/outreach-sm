@@ -147,6 +147,12 @@ class ReachHuntLookupConfig(StrictModel):
     credits_per_email: int = Field(ge=0)             # ReachHunt docs: 20,000 per email found
 
 
+class LinkedInConfig(StrictModel):
+    """D-063: LinkedIn first for buyers who are active there; email only when LinkedIn gets no answer."""
+    enabled: bool
+    max_checks_per_day: int = Field(ge=0, le=100)    # buyers checked per day (adding a lead costs credits)
+
+
 class BuyersConfig(StrictModel):
     model_tier: str
     max_tokens: int = Field(ge=500)
@@ -216,6 +222,7 @@ class EngineConfig(StrictModel):
     verification: VerificationConfig
     solutions: SolutionsConfig
     buyers: BuyersConfig
+    linkedin: LinkedInConfig
     outreach: OutreachConfig
     sending: SendingConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative

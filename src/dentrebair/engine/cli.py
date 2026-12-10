@@ -139,6 +139,9 @@ def cmd_work(a) -> None:
         out = run_one(db, rt.gateway, rt.handlers, lease_seconds=rt.cfg.lease_seconds, campaign_id=a.campaign)
         if out is None:
             print("queue empty")
+            checked = _linkedin_checks(db)
+            if checked is not None:
+                print("linkedin checks:", json.dumps(checked, default=str))
             looked = _lookups(db)
             if looked is not None:
                 print("reachhunt email lookups:", json.dumps(looked, default=str))
@@ -159,6 +162,33 @@ def _lookups(db) -> dict | None:
     from dentrebair.engine.runtime import email_verifier, reachhunt_provider
     rh = reachhunt_provider(db=db)
     return None if rh is None else run_lookups(db, EngineConfig.load(get_policy()), rh, verifier=email_verifier())
+
+
+def _linkedin_checks(db) -> dict | None:
+    """D-063: move LinkedIn checks on by one step (None when ReachHunt is not configured)."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.linkedin import run_checks
+    from dentrebair.engine.runtime import reachhunt_provider
+    rh = reachhunt_provider(db=db)
+    return None if rh is None else run_checks(db, EngineConfig.load(get_policy()), rh)
+
+
+def cmd_linkedin(a) -> None:
+    """D-063: decide LinkedIn or email for each chosen buyer. --queue-existing first queues buyers chosen before the
+    check existed (open opportunities not yet sent). Then every open check moves on one step; run it again later
+    for people ReachHunt is still adding."""
+    from dentrebair.engine.linkedin import queue_existing
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    out: dict = {}
+    if a.queue_existing:
+        out["queued"] = queue_existing(db, campaign_id=a.campaign)
+    out["checks"] = _linkedin_checks(db) or "not configured (ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY)"
+    out["routes"] = db.all("SELECT co.name AS company, ct.full_name AS buyer, l.state, l.route, l.reason, l.credits "
+                           "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
+                           "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
+                           "WHERE (%s::uuid IS NULL OR o.campaign_id=%s::uuid) ORDER BY l.created_at", (a.campaign, a.campaign))
+    print(json.dumps(out, indent=2, default=str))
 
 
 def cmd_emails(a) -> None:
@@ -269,6 +299,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--campaign")
     s.add_argument("--retry", action="store_true", help="check the published address and Reacher's patterns again first")
     s.set_defaults(fn=cmd_emails)
+    s = es.add_parser("linkedin", help="decide LinkedIn or email for each chosen buyer (D-063): free search, activity filter, add lead")
+    s.add_argument("--campaign")
+    s.add_argument("--queue-existing", action="store_true", help="also check buyers chosen before the LinkedIn check existed")
+    s.set_defaults(fn=cmd_linkedin)
     s = es.add_parser("status", help="campaign spend, tasks and screened companies")
     s.add_argument("--campaign")
     s.set_defaults(fn=cmd_status)

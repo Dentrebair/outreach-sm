@@ -118,7 +118,8 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
     """`email`: the buyer email verifier (Reacher). Not built from Settings here: the CLI passes it explicitly
     (`email_verifier`), so tests and scripts never make SMTP checks by accident. `image`: the image generator
     (`image_generator`), passed the same way; without it no image task is queued. `reachhunt`: the ReachHunt
-    provider (`reachhunt_provider`), passed the same way; without it no ReachHunt lookup is queued (D-062)."""
+    provider (`reachhunt_provider`), passed the same way; without it no ReachHunt lookup or LinkedIn check is
+    queued (D-062, D-063)."""
     s = settings or get_settings()
     p = policy or get_policy()
     cfg = EngineConfig.load(p)
@@ -171,6 +172,7 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                              on_verified=lambda campaign, company, opp: queue_solution(db, campaign, company, opp))
     bdeps = BuyerDeps(llm=llm, budget=budget, cfg=cfg, search=search, fetcher=fetcher, email=email, today=sdeps.today,
                       reachhunt=reachhunt is not None and cfg.buyers.reachhunt.enabled,
+                      linkedin=reachhunt is not None and cfg.linkedin.enabled,
                       on_found=lambda campaign, company, opp: queue_draft(db, campaign, company, opp))
     handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
                 **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),

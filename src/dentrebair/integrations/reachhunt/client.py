@@ -124,9 +124,15 @@ class ReachHuntClient:
     def lead(self, lead_id: str) -> dict:
         return self._call("GET", f"/leads/prospects/{lead_id}")
 
-    def search_people(self, keyword: str, company_keywords: list[str], limit: int = 10) -> list[dict]:
-        """Free LinkedIn people search. Names stay hidden (firstName only) until a person is added."""
-        data = self._call("POST", "/search/people", json={"keyword": keyword, "companyKeywords": company_keywords, "limit": limit})
+    def search_people(self, keyword: str, company_keywords: list[str], limit: int = 10, *,
+                      recent_activity: bool = False) -> list[dict]:
+        """Free LinkedIn people search. Names stay hidden (firstName only) until a person is added. `recent_activity`
+        keeps only people who posted on LinkedIn recently (checked 2026-12-10: a filtered search returns a subset of
+        the plain one, the same on repeat; the `total` it reports is not narrowed)."""
+        body: dict[str, Any] = {"keyword": keyword, "companyKeywords": company_keywords, "limit": limit}
+        if recent_activity:
+            body["recentActivity"] = True
+        data = self._call("POST", "/search/people", json=body)
         return (data or {}).get("contacts", [])
 
     def import_people(self, member_ids: list[str], list_id: str, account_id: str | None = None) -> dict:

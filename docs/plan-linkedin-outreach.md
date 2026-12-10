@@ -1,75 +1,124 @@
-# Plan: LinkedIn and email together, the prospect picks the channel (proposed D-063)
+# Plan: LinkedIn first, email only when LinkedIn gets no answer (D-063)
 
-Status: **proposed**, awaiting the operator. Nothing here is built.
+Status: **approved** by the operator 2026-12-10. L1 (LinkedIn check and route) built 2026-12-10; L2 to L5 not yet.
 
-The aim (operator, 2026-12-10): reach each prospect where they appear first and continue wherever they reply first.
+The aim (operator, 2026-12-10): try LinkedIn first with prospects who are active there. Continue on LinkedIn while they
+answer. Find their email address and send the email only when LinkedIn gets no answer in time.
 
 ## What stays the same
 
 Sourcing, screening, research, playbooks, verification, reassessment, solution and buyer discovery are unchanged.
 The buyer is still the person on the company's own pages who owns the problem (D-052, D-056). The email draft is
-written and checked as today.
+written and checked as today (D-064: image only when ticked; the signature links to the website).
 
 ## The flow after the buyer is chosen
 
 ```
 buyer chosen
   -> LinkedIn check (ReachHunt people search, free)
-       not on LinkedIn, unsure which profile, or no recent posts  -> email only (as today)
-       one profile on the company's domain that posted recently   -> both channels:
-            1. connection request with a note (text only)
-            2. about 3 hours later: the email, unless they already replied on LinkedIn
-            3. whichever channel they reply on is where the conversation continues
+       not on LinkedIn, unsure which profile, or no recent posts
+           -> email only, as today
+       one profile on the company's domain that posted recently
+           -> 1. connection request with a note (text only)
+              2. not accepted within 4 hours         -> find the email address, send the email
+                 accepted within 4 hours             -> first LinkedIn message (text only)
+              3. no reply to that message in 4 hours -> find the email address, send the email
+                 they reply                          -> the conversation continues on LinkedIn; no email
 ```
 
-There is no fallback timer: the email goes a few hours after the request whether or not the request was accepted.
-Only a LinkedIn reply before then cancels the email.
+The rule for every LinkedIn message: if it gets no answer within the wait, the email goes. A LinkedIn reply at any
+point, even after the email went, moves the conversation to LinkedIn and stops further email.
 
 ## Steps
 
 1. **LinkedIn check.** Reuse the D-062 people search: exactly one LinkedIn member whose company website is the
    company's domain and whose first name matches; never a guess. Keep the search's `recentActivity` flag ("posted on
-   LinkedIn recently"; ReachHunt does not say how recent). Only a match with recent posts gets the LinkedIn request.
+   LinkedIn recently"; ReachHunt does not say how recent). Only a match with recent posts takes the LinkedIn route.
    The person is added as a ReachHunt lead (1,000 credits) and the full name checked, as in D-062.
-2. **Drafts.** The draft model also writes the connection note: plain text, at most 300 characters (Premium, checked
-   2026-12-10), no image and no link. The email follows D-064 (image only when ticked; the signature links to the website). It gets the same code checks as the email (verified claims only, numbers from
-   claims, no review sources, no urgency or ROI words unless evidenced).
-3. **One approval for both.** The opportunity page shows the note above the email. Approving binds both texts
-   (one hash), the recipient and the LinkedIn profile.
+2. **Drafts.** The draft model writes three texts from the same verified claims:
+   - the connection note: plain text, at most 300 characters (Premium, checked 2026-12-10), no image, no link;
+   - the first LinkedIn message: plain text, no image, no link (a website link may be added later, operator undecided);
+   - the email, as today.
+   All three get the same code checks (verified claims only, numbers from claims, no review sources, no urgency or ROI
+   words unless evidenced).
+3. **One approval for all three.** The opportunity page shows the note, the first message and the email. Approving
+   binds the three texts and the LinkedIn profile (one hash). The email's recipient may not be known yet; see step 6.
 4. **Connection request.** ReachHunt's API sends connection requests only through campaigns, and campaign text can
    only fill in `{{firstName}}` and `{{company}}`. So each approved prospect gets a small campaign of their own: a lead
    list with that one person, one `connect` step with their note, withdraw after 21 days. The app creates and starts
-   it, then stops and deletes it when it ends.
-5. **The email, a few hours later.** `engine.linkedin.email_delay_hours` (default 3) after the request went out, the
-   app sends the approved email, unless the person replied on LinkedIn in the meantime. Every send-time check runs
-   again at that moment (suppression, limits, mailbox health, live switch). This is a scheduled send, which D-053
-   does not allow today (the operator clicks each send), so it needs the operator's approval as part of D-063.
-6. **Replies, on either channel.** LinkedIn replies arrive by webhook (`message.received`, once deployed with a public
-   address) or by polling conversations every few minutes until then; email replies by the existing mailbox monitor.
-   The first reply decides the channel: nothing further goes out on the other one. For each reply the app drafts an
-   answer from the research and the conversation; the operator edits or approves it with one click; the app sends it
-   on that channel. "Not interested" or "stop" on either channel suppresses the person everywhere.
-7. **Limits.** At most 10 connection requests a day (setting), under ReachHunt's account limits, which should be
-   lowered to about 60 to 70 a week (now 120). Emails keep their existing limits.
+   it, then stops and deletes it when it ends (`DELETE /campaigns` with the campaign id).
+   The campaign must be written in ReachHunt's `workflow` format: `{"id", "type": "connect", "note",
+   "withdrawAfterDays"}`. In the older `sequence` format ReachHunt accepts the note and silently drops it (seen
+   2026-12-10), so the app reads the campaign back and refuses to start it unless the note is there word for word.
+   Campaign names are limited to 60 characters.
+5. **Accepted within 4 hours.** The app sends the approved first message through ReachHunt's conversation API and
+   starts a second 4-hour wait for a reply. Both waits are settings (`engine.linkedin.accept_wait_hours`,
+   `engine.linkedin.reply_wait_hours`, default 4).
+6. **No answer in time: find the address, then email.** Only now does the paid email search run:
+   - the free steps (address on the website, Reacher patterns) already ran when the buyer was chosen, as today; if one
+     of them found a confirmed address, it is used at once;
+   - otherwise ReachHunt's email finder runs (D-062, 20,000 credits, charged only if found). It is asynchronous and
+     can take hours; the email goes when the address arrives (`lead.email_found` webhook, or polling).
 
-## Data (migration 025)
+   The found address becomes the recipient only if it is rated valid and is on the company's domain, and the
+   approved email then goes without a new click. Every send-time check runs again at that moment (suppression,
+   limits, mailbox health, live switch). This needs two changes to existing rules, approved as part of D-063:
+   - D-053: a send that happens without a click at that moment, bound to the earlier approval of the exact text;
+   - the approval binds the texts, and the recipient is attached afterwards under the rule above. An address the
+     operator types in by hand still needs a new approval, as today.
 
-- `engine_linkedin_outreach`: one row per buyer and opportunity: member and lead ids, `recent_activity`, state
-  (`planned`, `invited`, `accepted`, `replied`, `withdrawn`, `failed`), ReachHunt campaign and conversation ids,
-  the note, `email_due_at`, `email_cancelled_reason`, timestamps.
-- `engine_conversation_messages`: every message in and out on either channel, with the operator's approval for each
-  one sent.
-- The draft's approval hash also covers the note when there is one.
+   If no address is found, the email stays unsent and the opportunity is marked "no address"; the LinkedIn request
+   stays open until it is withdrawn.
+7. **Replies, on either channel.** LinkedIn replies arrive by webhook (`message.received`) and, as a safety net, by
+   polling the conversation every 15 minutes, because ReachHunt only fires that webhook for messages under 10
+   minutes old when it picks them up. The poll reads ReachHunt's stored copy of the conversation (its API returns a
+   `syncedAt` time for its own last refresh from LinkedIn), so it adds no LinkedIn activity; it runs only for prospects
+   inside a wait, and only during working hours. Email replies arrive through the existing mailbox monitor. For each reply the
+   app drafts an answer from the research and the conversation; the operator edits or approves it with one click;
+   the app sends it on that channel. "Not interested" or "stop" on either channel suppresses the person everywhere.
+8. **Limits.** At most 10 connection requests a day (setting), under ReachHunt's account limits, which should be
+   lowered to about 60 to 70 a week (now 120). Requests, first messages and emails go only during the prospect's
+   working hours (09:00 to 18:00 in their country); a wait that ends outside them sends at the next 09:00.
+
+## Webhooks
+
+Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10). From ReachHunt's webhook docs:
+
+- **No signature.** ReachHunt does not sign requests. Authentication is a secret header the operator sets on the
+  webhook (for example `X-Webhook-Secret` with a long random value); the app compares it in constant time and answers
+  401 on a mismatch. The value lives in `.env.local` and Railway's variables, never in code or chat.
+- **Delivery.** HTTPS only, public address, 10-second answer limit (answer 2xx first, then work), retries after 1 min,
+  5 min, 30 min, 1 h, 6 h and 24 h. Events can repeat or arrive out of order: the app skips an event `id` it has
+  already handled. A webhook that fails every retry, or gets a 404 or 410, is switched off by ReachHunt.
+- **Events used:** `connection_request.accepted`, `message.received`, `lead.email_found`, `campaign.lead_failed`.
+- **Timing caveat:** ReachHunt checks pending requests "from time to time", so an acceptance can be reported late.
+  Before sending the email at the 4-hour mark, the app reads the campaign's target state once more. An acceptance
+  reported after the email went still moves the conversation to LinkedIn if they reply there.
+- Webhooks need the deployed app's public address. Until then the app polls.
+
+## Data
+
+- Migration 025 (L1, built): `engine_linkedin_outreach`, one row per buyer and opportunity: member and lead ids,
+  `recent_activity`, state (`queued`, `adding`, `email_only`, `failed`, then `planned`, `invited`, `accepted`,
+  `messaged`, `replied`, `emailed`, `withdrawn`), route (`linkedin` or `email`), reason, credits, timestamps.
+- Later migrations (L2 to L4): ReachHunt campaign and conversation ids and the due times on that row;
+  `engine_conversation_messages` (every message in and out on either channel, with the operator's approval for each
+  one sent); `engine_webhook_events` (event `id` unique, for skipping repeats); the note and first message in the
+  draft and its approval hash.
+- **Activity filter** (checked live 2026-12-10): ReachHunt's `recentActivity` is a search filter, not a field on each
+  result. A filtered search returns a subset of the plain one and the same answer on repeat; the `total` it reports is
+  not narrowed, so the check compares member ids, never totals.
 
 ## Checks before building (no code)
 
 1. ~~"Observe" mode.~~ Done 2026-12-10: it describes how the account is used (mostly reading, rarely posting), not a
    sending block; the operator has been sending DMs from it.
-2. Create one campaign through the API as a draft (not started), read it back, delete it: proves the per-person
-   campaign route.
+2. ~~Create one campaign through the API as a draft, read it back, delete it.~~ Done 2026-12-10 with the operator's OK:
+   three unstarted campaigns with no audience on the connected LinkedIn account, each deleted at once and confirmed
+   gone (none left). Create, read, edit and delete work; the note is kept only in the `workflow` format (step 4).
 3. ~~Send one connection request with a note by hand from LinkedIn.~~ Done 2026-12-10: Premium allowed a 300-character
    note with no warning.
-4. Find where webhooks are registered (the API has no endpoint for it; probably ReachHunt's settings page).
+4. ~~Find where webhooks are registered.~~ Done 2026-12-10: ReachHunt Settings > Webhooks; set up after deployment.
 5. Optional: ask ReachHunt support whether a per-lead text field can be used in a campaign. If yes, one shared campaign
    replaces the per-person campaigns.
 
@@ -77,26 +126,28 @@ Only a LinkedIn reply before then cancels the email.
 
 | Phase | Builds | Done when |
 |---|---|---|
-| L0 | the checks above | answered |
-| L1 | LinkedIn check, channel choice, migration 025 | channel stored for every buyer; tests |
-| L2 | the note: draft, checks, one approval for note and email | note passes the same checks as email |
-| L3 | per-person campaign, scheduled email with cancel-on-reply | one live request plus email to a friendly contact |
-| L4 | replies on both channels: drafted answer, approve, send, opt-out everywhere | one live reply answered |
-| L5 | pilot: 5 prospects | acceptance, reply rate and the channel replied on, recorded |
+| L0 | check 2 | done 2026-12-10 |
+| L1 | LinkedIn check, channel choice, migration 025 | built 2026-12-10: `engine/linkedin.py`, `dentrebair engine linkedin`, 18 tests |
+| L2 | note and first message: drafts, checks, one approval for all three texts | both pass the same checks as the email |
+| L3 | per-person campaign, the two 4-hour waits, find-then-email, working hours | one live request to a friendly contact, through to the email |
+| L4 | replies on both channels: drafted answer, approve, send, opt-out everywhere; webhook endpoint | one live reply answered |
+| L5 | pilot: 5 prospects | acceptance within 4 hours, reply rate, channel replied on, credits per prospect, recorded |
 
 ## Open questions
 
-1. **No image and no link**: for the LinkedIn note only, or for the first email too (the email has the workflow image
-   and page link today)?
-2. **When a request is accepted** but they have not replied: send nothing more on LinkedIn (recommended; the note and
-   email already said it), or a short approved message?
-3. **Business hours**: send the request and the email only during the prospect's working hours (09:00 to 18:00 in
-   their country), so a 3-hour gap never lands at night? (Recommended.)
+1. ~~Wait after the first LinkedIn message.~~ Decided 2026-12-10: 4 hours, the same as the acceptance wait.
+2. **Website link** in the first LinkedIn message: not for now (operator, 2026-12-10); revisit after the pilot.
 
 ## Risks
 
-- LinkedIn's User Agreement forbids automated messaging; the account could be restricted. Low volume, warm-up and
-  close targeting lower the risk; they do not remove it.
+- **Most requests will not be accepted within 4 hours.** People often accept days later, so most LinkedIn prospects
+  will also get the email. That is the intended behaviour; the pilot measures how many accept in time.
+- **Credits.** The paid email search runs only when LinkedIn gets no answer, so a prospect who answers on LinkedIn
+  costs 1,000 credits (the lead) instead of up to 21,000.
+- LinkedIn's User Agreement forbids automated messaging; the account could be restricted. Low volume, warm-up,
+  working hours and close targeting lower the risk; they do not remove it.
 - "Posted recently" misses people who read LinkedIn but never post; they get email only.
-- A scheduled email is the first send that happens without a click at that moment; it is bound to the operator's
-  earlier approval of the exact text and every check runs again before it goes.
+- The webhook has no signature, only a secret header; anyone who learns the value could post fake events. The app
+  re-reads state from ReachHunt's API before acting on an event that would send anything.
+- An automatic email to an address found later is the first send without a click at that moment; it is bound to the
+  operator's earlier approval of the exact text, and every check runs again before it goes.

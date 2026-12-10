@@ -337,6 +337,12 @@ engine:
       requirement_fulfilment: {who: "compliance owner", query: "compliance manager OR quality manager"}
       decision_acceleration: {who: "finance head or general manager", query: "finance manager OR general manager"}
       investment_optimization: {who: "finance head or owner", query: "finance manager OR chief financial officer"}
+
+  linkedin:                    # D-063: LinkedIn first for buyers active there (ReachHunt's free people search, then the
+                               # "posted recently" filter); email only when LinkedIn gets no answer. Needs ReachHunt.
+    enabled: true
+    max_checks_per_day: 10     # buyers checked per day; a confirmed active buyer is added as a lead (1,000 credits)
+
   outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
     model_tier: light
     max_tokens: 6000
