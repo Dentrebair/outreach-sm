@@ -193,11 +193,10 @@ class EngineSender:
                          f"draft is {draft['status']}" + ("" if ap else "; no active approval") +
                          ("" if recomputed == draft["content_hash"] else "; stored content does not match its hash")))
 
-        # 1b the image rule (D-058): a reviewed image, or the operator chose to send without one
+        # 1b the image: sent only when the operator ticked the box, and then it must be a reviewed image
         why = dr.image_problem(self.cfg, draft) if draft["status"] != DraftStatus.SENT else None
-        out.append(Check("image_ready", why is None, why or ("reviewed image attached" if draft.get("image_sha256")
-                                                             else "no image" + (" (operator chose to send without)"
-                                                                                if draft.get("image_waived") else ""))))
+        out.append(Check("image_ready", why is None, why or ("reviewed image attached" if draft.get("include_image")
+                                                             else "no image (the box is unticked)")))
 
         # 2 the draft still passes every check (text, claims still approved, verdict)
         found = dr.problems(db, self.cfg, draft) if draft["status"] != DraftStatus.SENT else []
@@ -401,8 +400,8 @@ class EngineSender:
         return self._finalise(outbox_id, draft_id, status, detail, retryable, actor, checks)
 
     def _image(self, draft: dict) -> dict | None:
-        """The draft's approved-content image (D-058), or None."""
-        if not draft.get("image_sha256"):
+        """The draft's image when its box is ticked (part of the approved content), or None."""
+        if not draft.get("image_sha256") or not draft.get("include_image"):
             return None
         row = self.db.one("SELECT sha256, media_type, alt_text FROM engine_draft_images WHERE id=%s AND draft_id=%s",
                           (draft["image_id"], draft["id"]))

@@ -178,7 +178,8 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                                                  on_solved=lambda campaign, company, opp: queue_buyer(db, campaign, company, opp))),
                 **buyer_handlers(bdeps),
                 **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today,
-                                           on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True)) if image else None)),
+                                           on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True))
+                                           if image and cfg.outreach.images.default_included else None)),
                 **image_handlers(ImageDeps(llm=llm, budget=budget, cfg=cfg, generate=image, logo=logo_config(p), usage=usage))}
     names = {"model": [type(llm).__name__] if llm else [], "email": [type(email).__name__] if email else [],
              "image": ["openrouter_image"] if image else [],

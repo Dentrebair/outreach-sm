@@ -11,7 +11,7 @@ from PIL import Image
 
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.images import (ImageBrief, ImageDeps, brief_problems, cid_for, design_numbers, images_of, make_handlers,
-                                      queue_image, set_image_link, unapproved_lines, waive_image)
+                                      queue_image, set_image_link, unapproved_lines)
 from tests.test_engine_outreach import (BODY_L1, DOMAIN, SUBJECT, FakeVerifier, draft_of, drafted, opp_row,  # noqa: F401
                                         outreach, work)
 from tests.test_engine_research import make  # noqa: F401
@@ -109,18 +109,18 @@ def test_failed_review_feeds_the_next_attempt(db, drafted):
     assert str(draft_of(db, x.oid)["image_id"]) == str(im[1]["id"])
 
 
-def test_no_passing_image_blocks_approval_until_the_operator_chooses_to_send_without(db, drafted):
+def test_no_passing_image_blocks_approval_until_the_operator_unticks_the_image(db, drafted):
     x = drafted
     with_images(x, FakeImages(), reviews=(BAD, BAD))
     t = run_image(db, x)
     assert t["status"] == "completed" and t["result"]["passed"] is False
     assert draft_of(db, x.oid)["image_id"] is None and len(images_of(db, x.did)) == 2
-    with pytest.raises(dr.DraftError, match="no reviewed image"):
+    with pytest.raises(dr.DraftError, match="image box is ticked"):
         dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    waive_image(db, x.did, actor="operator")
+    dr.set_include_image(db, x.rt.cfg, x.did, False, actor="operator")
     dr.approve(db, x.rt.cfg, x.did, actor="operator")
     assert draft_of(db, x.oid)["status"] == "approved"
-    assert db.one("SELECT 1 AS x FROM audit_log WHERE action='engine:image_waived' AND target_id=%s", (x.did,))
+    assert db.one("SELECT 1 AS x FROM audit_log WHERE action='engine:image_excluded' AND target_id=%s", (x.did,))
 
 
 def test_failed_generation_is_not_billed_and_fails_the_task(db, drafted):

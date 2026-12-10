@@ -147,7 +147,9 @@ def content_hash(recipient: str | None, subject: str, body: str, image_sha256: s
 
 
 def draft_hash(row: dict) -> str:
-    return content_hash(row["recipient"], row["subject"], row["body"], row.get("image_sha256"), row.get("image_link"))
+    inc = bool(row.get("include_image"))
+    return content_hash(row["recipient"], row["subject"], row["body"], row.get("image_sha256") if inc else None,
+                        row.get("image_link") if inc else None)
 
 
 # ---------------------------------------------------------------- context shared by the task and review
@@ -301,7 +303,8 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
         if redraft_of:
             result = replace(ctx, deps.cfg, d, out, level, res.model, res.prompt_version, notes, redraft_of)
         else:
-            result = store(ctx, d, out, level, res.model, res.prompt_version, notes)
+            result = store(ctx, d, out, level, res.model, res.prompt_version, notes,
+                           include_image=deps.cfg.outreach.images.default_included)
         if deps.on_drafted is not None:
             result["image"] = deps.on_drafted(result["draft_id"])
         return result
@@ -310,7 +313,7 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
 
 
 def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, model: str | None, version: str | None,
-          notes: list[str]) -> dict[str, Any]:
+          notes: list[str], include_image: bool = False) -> dict[str, Any]:
     oid = str(d.opp["id"])
     recipient = d.buyer["email"] if deliverable(d.buyer) else None
     cited = _cited(d, out)
@@ -318,12 +321,12 @@ def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, 
     with ctx.db.tx() as c:
         did = str(c.execute(
             "INSERT INTO engine_drafts(opportunity_id, company_id, campaign_id, task_id, contact_id, contact_email_id, recipient, "
-            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version, include_image) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
             (oid, d.company["id"], ctx.task["campaign_id"], ctx.task["id"], d.buyer["id"] if d.buyer else None,
              d.buyer["email_id"] if recipient else None, recipient, level.value, out.subject, out.body, J(cited),
              J([d.proof] if out.proof and d.proof else []), J(out.arguments.to_json()), h, DraftStatus.READY.value, model,
-             version)).fetchone()["id"])
+             version, include_image)).fetchone()["id"])
         c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by) "
                   "VALUES (%s,1,%s,%s,%s,%s,%s)", (did, out.subject, out.body, recipient, h, "engine:draft"))
         c.execute("UPDATE engine_opportunities SET contact_pending=%s WHERE id=%s", (recipient is None, oid))
@@ -426,10 +429,15 @@ def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[st
 
 def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str,
                  image: tuple[str, str, str | None] | None = None) -> int:
-    """`image`: (image id, sha256, link) to attach; by default the draft keeps its current image and link."""
+    """`image`: (image id, sha256, link) to attach; by default the draft keeps its current image and link. The image and
+    its link are part of the email (and the hash) only while the draft's image box is ticked."""
     image_id, image_sha, link = image if image else (row.get("image_id"), row.get("image_sha256"), row.get("image_link"))
-    h = content_hash(recipient, subject, body, image_sha, link)
+    inc = bool(row.get("include_image"))
+    h = content_hash(recipient, subject, body, image_sha if inc else None, link if inc else None)
     if h == row["content_hash"]:
+        if image and (str(image_id), image_sha, link) != (str(row.get("image_id")), row.get("image_sha256"), row.get("image_link")):
+            c.execute("UPDATE engine_drafts SET image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
+                      (image_id, image_sha, link, row["id"]))      # not in the email while unticked: no new version
         return row["version"]
     v = row["version"] + 1
     c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
@@ -438,8 +446,8 @@ def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None
               "image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
               (subject, body, recipient, email_id, h, v, image_id, image_sha, link, row["id"]))
     c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by, "
-              "image_sha256, image_link) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-              (row["id"], v, subject, body, recipient, h, actor, image_sha, link))
+              "image_sha256, image_link, include_image) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+              (row["id"], v, subject, body, recipient, h, actor, image_sha, link, inc))
     opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
     if opp["state"] == OpportunityState.APPROVED:
         transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
@@ -509,11 +517,29 @@ def use_found_email(db: Database, cfg: EngineConfig, opportunity_id: str, contac
 
 
 def image_problem(cfg: EngineConfig, draft: dict) -> str | None:
-    """D-058: with images required, an email is approved with a reviewed image or the operator's choice to send without."""
-    im = cfg.outreach.images
-    if im.enabled and im.required and not draft.get("image_sha256") and not draft.get("image_waived"):
-        return "no reviewed image yet: wait for it, regenerate it, or choose to send without an image"
+    """An email goes with its image only when the operator ticked the box (2026-12-10); a ticked box needs a reviewed image."""
+    if draft.get("include_image") and not draft.get("image_sha256"):
+        return "the image box is ticked but no reviewed image is ready: wait for it, regenerate it, or untick the box"
     return None
+
+
+def set_include_image(db: Database, cfg: EngineConfig, draft_id: str, include: bool, *, actor: str) -> dict:
+    """The operator's tick box: send the workflow image with this email or not. It changes the email, so it is a new
+    version and voids an approval, like an edit (when an image is attached)."""
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("the draft was rejected")
+        _frozen(c, row)
+        if bool(row["include_image"]) == include:
+            return {"version": row["version"], "changed": False, "needs_image": include and not row["image_sha256"]}
+        c.execute("UPDATE engine_drafts SET include_image=%s WHERE id=%s", (include, draft_id))
+        v = _new_version(c, {**row, "include_image": include}, subject=row["subject"], body=row["body"], recipient=row["recipient"],
+                         email_id=row["contact_email_id"], actor=actor, why="image_ticked" if include else "image_unticked")
+        audit(c, actor, "engine:image_included" if include else "engine:image_excluded", "engine_draft", draft_id, {"version": v})
+    with db.tx() as c:
+        status, found = _recheck(c, db, cfg, draft_id)
+    return {"version": v, "changed": True, "status": status, "needs_image": include and not row["image_sha256"]}
 
 
 def recipient_problem(db: Database, draft: dict) -> str | None:

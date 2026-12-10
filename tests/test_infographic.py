@@ -244,9 +244,9 @@ def test_inline_image_is_sent_exactly_as_approved(db, policy):
     assert "attachments" not in stored and stored["image"]["sha256"] == asset["sha256"]     # no image bytes in the ledger
     # signature with the logo, attached inline from the brand file
     logo = signature_logo(rt.policy)
-    assert "Deepak<br>AI Consultant | Business Automations" in sent["html"] and 'href="http://dentrebair.com/"' in sent["html"]
+    assert "Deepak<br>AI Consultant | Business Automations" in sent["html"] and '<a href="https://dentrebair.com/">dentrebair.com</a>' in sent["html"]
     assert f'src="cid:{logo["cid"]}"' in sent["html"] and "[[logo]]" not in sent["html"] + sent["text"]
-    assert "Deepak\nAI Consultant | Business Automations\nhttp://dentrebair.com/" in sent["text"]
+    assert "Deepak\nAI Consultant | Business Automations\ndentrebair.com (https://dentrebair.com/)" in sent["text"]
     logo_att = next(a for a in sent["attachments"] if a["cid"] == logo["cid"])
     assert base64.b64decode(logo_att["content"]) == logo["path"].read_bytes() and stored["signature_logo"]["sha256"] == logo["sha256"]
 

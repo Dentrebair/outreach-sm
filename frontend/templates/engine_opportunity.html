@@ -31,7 +31,7 @@
   {% if image_problem and draft.status not in ('rejected', 'sent') %}<li class="warn">{{ image_problem|capitalize }}.</li>{% endif %}
   {% if approval %}<li class="ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…</li>{% endif %}
   </ul>
-  <p class="note">Approval binds this exact recipient, subject, body, image and the page it opens; any change makes a new version and voids it. Sending is a separate step after approval.</p>
+  <p class="note">Approval binds this exact recipient, subject and body, and the image when it is ticked; any change makes a new version and voids it. Sending is a separate step after approval.</p>
 </div>
 
 <article class="sheet sheet-wide" aria-label="Draft as it would be sent">
@@ -42,7 +42,7 @@
   </dl>
   {% if email_html %}<div class="sheet-body sheet-email">{{ email_html|safe }}</div>
   {% else %}<div class="sheet-body prose-pre">{{ draft.body }}</div>
-  {% if draft.image_id %}<div class="sheet-body sheet-figure"><img src="/engine/drafts/{{ draft.id }}/image/{{ draft.image_id }}" alt="{{ (images|selectattr('id', 'equalto', draft.image_id)|map(attribute='alt_text')|first) or 'Workflow image' }}" width="600"></div>{% endif %}
+  {% if draft.image_id and draft.include_image %}<div class="sheet-body sheet-figure"><img src="/engine/drafts/{{ draft.id }}/image/{{ draft.image_id }}" alt="{{ (images|selectattr('id', 'equalto', draft.image_id)|map(attribute='alt_text')|first) or 'Workflow image' }}" width="600"></div>{% endif %}
   {% if email_error %}<p class="warn">The email cannot be shown with its signature: {{ email_error }}.</p>{% endif %}{% endif %}
 </article>
 
@@ -54,6 +54,11 @@
 <p class="note" id="d-body-help">Leave an empty line between paragraphs; each becomes its own spaced paragraph in the email. At most {{ max_words }} words. Facts and numbers must come from the cited claims; saving makes a new version, voids any approval and runs every check again.</p></div>
 <div class="actions"><button name="action" value="edit">Save changes</button><a class="btn secondary" href="/engine/opportunities/{{ opp.id }}#email-head">Cancel</a></div>
 </form></details>
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="image-pick"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="include_image">
+<label class="check"><input type="checkbox" name="include" value="1"{% if draft.include_image %} checked{% endif %}> Send the workflow image with this email</label>
+<button class="secondary">Save</button>
+<p class="note">{% if draft.include_image and draft.image_id %}The image is in the email above and part of what you approve.{% elif draft.include_image and image_pending %}The image is being made; it appears in the email once the worker has run. Approval waits for it.{% elif draft.include_image %}No reviewed image yet: regenerate it below, or untick the box. Approval waits for it.{% else %}Unticked: the email goes as text only. Ticking adds the image{% if not draft.image_id %} (made first, about $0.07–0.13 from this company's budget){% endif %} and voids any approval.{% endif %}</p>
+</form>
 <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="decision"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="approve">Approve exact version</button>
 <div class="field"><label for="d-note">Reason (for reject)</label><input id="d-note" type="text" name="note"></div>
@@ -126,14 +131,12 @@
 <p class="note">No response is not proof of no demand.</p></form></section>{% endif %}
 
 <section aria-labelledby="image-head"><h2 id="image-head">Workflow image</h2>
-{% if draft.image_id %}<p class="ok">A reviewed image is attached and is part of the approved content.</p>
+{% if draft.image_id %}<p class="{{ 'ok' if draft.include_image else '' }}">{% if draft.include_image %}A reviewed image is attached and is part of the approved content.{% else %}A reviewed image is ready but not sent: tick "Send the workflow image" under the email to include it.{% endif %}</p>
 <p>{% if draft.image_link %}Clicking the image opens <a href="{{ draft.image_link }}" target="_blank" rel="noopener">{{ draft.image_link }}</a>.{% else %}The image has no link: no dentrebair.com page matches this problem or industry.{% endif %}</p>
-{% elif draft.image_waived %}<p>You chose to send this email without an image.</p>
 {% elif image_pending %}<p>The image is being made; it appears here once the worker has run.</p>
-{% else %}<p class="warn">No reviewed image yet.</p>{% endif %}
+{% else %}<p>No image yet. One is made when you tick "Send the workflow image", or with the button below.</p>{% endif %}
 {% if draft.status not in ('rejected', 'sent') %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="image" class="secondary">{{ 'Regenerate image' if images else 'Make image' }}</button>
-{% if not draft.image_id and not draft.image_waived %}<button name="action" value="waive_image" class="secondary">Send without an image</button>{% endif %}
 </form><p class="note">A new image is reviewed first; if it passes it replaces the attached one and voids any approval. About $0.07–0.09 per attempt, from this company's budget.</p>
 {% if draft.image_id %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="link-pick"><input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="image-page">Page the image opens</label>

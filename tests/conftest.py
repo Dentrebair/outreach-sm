@@ -43,10 +43,10 @@ def db(database):
 
 
 @pytest.fixture(autouse=True)
-def _images_optional(request, monkeypatch):
-    """D-058 makes a reviewed image a condition of approval. Tests written before images approve drafts without one,
-    so images are optional here unless a test is marked `images_required` (the image tests are)."""
-    if request.node.get_closest_marker("images_required"):
+def _images_ticked(request, monkeypatch):
+    """New drafts start with the image box unticked (2026-12-10). The image tests (`images_required`) were written for a
+    draft that goes with its image, so there the box starts ticked."""
+    if not request.node.get_closest_marker("images_required"):
         yield
         return
     from dentrebair import config as config_module
@@ -56,7 +56,7 @@ def _images_optional(request, monkeypatch):
         p = original(cls, path)
         images = (((p._data.get("engine") or {}).get("outreach") or {}).get("images"))
         if isinstance(images, dict):
-            images["required"] = False
+            images["default_included"] = True
         return p
     monkeypatch.setattr(PolicyConfig, "load", classmethod(load))
     config_module.get_policy.cache_clear()

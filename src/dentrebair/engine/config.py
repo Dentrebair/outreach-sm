@@ -169,7 +169,7 @@ class RankingConfig(StrictModel):
 class ImagesConfig(StrictModel):
     """D-058: the workflow image generated for each draft (D-016 stage 1: vision review plus operator approval)."""
     enabled: bool
-    required: bool                                 # approval needs a passed image, or the operator's choice to send without
+    default_included: bool                         # a new draft's image box starts ticked (and its image is made at once)
     max_attempts: int = Field(ge=1, le=4)          # generations per image task
     max_per_draft: int = Field(ge=1, le=20)        # all generations for one draft, regenerations included
     cost_estimate_usd: float = Field(gt=0, le=1)   # reserved per generation; settled at the provider's reported cost

@@ -179,7 +179,7 @@ outreach:
   signature: |
     Deepak
     AI Consultant | Business Automations
-    [http://dentrebair.com/](http://dentrebair.com/)
+    [dentrebair.com](https://dentrebair.com/)
     [[logo]]
   signature_logo:
     path: assets/brand/dentrebair-logo.png
@@ -353,7 +353,7 @@ engine:
     max_paragraph_words: 40    # the body is short paragraphs separated by blank lines; a longer paragraph is blocked
     images:                    # D-058: a workflow image per draft (D-016 stage 1), approved with the email
       enabled: true
-      required: true           # no approval without a passed image, unless the operator chooses to send without one
+      default_included: false  # the operator ticks "Send the workflow image" per email; the image is made only then
       max_attempts: 2          # generations per image task; the review's notes feed the next attempt
       max_per_draft: 6         # regenerations included
       cost_estimate_usd: 0.08  # reserved per generation (measured 2026-12-09: $0.044-0.059); settled at the reported cost

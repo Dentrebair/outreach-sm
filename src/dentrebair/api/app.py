@@ -619,7 +619,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
-                            note: str = Form(""), page: str = Form(""), user: str = Depends(operator)):
+                            note: str = Form(""), page: str = Form(""), include: str = Form(""), user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
@@ -638,9 +638,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             elif action == "image_link":
                 from dentrebair.engine.images import set_image_link
                 set_image_link(db, did, page, actor=user)
-            elif action == "waive_image":
-                from dentrebair.engine.images import waive_image
-                waive_image(db, did, actor=user)
+            elif action == "include_image":       # the tick box: send the workflow image with this email or not
+                res = dr.set_include_image(db, engine_cfg(), did, include == "1", actor=user)
+                if res["needs_image"]:
+                    from dentrebair.engine.images import queue_image
+                    queue_image(db, engine_cfg(), did, actor=user)
             elif action == "approve":
                 dr.approve(db, engine_cfg(), did, actor=user)
             elif action == "reject":
