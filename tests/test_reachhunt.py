@@ -287,3 +287,10 @@ def test_lists_resolution_order():
     assert lists.get("enrich") == first and sum(1 for c in fake.calls if c[0] == "create") == 1
     store.clear()
     assert ReachHuntLists(fake, {}, load=lambda: store, save=store.update).get("enrich") == first   # found by name, not recreated
+
+
+def test_created_lead_list_answers_201_and_is_kept():
+    """ReachHunt answers 201 when a lead list is created (seen live 2026-12-11); that is a success, not an error."""
+    def handler(req):
+        return httpx.Response(201, json={"status": True, "data": {"lead": {"id": "list-new", "name": "x"}}, "error": None})
+    assert client(handler).create_lead_list("x")["id"] == "list-new"

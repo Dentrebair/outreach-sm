@@ -108,6 +108,11 @@ Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10)
 - **Activity filter** (checked live 2026-12-10): ReachHunt's `recentActivity` is a search filter, not a field on each
   result. A filtered search returns a subset of the plain one and the same answer on repeat; the `total` it reports is
   not narrowed, so the check compares member ids, never totals.
+- **First run on real buyers** (2026-12-11): KGRN's Ravi Thanki took the LinkedIn route (1,000 credits); AlFares'
+  Sami Albaroudi has no LinkedIn profile at the company's domain, so email. ADAMA has no buyer. Two matching fixes came
+  out of it: search the company by its first word too ("KGRN" found him, "KGRN Chartered Accountants" did not), and
+  accept a first-name field holding only a title ("CA"), leaving the decision to the full-name check. ReachHunt also
+  answers 201 when it creates a lead list; the client now accepts that.
 
 ## Checks before building (no code)
 

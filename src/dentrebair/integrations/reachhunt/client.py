@@ -83,7 +83,7 @@ class ReachHuntClient:
             body = {}
         if resp.status_code in (429, 500, 502, 503, 504):
             raise RetryableToolError(f"ReachHunt {resp.status_code}: {body.get('error') or resp.text[:200]}")
-        if resp.status_code not in (200, 202) or not body.get("status"):
+        if resp.status_code not in (200, 201, 202) or not body.get("status"):     # 201: a lead list was created
             raise ReachHuntError(resp.status_code, str(body.get("error") or resp.text[:300]))
         return body.get("data")
 

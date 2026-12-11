@@ -67,8 +67,12 @@ def _key(text: str) -> list[str]:
 
 
 def first_name_matches(shown: str | None, full_name: str) -> bool:
-    """The search shows only a first name, sometimes with a title ("CA Ravi")."""
+    """The search shows only a first name, sometimes with a title ("CA Ravi"). Some profiles put only a title in the
+    first-name field ("CA"; seen live 2026-12-11): that says nothing against the buyer, so it passes here and the full
+    name is checked once the person is added, before anything is used."""
     first, _ = name_parts(full_name)
+    if bool(first) and (shown or "").strip() and not name_parts(shown or "")[0]:
+        return True
     return bool(first) and first.lower() in _key(shown or "")
 
 
@@ -86,12 +90,16 @@ def _domain_of(url: str | None) -> str | None:
 
 
 def match_member(client: Any, full_name: str, company_name: str, domain: str | None) -> tuple[list[dict], list[str]]:
-    """Free people search for the buyer: by name and company words, then by name alone. Returns the LinkedIn members
+    """Free people search for the buyer: by name and the company's name, then its first word alone ("KGRN" finds
+    what "KGRN Chartered Accountants" does not; seen live 2026-12-11), then by name alone. Returns the LinkedIn members
     whose company website is the company's domain and whose first name matches, and the company words of the search
     that found them (D-062; reused by the LinkedIn check, D-063). Exactly one match is the only usable answer."""
     matches: list[dict] = []
     words: list[str] = []
-    for words in ([search_name(company_name)], []):
+    name = search_name(company_name)
+    first_word = name.split()[0] if name.split() else ""
+    passes = [[name]] + ([[first_word]] if len(first_word) >= 3 and first_word != name else []) + [[]]
+    for words in passes:
         people = client.search_people(full_name, words, limit=10)
         matches = [p for p in people if domain and _domain_of(p.get("website")) == domain
                    and first_name_matches(p.get("firstName"), full_name)]

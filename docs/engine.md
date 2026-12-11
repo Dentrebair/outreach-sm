@@ -224,8 +224,9 @@ draft is still written (AT-40). Tests and scripts never make SMTP checks: only t
 **ReachHunt, the third way** (D-062, `email_lookup.py`). Only when the published address and Reacher's patterns both got
 a real answer and neither was confirmed. "Could not connect to the mail server" (outbound port 25 blocked) is not an
 answer, so ReachHunt is not paid for it; run `dentrebair engine emails --retry` once Reacher can reach mail servers.
-ReachHunt's free people search must find exactly one member whose company website is the company's domain and whose
-first name matches. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
+ReachHunt's free people search (by the company's name, then its first word, then the person's name alone) must find
+exactly one member whose company website is the company's domain and whose first name matches; a first-name field
+holding only a title ("CA") passes, and the full name decides once the person is added. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
 ReachHunt searches for the email (20,000 credits if found). Only a valid address on the company's domain becomes the
 recipient, as a new draft version; an operator-entered recipient is never replaced. `dentrebair engine emails` moves
 each open lookup one step (`engine work` does too when its queue empties), at most `engine.buyers.reachhunt.max_lookups_per_day` new ones a day.

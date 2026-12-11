@@ -200,3 +200,36 @@ def test_the_review_page_shows_the_buyers_channel(db, policy, chosen):
     assert "<dt>Channel</dt><dd>LinkedIn first, then email if no answer in 4 hours" in page
     assert "LinkedIn sending is not built yet" in page
     assert "LinkedIn: LinkedIn first, then email if no answer in 4 hours. Active on LinkedIn and confirmed by full name (1,000 credits)" in page
+
+
+# ---------------------------------------------------------------- matching seen live (2026-12-11)
+def test_a_title_in_the_first_name_field_is_matched_then_confirmed_by_full_name(db, chosen):
+    """LinkedIn showed Ravi Thanki's first name as "CA": the domain match goes on, the full name decides."""
+    rh = rh_with(people=[{"id": MEMBER, "firstName": "Dr.", "website": f"https://{DOMAIN}"}])
+    run_checks(db, chosen.rt.cfg, rh)
+    assert row(db, chosen.oid)["state"] == "adding"
+    run_checks(db, chosen.rt.cfg, rh)
+    assert row(db, chosen.oid)["route"] == "linkedin"
+    other = rh_with(people=[{"id": MEMBER, "firstName": "Dr.", "website": f"https://{DOMAIN}"}],
+                    lead={"id": "lead-1", "platformId": MEMBER, "name": "Dr. Karim Nasser", "profileUrl": None})
+    db.run("UPDATE engine_linkedin_outreach SET state='queued', route=NULL, started_at=NULL")
+    run_checks(db, chosen.rt.cfg, other)
+    run_checks(db, chosen.rt.cfg, other)
+    assert row(db, chosen.oid)["route"] == "email" and "Karim Nasser" in row(db, chosen.oid)["reason"]
+
+
+def test_the_company_is_also_searched_by_its_first_word(db, chosen):
+    """"KGRN" found the buyer where "KGRN Chartered Accountants" found no one."""
+    from dentrebair.engine.identity import search_name
+    name = search_name(db.one("SELECT name FROM engine_companies WHERE id=%s", (chosen.co,))["name"])
+    first = name.split()[0]
+    rh = rh_with()
+    everyone = rh.client.people
+    rh.client.search_people = lambda keyword, words, limit=10, *, recent_activity=False: (
+        rh.client.calls.append(("search_active" if recent_activity else "search", keyword, tuple(words))) or
+        (everyone if list(words) == [first] else []))
+    run_checks(db, chosen.rt.cfg, rh)
+    r = row(db, chosen.oid)
+    assert r["state"] == "adding" and r["member_id"] == MEMBER
+    assert [c[2] for c in rh.client.calls if c[0] == "search"] == [(name,), (first,)]
+    assert [c[2] for c in rh.client.calls if c[0] == "search_active"] == [(first,)]
