@@ -138,6 +138,9 @@ def _adding(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
            (profile, row["contact_id"]))
     _decide(db, row, "planned", "linkedin", "active on LinkedIn and confirmed by full name", stats, actor,
             lead_id=str(lead["id"]), profile_url=profile)
+    from dentrebair.engine.linkedin_texts import queue_if_planned      # L2: the note and first message, when a draft exists
+    if (queue_if_planned(db, str(row["opportunity_id"])) or {}).get("queued"):
+        stats["texts_queued"] = stats.get("texts_queued", 0) + 1
 
 
 def check_for(db: Database, opportunity_id: str) -> dict | None:

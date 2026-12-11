@@ -102,20 +102,35 @@ def check_text(subject: str, body: str, cited: list[str], ctx: CheckContext) -> 
     n = words(body)
     if n > ctx.max_words:
         problems.append(f"body has {n} words; the limit is {ctx.max_words}")
+    problems += content_problems(f"{subject} {body}", cited, ctx, allowed_urls=ctx.proof_urls)
+    long = [words(p) for p in paragraphs(body) if words(p) > ctx.max_paragraph_words]
+    if long:
+        problems.append(f"a paragraph has {max(long)} words; write short paragraphs of at most {ctx.max_paragraph_words} "
+                        "words separated by blank lines")
+    if ctx.readiness == Readiness.L1 and "?" not in body:
+        problems.append("an L1 (validation-first) draft must put the opportunity as a question")
+    return problems
+
+
+def content_problems(text: str, cited: list[str], ctx: CheckContext, *, allowed_urls: set[str],
+                     links_allowed: bool = True) -> list[str]:
+    """The rules on what a text may say, shared by the email and the LinkedIn texts (D-063): approved claims only,
+    numbers from them, links only to `allowed_urls`, no unevidenced urgency or return, no review sources."""
+    problems = []
     unknown = [k for k in cited if k not in ctx.claims]
     if unknown:
         problems.append(f"cites {', '.join(unknown)}, which {'is' if len(unknown) == 1 else 'are'} not approved claims")
     if not [k for k in cited if k in ctx.claims]:
         problems.append("cites no approved company-specific claim")
     allowed = numbers_in(" ".join([ctx.claims[k] for k in cited if k in ctx.claims] + [ctx.proof_text]))
-    stray = sorted({format(x, "f") for x in numbers_in(f"{subject} {body}") - allowed}, key=float)
+    stray = sorted({format(x, "f") for x in numbers_in(text) - allowed}, key=float)
     if stray:
         problems.append(f"numbers not found in the cited claims or proof: {', '.join(stray)}")
-    links = [u.rstrip(".,;:!?\"'") for u in URL_RE.findall(f"{subject} {body}")]
-    bad = [u for u in links if u not in ctx.proof_urls]
+    links = [u.rstrip(".,;:!?\"'") for u in URL_RE.findall(text)]
+    bad = [u for u in links if u not in allowed_urls]
     if bad:
-        problems.append(f"links to {', '.join(bad)}, which is not the cited proof")
-    text = f"{subject} {body}"
+        problems.append(f"links to {', '.join(bad)}, which is not the cited proof" if links_allowed else
+                        f"links to {', '.join(bad)}; no links are allowed here")
     if not ctx.urgency_evidenced:
         hits = [t for t in ctx.urgency_terms if _has_term(text, t)]
         if hits:
@@ -128,28 +143,29 @@ def check_text(subject: str, body: str, cited: list[str], ctx: CheckContext) -> 
     hits = [t for t in ctx.source_terms if _has_term(text, t) and not _has_term(own, t)]
     if hits:
         problems.append(f"names a review source, rating or review count ({', '.join(hits)}); say what customers mention instead")
-    long = [words(p) for p in paragraphs(body) if words(p) > ctx.max_paragraph_words]
-    if long:
-        problems.append(f"a paragraph has {max(long)} words; write short paragraphs of at most {ctx.max_paragraph_words} "
-                        "words separated by blank lines")
-    if ctx.readiness == Readiness.L1 and "?" not in body:
-        problems.append("an L1 (validation-first) draft must put the opportunity as a question")
     return problems
 
 
 def content_hash(recipient: str | None, subject: str, body: str, image_sha256: str | None = None,
-                 image_link: str | None = None) -> str:
+                 image_link: str | None = None, linkedin: tuple[str | None, str | None] | None = None) -> str:
     """What an approval binds. Without an image the hash is the one drafts had before images existed (D-058); without a
-    link, the one images had before links (D-060)."""
+    link, the one images had before links (D-060); without LinkedIn texts, the one drafts had before them (D-063)."""
     parts = [(recipient or "").lower(), subject, body] + ([image_sha256] if image_sha256 else []) + \
         ([image_link] if image_sha256 and image_link else [])
+    if linkedin and any(linkedin):
+        parts += ["linkedin", linkedin[0] or "", linkedin[1] or ""]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+def linkedin_texts(row: dict) -> tuple[str | None, str | None] | None:
+    note, message = row.get("linkedin_note"), row.get("linkedin_message")
+    return (note, message) if note or message else None
 
 
 def draft_hash(row: dict) -> str:
     inc = bool(row.get("include_image"))
     return content_hash(row["recipient"], row["subject"], row["body"], row.get("image_sha256") if inc else None,
-                        row.get("image_link") if inc else None)
+                        row.get("image_link") if inc else None, linkedin_texts(row))
 
 
 # ---------------------------------------------------------------- context shared by the task and review
@@ -236,6 +252,30 @@ FRAMING = {
 }
 
 
+def brief_lines(d: DraftInputs, today: dt.date, level: Readiness, *, head: list[str], limits: list[str]) -> list[str]:
+    """What the model is told about the company, the opportunity and the approved claims; shared by the email and the
+    LinkedIn texts (D-063). `head` comes first after the company lines (the id to echo); `limits` before the claims."""
+    item = d.assessment["trust"]["item"]
+    trust_line = ("none" if item is None else
+                  f"real proof: {d.proof['title'] or d.proof['key']} ({d.proof['url']}); figures, verbatim only: "
+                  + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
+                  f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
+    b = d.buyer
+    return _company_lines(d.company, today) + head + [
+        f"Readiness: {FRAMING[level]}",
+        f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
+        f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",
+        f"Proposed change: {d.solution['proposed_process']} | outcome: {d.solution['outcome']}",
+        f"Urgency: {d.assessment['urgency']['status']} ({d.assessment['urgency']['note'][:200]})",
+        f"Economics: {d.solution['economics']['roi']}",
+        # D-056: the qualitative (E1) value only; scenario figures (E2) are operator-only and never reach a draft
+        f"Value in plain terms (no figures): {_value_line(d.solution['economics'])}",
+        f"Trust item: {trust_line}",
+        *limits,
+        "Approved claims (cite by K label; nothing else may be stated as fact):",
+        *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]]
+
+
 def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
     def draft(ctx: TaskContext) -> dict[str, Any]:
         oid = ctx.task["scope"]["opportunity_id"]
@@ -266,27 +306,9 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
         if deps.llm is None:
             raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
         level = d.readiness.level
-        item = d.assessment["trust"]["item"]
-        trust_line = ("none" if item is None else
-                      f"real proof: {d.proof['title'] or d.proof['key']} ({d.proof['url']}); figures, verbatim only: "
-                      + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
-                      f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
-        b = d.buyer
-        payload = "\n".join(_company_lines(d.company, deps.today()) + [
-            f"opportunity_id: {oid}",
-            f"Readiness: {FRAMING[level]}",
-            f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
-            f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",
-            f"Proposed change: {d.solution['proposed_process']} | outcome: {d.solution['outcome']}",
-            f"Urgency: {d.assessment['urgency']['status']} ({d.assessment['urgency']['note'][:200]})",
-            f"Economics: {d.solution['economics']['roi']}",
-            # D-056: the qualitative (E1) value only; scenario figures (E2) are operator-only and never reach a draft
-            f"Value in plain terms (no figures): {_value_line(d.solution['economics'])}",
-            f"Trust item: {trust_line}",
+        payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"opportunity_id: {oid}"], limits=[
             f"Word limit for the body: {deps.cfg.outreach.max_words}; for each paragraph: "
-            f"{deps.cfg.outreach.max_paragraph_words}",
-            "Approved claims (cite by K label; nothing else may be stated as fact):",
-            *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]])
+            f"{deps.cfg.outreach.max_paragraph_words}"]))
 
         def semantic(out: DraftOutput) -> list[str]:
             errs = [] if out.opportunity_id == oid else [f"opportunity_id must be {oid}"]
@@ -307,6 +329,9 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
                            include_image=deps.cfg.outreach.images.default_included)
         if deps.on_drafted is not None:
             result["image"] = deps.on_drafted(result["draft_id"])
+        if not redraft_of:                  # D-063: a buyer already on the LinkedIn route gets the note and first message
+            from dentrebair.engine.linkedin_texts import queue_if_planned
+            result["linkedin_texts"] = queue_if_planned(ctx.db, oid)
         return result
 
     return {"draft": draft}
@@ -414,7 +439,8 @@ def problems(db: Database, cfg: EngineConfig, draft: dict) -> list[str]:
         out.append(f"claims no longer approved: {', '.join(gone)}")
     if d.opp["verdict"] not in sales.VERIFIED:
         out.append(f"the opportunity's verdict is now {d.opp['verdict']}")
-    return out
+    from dentrebair.engine.linkedin_texts import problems as linkedin_problems     # D-063: the note and first message
+    return out + linkedin_problems(db, cfg, draft, d)
 
 
 def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[str]]:
@@ -428,12 +454,15 @@ def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[st
 
 
 def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str,
-                 image: tuple[str, str, str | None] | None = None) -> int:
+                 image: tuple[str, str, str | None] | None = None,
+                 linkedin: tuple[str | None, str | None] | None = None) -> int:
     """`image`: (image id, sha256, link) to attach; by default the draft keeps its current image and link. The image and
-    its link are part of the email (and the hash) only while the draft's image box is ticked."""
+    its link are part of the email (and the hash) only while the draft's image box is ticked. `linkedin`: (note,
+    first message) to set (D-063); by default the draft keeps its own."""
     image_id, image_sha, link = image if image else (row.get("image_id"), row.get("image_sha256"), row.get("image_link"))
+    note, message = linkedin if linkedin is not None else (row.get("linkedin_note"), row.get("linkedin_message"))
     inc = bool(row.get("include_image"))
-    h = content_hash(recipient, subject, body, image_sha if inc else None, link if inc else None)
+    h = content_hash(recipient, subject, body, image_sha if inc else None, link if inc else None, (note, message))
     if h == row["content_hash"]:
         if image and (str(image_id), image_sha, link) != (str(row.get("image_id")), row.get("image_sha256"), row.get("image_link")):
             c.execute("UPDATE engine_drafts SET image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
@@ -443,11 +472,12 @@ def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None
     c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
               (f"{why}: version {v} by {actor}", row["id"]))
     c.execute("UPDATE engine_drafts SET subject=%s, body=%s, recipient=%s, contact_email_id=%s, content_hash=%s, version=%s, "
-              "image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
-              (subject, body, recipient, email_id, h, v, image_id, image_sha, link, row["id"]))
+              "image_id=%s, image_sha256=%s, image_link=%s, linkedin_note=%s, linkedin_message=%s, updated_at=now() WHERE id=%s",
+              (subject, body, recipient, email_id, h, v, image_id, image_sha, link, note, message, row["id"]))
     c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by, "
-              "image_sha256, image_link, include_image) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-              (row["id"], v, subject, body, recipient, h, actor, image_sha, link, inc))
+              "image_sha256, image_link, include_image, linkedin_note, linkedin_message) "
+              "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+              (row["id"], v, subject, body, recipient, h, actor, image_sha, link, inc, note, message))
     opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
     if opp["state"] == OpportunityState.APPROVED:
         transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
@@ -455,8 +485,10 @@ def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None
     return v
 
 
-def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: str, actor: str) -> dict:
-    """AT-44: a new version; any approval is void; the checks run again on the new text."""
+def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: str, actor: str,
+         linkedin_note: str | None = None, linkedin_message: str | None = None) -> dict:
+    """AT-44: a new version; any approval is void; the checks run again on the new text. The LinkedIn note and first
+    message (D-063) are edited with the email when given; None keeps them as they are."""
     subject, body = subject.strip(), body.strip()
     if not subject or not body:
         raise DraftError("subject and body are required")
@@ -465,8 +497,13 @@ def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: 
         if row["status"] == DraftStatus.REJECTED:
             raise DraftError("a rejected draft cannot be edited")
         _frozen(c, row)
+        linkedin = None
+        if linkedin_note is not None or linkedin_message is not None:
+            note = (linkedin_note if linkedin_note is not None else row["linkedin_note"] or "").strip() or None
+            message = (linkedin_message if linkedin_message is not None else row["linkedin_message"] or "").strip() or None
+            linkedin = (note, message)
         v = _new_version(c, row, subject=subject, body=body, recipient=row["recipient"], email_id=row["contact_email_id"],
-                         actor=actor, why="edited")
+                         actor=actor, why="edited", linkedin=linkedin)
     with db.tx() as c:
         status, found = _recheck(c, db, cfg, draft_id)
     return {"version": v, "status": status, "problems": found}
@@ -570,6 +607,10 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> st
         if draft_hash(row) != row["content_hash"]:
             raise DraftError("stored content does not match its hash; reload and review again")
         why = image_problem(cfg, row)
+        if why:
+            raise DraftError(why)
+        from dentrebair.engine.linkedin_texts import missing_problem
+        why = missing_problem(db, row)
         if why:
             raise DraftError(why)
         opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()

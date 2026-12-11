@@ -29,10 +29,27 @@
   {% if checks %}{% for c in checks %}<li class="bad"><span class="visually-hidden">Fails: </span>{{ c }}</li>{% endfor %}{% elif draft.status != 'rejected' %}<li class="ok">Text, claims and verdict checks pass.</li>{% endif %}
   {% if recipient_problem and draft.status != 'rejected' %}<li class="warn">{{ recipient_problem|capitalize }}</li>{% endif %}
   {% if image_problem and draft.status not in ('rejected', 'sent') %}<li class="warn">{{ image_problem|capitalize }}.</li>{% endif %}
+  {% if linkedin_missing and draft.status not in ('rejected', 'sent') %}<li class="warn">{{ linkedin_missing|first_upper }}.</li>{% endif %}
   {% if approval %}<li class="ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…</li>{% endif %}
   </ul>
-  <p class="note">Approval binds this exact recipient, subject and body, and the image when it is ticked; any change makes a new version and voids it. Sending is a separate step after approval.</p>
+  <p class="note">Approval binds this exact recipient, subject and body, the image when it is ticked{% if on_linkedin %}, and the LinkedIn note and first message{% endif %}; any change makes a new version and voids it. Sending is a separate step after approval.</p>
 </div>
+
+{% if on_linkedin %}
+<article class="sheet sheet-wide" aria-label="LinkedIn texts as they would be sent">
+  <dl class="sheet-head">
+    <dt>To</dt><dd>{{ linkedin.full_name }} on LinkedIn{% if linkedin.profile_url %} <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">Profile</a>{% endif %}</dd>
+    <dt>Order</dt><dd>Connection request with the note first. If they accept within 4 hours, the first message; if LinkedIn gets no answer, the email below.</dd>
+  </dl>
+  {% if draft.linkedin_note %}
+  <h3 class="sheet-label">Connection note <span class="muted">({{ draft.linkedin_note|length }} of {{ linkedin_cfg.note_max_chars }} characters)</span></h3>
+  <div class="sheet-body prose-pre">{{ draft.linkedin_note }}</div>
+  <h3 class="sheet-label">First message, once they accept <span class="muted">({{ draft.linkedin_message|wordcount }} of {{ linkedin_cfg.message_max_words }} words)</span></h3>
+  <div class="sheet-body prose-pre">{{ draft.linkedin_message }}</div>
+  {% elif linkedin_pending %}<p class="sheet-body note">The note and first message are being written; they appear here once the worker has run.</p>
+  {% else %}<p class="sheet-body note">No LinkedIn texts yet. Ask for them under "Redraft with the model" below.</p>{% endif %}
+</article>
+{% endif %}
 
 <article class="sheet sheet-wide" aria-label="Draft as it would be sent">
   <dl class="sheet-head">
@@ -53,6 +70,12 @@
 <div class="field"><label for="d-subject">Subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}"></div>
 <div class="field"><label for="d-body">Body</label><textarea id="d-body" name="body" rows="16" aria-describedby="d-body-help">{{ draft.body }}</textarea>
 <p class="note" id="d-body-help">Leave an empty line between paragraphs; each becomes its own spaced paragraph in the email. At most {{ max_words }} words. Facts and numbers must come from the cited claims; saving makes a new version, voids any approval and runs every check again.</p></div>
+{% if on_linkedin or draft.linkedin_note %}
+<div class="field"><label for="d-li-note">LinkedIn connection note</label><textarea id="d-li-note" name="li_note" rows="4" maxlength="{{ linkedin_cfg.note_max_chars }}" aria-describedby="d-li-note-help">{{ draft.linkedin_note or '' }}</textarea>
+<p class="note" id="d-li-note-help">At most {{ linkedin_cfg.note_max_chars }} characters, plain text, no link.</p></div>
+<div class="field"><label for="d-li-message">First LinkedIn message, once they accept</label><textarea id="d-li-message" name="li_message" rows="8" aria-describedby="d-li-message-help">{{ draft.linkedin_message or '' }}</textarea>
+<p class="note" id="d-li-message-help">At most {{ linkedin_cfg.message_max_words }} words, plain text, no link. The same rules on facts and numbers as the email.</p></div>
+{% endif %}
 <div class="actions"><button name="action" value="edit">Save changes</button><a class="btn secondary" href="/engine/opportunities/{{ opp.id }}#email-head">Cancel</a></div>
 </form></details>
 <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="image-pick"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="include_image">
@@ -69,6 +92,8 @@
 <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <p class="note">Ask the model for a fresh version with the current rules; it replaces this text when the worker next runs, and any approval is voided.</p>
 <p><button name="action" value="redraft" class="secondary">Redraft</button></p>
+{% if on_linkedin %}<p class="note">Ask the model for a fresh LinkedIn note and first message; they replace the current ones when the worker next runs, and any approval is voided.</p>
+<p><button name="action" value="linkedin_texts" class="secondary">{{ 'Rewrite LinkedIn texts' if draft.linkedin_note else 'Write LinkedIn texts' }}</button></p>{% endif %}
 <hr>
 <div class="field"><label for="d-email">Recipient address you know{% if draft.recipient %} (replaces {{ draft.recipient }}){% endif %}</label>
 <input id="d-email" type="email" name="email" aria-describedby="d-email-help">

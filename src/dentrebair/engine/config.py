@@ -151,6 +151,8 @@ class LinkedInConfig(StrictModel):
     """D-063: LinkedIn first for buyers who are active there; email only when LinkedIn gets no answer."""
     enabled: bool
     max_checks_per_day: int = Field(ge=0, le=100)    # buyers checked per day (adding a lead costs credits)
+    note_max_chars: int = Field(ge=50, le=300)       # LinkedIn's limit for a connection note with Premium is 300
+    message_max_words: int = Field(ge=20, le=200)    # the first LinkedIn message, sent once the request is accepted
 
 
 class BuyersConfig(StrictModel):

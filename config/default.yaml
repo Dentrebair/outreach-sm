@@ -342,6 +342,8 @@ engine:
                                # "posted recently" filter); email only when LinkedIn gets no answer. Needs ReachHunt.
     enabled: true
     max_checks_per_day: 10     # buyers checked per day; a confirmed active buyer is added as a lead (1,000 credits)
+    note_max_chars: 300        # connection note; Premium allows 300 (checked by hand 2026-12-10)
+    message_max_words: 80      # first LinkedIn message after they accept; text only, no link, no image
 
   outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
     model_tier: light

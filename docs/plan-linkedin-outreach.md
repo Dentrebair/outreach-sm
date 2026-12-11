@@ -1,6 +1,6 @@
 # Plan: LinkedIn first, email only when LinkedIn gets no answer (D-063)
 
-Status: **approved** by the operator 2026-12-10. L1 (LinkedIn check and route) built 2026-12-10; L2 to L5 not yet.
+Status: **approved** by the operator 2026-12-10. L1 (LinkedIn check and route) built 2026-12-10; L2 (note and first message) built 2026-12-11; L3 to L5 not yet.
 
 The aim (operator, 2026-12-10): try LinkedIn first with prospects who are active there. Continue on LinkedIn while they
 answer. Find their email address and send the email only when LinkedIn gets no answer in time.
@@ -101,10 +101,14 @@ Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10)
 - Migration 025 (L1, built): `engine_linkedin_outreach`, one row per buyer and opportunity: member and lead ids,
   `recent_activity`, state (`queued`, `adding`, `email_only`, `failed`, then `planned`, `invited`, `accepted`,
   `messaged`, `replied`, `emailed`, `withdrawn`), route (`linkedin` or `email`), reason, credits, timestamps.
-- Later migrations (L2 to L4): ReachHunt campaign and conversation ids and the due times on that row;
+- Migration 026 (L2, built): `linkedin_note`, `linkedin_message` and `linkedin_claims` on the draft (and the two texts
+  on each version); they join the approval hash when present.
+- Later migrations (L3, L4): ReachHunt campaign and conversation ids and the due times on the outreach row;
   `engine_conversation_messages` (every message in and out on either channel, with the operator's approval for each
-  one sent); `engine_webhook_events` (event `id` unique, for skipping repeats); the note and first message in the
-  draft and its approval hash.
+  one sent); `engine_webhook_events` (event `id` unique, for skipping repeats).
+- **Still to settle in L3:** the approval requires a recipient today. A LinkedIn-route draft is to be approved before
+  its address is found (step 6), so L3 lets it be approved without one and attaches the address later under the
+  step-6 rule.
 - **Activity filter** (checked live 2026-12-10): ReachHunt's `recentActivity` is a search filter, not a field on each
   result. A filtered search returns a subset of the plain one and the same answer on repeat; the `total` it reports is
   not narrowed, so the check compares member ids, never totals.
@@ -133,7 +137,7 @@ Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10)
 |---|---|---|
 | L0 | check 2 | done 2026-12-10 |
 | L1 | LinkedIn check, channel choice, migration 025 | built 2026-12-10: `engine/linkedin.py`, `dentrebair engine linkedin`, 18 tests |
-| L2 | note and first message: drafts, checks, one approval for all three texts | both pass the same checks as the email |
+| L2 | note and first message: drafts, checks, one approval for all three texts | built 2026-12-11: `engine/linkedin_texts.py`, migration 026, 12 tests |
 | L3 | per-person campaign, the two 4-hour waits, find-then-email, working hours | one live request to a friendly contact, through to the email |
 | L4 | replies on both channels: drafted answer, approve, send, opt-out everywhere; webhook endpoint | one live reply answered |
 | L5 | pilot: 5 prospects | acceptance within 4 hours, reply rate, channel replied on, credits per prospect, recorded |

@@ -502,6 +502,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        link_options=load_capabilities().link_options(),
                        image_pending=db.one("SELECT 1 AS x FROM engine_research_tasks WHERE kind='image' AND scope->>'draft_id'=%s "
                                             "AND status IN ('queued','running') LIMIT 1", (str(draft["id"]),)) is not None)
+            from dentrebair.engine import linkedin_texts as lt        # D-063: the LinkedIn note and first message
+            on_linkedin = lt.route(db, draft) is not None
+            ctx.update(on_linkedin=on_linkedin, linkedin_missing=lt.missing_problem(db, draft),
+                       linkedin_cfg=engine_cfg().linkedin,
+                       linkedin_pending=on_linkedin and db.one(
+                           "SELECT 1 AS x FROM engine_research_tasks WHERE kind=%s AND scope->>'draft_id'=%s "
+                           "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
         return render(request, "engine_opportunity.html", **ctx)
 
     @app.get("/engine/drafts/{did}/image/{iid}")
@@ -628,7 +635,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
-                            note: str = Form(""), page: str = Form(""), include: str = Form(""), user: str = Depends(operator)):
+                            note: str = Form(""), page: str = Form(""), include: str = Form(""),
+                            li_note: str | None = Form(None), li_message: str | None = Form(None),
+                            user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
@@ -636,7 +645,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         row = db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
         try:
             if action == "edit":
-                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user)
+                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user,
+                        linkedin_note=li_note, linkedin_message=li_message)
+            elif action == "linkedin_texts":     # D-063: ask the model for (fresh) LinkedIn texts
+                from dentrebair.engine.linkedin_texts import queue_texts
+                queue_texts(db, did, actor=user, again=True)
             elif action == "recipient":
                 dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
             elif action == "redraft":

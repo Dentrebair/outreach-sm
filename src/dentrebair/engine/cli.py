@@ -145,6 +145,8 @@ def cmd_work(a) -> None:
             looked = _lookups(db)
             if looked is not None:
                 print("reachhunt email lookups:", json.dumps(looked, default=str))
+            if (checked or {}).get("texts_queued"):      # a buyer just confirmed for LinkedIn: write their texts now
+                continue
             return
         tid, status = out
         t = db.one("SELECT kind, termination_reason, result, last_error FROM engine_research_tasks WHERE id=%s", (tid,))
@@ -184,6 +186,11 @@ def cmd_linkedin(a) -> None:
     if a.queue_existing:
         out["queued"] = queue_existing(db, campaign_id=a.campaign)
     out["checks"] = _linkedin_checks(db) or "not configured (ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY)"
+    if a.texts:                               # L2: note and first message for LinkedIn-route drafts that have none
+        from dentrebair.engine.linkedin_texts import queue_if_planned
+        out["texts_queued"] = [r["opportunity_id"] for r in db.all(
+            "SELECT DISTINCT opportunity_id FROM engine_linkedin_outreach WHERE route='linkedin'")
+            if (queue_if_planned(db, str(r["opportunity_id"])) or {}).get("queued")]
     out["routes"] = db.all("SELECT co.name AS company, ct.full_name AS buyer, l.state, l.route, l.reason, l.credits "
                            "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
                            "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
@@ -302,6 +309,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s = es.add_parser("linkedin", help="decide LinkedIn or email for each chosen buyer (D-063): free search, activity filter, add lead")
     s.add_argument("--campaign")
     s.add_argument("--queue-existing", action="store_true", help="also check buyers chosen before the LinkedIn check existed")
+    s.add_argument("--texts", action="store_true",
+                   help="queue the LinkedIn note and first message for LinkedIn-route drafts without them; then run `engine work`")
     s.set_defaults(fn=cmd_linkedin)
     s = es.add_parser("status", help="campaign spend, tasks and screened companies")
     s.add_argument("--campaign")

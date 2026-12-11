@@ -33,6 +33,7 @@ approved email at a time when the operator clicks, and only when live sending is
 | `buyers.py` | `buyer` task: company pages and one search, people checked against their sources and anchored to the company, email verification. |
 | `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search). |
 | `linkedin.py` | D-063: LinkedIn or email for each chosen buyer (people search, recent-activity filter, add, full-name check). |
+| `linkedin_texts.py` | D-063: the LinkedIn connection note and first message: `linkedin_texts` task, checks, approval with the email. |
 | `drafts.py` | `draft` task, the text checks (AT-43), and review: edit, recipient, approve, reject, CSV export. |
 | `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
 | `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / emails / linkedin / status`. |
@@ -238,8 +239,21 @@ active. Active: they are added to the enrichment lead list (1,000 credits) and, 
 buyer takes the LinkedIn route (`planned`). No single match, not active, a different full name, or never added: the
 email route, as today. `dentrebair engine linkedin [--queue-existing]` moves each check one step (`engine work` does
 too), at most `engine.linkedin.max_checks_per_day` new ones a day; `--queue-existing` first queues buyers chosen before
-the check existed. The review page shows the route as "Channel". Phase L1 only records the route: sending on LinkedIn,
-the 4-hour waits and the email after them are phases L3 and L4, so until then every draft follows the email path.
+the check existed. The review page shows the route as "Channel".
+
+**LinkedIn texts** (D-063 L2, `linkedin_texts.py`, prompt `prompts/engine_linkedin.md`, migration 026). A buyer on the
+LinkedIn route gets a connection note and a first message (sent once they accept), written by one model call from the
+same brief and approved claims as the email. The task (`linkedin_texts`) is queued when both exist: the draft and the
+route, whichever comes last. Code checks both texts, the model's and the operator's alike, with the email's content
+rules (`content_problems`: approved claims only, numbers from them, no unevidenced urgency or return, no review
+sources) and their own: the note at most `engine.linkedin.note_max_chars` characters (300), the message at most
+`engine.linkedin.message_max_words` words in short paragraphs, a question at L1, and no link in either. They are part of
+the draft: an edit of any of the three texts is a new version, and one approval binds the email and both texts (they
+join the hash only when present, so drafts without them keep their hash). A LinkedIn-route draft cannot be approved
+until both texts exist. `dentrebair engine linkedin --texts` queues them for LinkedIn-route drafts that have none; the
+review page shows them above the email, with their own fields in Edit draft and a "Write LinkedIn texts" button.
+Sending on LinkedIn, the 4-hour waits and the email after them are phases L3 and L4; until then every draft follows the
+email path.
 
 **Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
 absent or unknown. Readiness follows the evidence gates:
