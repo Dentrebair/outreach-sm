@@ -78,6 +78,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     app.state.engine = None          # the engine runtime (model gateway and task handlers), built on first use
     app.state.outreach_deps = None   # () -> (ReachHunt provider, EngineSender) for the LinkedIn send button
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
+    from dentrebair.api.readable import readable
+    templates.env.filters["readable"] = readable   # operator text laid out as headings, points and short paragraphs
+    from dentrebair.api import presentable
+    for _name in ("when", "day", "pb_title", "pb_objective", "scenarios", "words", "qty"):
+        templates.env.filters[_name] = getattr(presentable, _name)
+    _css = FRONTEND / "static" / "app.css"
+    templates.env.globals["asset_v"] = lambda: str(int(_css.stat().st_mtime))   # a changed stylesheet is always reloaded
     templates.env.filters["first_upper"] = lambda v: (str(v)[:1].upper() + str(v)[1:]) if v else ""   # keeps "LinkedIn"
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
         r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
@@ -720,13 +727,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 before = db.one("SELECT state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (row["opportunity_id"],))
                 if before is None:
                     raise HTTPException(409, "this prospect is not on the LinkedIn route")
-                need = {"linkedin_note": ("planned", "the connection request has already gone"),
-                        "linkedin_message": ("accepted", "the first message goes only after they accept the connection "
-                                                         "request")}.get(part)
-                if need and before["state"] != need[0]:
-                    raise HTTPException(409, "not sent: " + ("the first message has already gone"
-                                                             if part == "linkedin_message" and before["state"] in
-                                                             ("messaged", "replied", "emailing", "emailed") else need[1]))
+                if part == "linkedin_message":
+                    raise HTTPException(409, "the first message goes with the connection request: ReachHunt sends it "
+                                             "as soon as they accept")
+                if before["state"] != "planned":
+                    raise HTTPException(409, "not sent: the connection request has already gone")
                 rh, sender = outreach_deps()
                 stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=str(row["opportunity_id"]))
                 after = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE opportunity_id=%s",

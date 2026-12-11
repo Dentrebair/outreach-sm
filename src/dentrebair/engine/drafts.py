@@ -489,6 +489,12 @@ def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[st
     return status.value, found
 
 
+def linkedin_locked(c, row: dict) -> bool:
+    """Once the connection request's campaign has started, ReachHunt holds the note and first message as approved."""
+    r = c.execute("SELECT inviting_at FROM engine_linkedin_outreach WHERE opportunity_id=%s", (row["opportunity_id"],)).fetchone()
+    return bool(r and r["inviting_at"])
+
+
 def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str,
                  image: tuple[str, str, str | None] | None = None,
                  linkedin: tuple[str | None, str | None] | None = None, include_image: bool | None = None) -> int:
@@ -504,6 +510,9 @@ def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None
            "include_image": inc, "linkedin_note": note, "linkedin_message": message}
     email_changed = email_hash(new) != email_hash(row)
     li_changed = (note, message) != (row.get("linkedin_note"), row.get("linkedin_message"))
+    if li_changed and linkedin_locked(c, row):
+        raise DraftError("the connection request has gone and ReachHunt's campaign holds this note and first message, "
+                         "so they cannot change now; reject the LinkedIn DM to stop the campaign")
     if not email_changed and not li_changed:
         if image and (str(image_id), image_sha, link) != (str(row.get("image_id")), row.get("image_sha256"), row.get("image_link")):
             c.execute("UPDATE engine_drafts SET image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",

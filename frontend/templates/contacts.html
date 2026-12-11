@@ -10,7 +10,7 @@
 {% for c in rows %}<tr><td class="nowrap">{{ c.full_name }}</td><td>{{ c.role }}</td><td>{{ c.company }}</td><td>{{ state(c.seniority) }}</td>
 <td>{% if c.linkedin_url %}<a href="{{ c.linkedin_url }}" target="_blank" rel="noopener noreferrer">Profile</a>{% endif %}</td>
 <td class="mono">{{ c.activity.d7 }}/{{ c.activity.d30 }}/{{ c.activity.d90 }}</td><td>{{ c.email or '' }}</td>
-<td>{% if c.verification_status %}<span class="badge {{ 'b-ok' if c.verification_status == 'VALID' and not c.is_mock else 'b-warn' if c.is_mock else 'b-bad' }}">{{ state(c.verification_status) }}{{ ' mock' if c.is_mock }}</span><span class="sub">{{ c.provider }} {{ c.verified_at.strftime('%Y-%m-%d') if c.verified_at }}</span>{% endif %}</td>
-<td>{{ state(c.enrichment_status) }}</td><td>{{ 'Added ' ~ c.dm_list_added_at.strftime('%m-%d') if c.dm_list_added_at else ('Removed' if c.reachhunt_removed_at else '') }}</td>
+<td>{% if c.verification_status %}<span class="badge {{ 'b-ok' if c.verification_status == 'VALID' and not c.is_mock else 'b-warn' if c.is_mock else 'b-bad' }}">{{ state(c.verification_status) }}{{ ' mock' if c.is_mock }}</span><span class="sub">{{ c.provider }} {{ (c.verified_at|day) if c.verified_at }}</span>{% endif %}</td>
+<td>{{ state(c.enrichment_status) }}</td><td>{{ 'Added ' ~ (c.dm_list_added_at|day) if c.dm_list_added_at else ('Removed' if c.reachhunt_removed_at else '') }}</td>
 <td>{{ state(c.employment_status) }}</td></tr>{% else %}<tr><td colspan="11" class="empty">No contacts yet. Research finds buyers for each opportunity; they appear here with their verification status.</td></tr>{% endfor %}</tbody></table></div>
 {% endblock %}

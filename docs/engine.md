@@ -273,14 +273,19 @@ false). An address found later is attached to the approved version without a new
 company's own domain and not suppressed; an address the operator types always needs a new approval. `run_outreach`
 moves each approved prospect one step per run, and only while live sending is permitted (LIVE_SENDING_ENABLED, the
 controls attestation, no emergency stop):
-- the connection request: a one-person ReachHunt campaign in the `workflow` format, read back before it starts (the
-  note word for word; the audience exactly this lead of the enrichment list) and its targets checked right after (a
-  draft campaign's audience is not counted until it starts); otherwise it is deleted and the email path starts.
+- the connection request: a one-person ReachHunt campaign in the `workflow` format: a connect step with the note,
+  then an `invite_accepted` condition whose yes branch holds the approved first message (ReachHunt refuses to start a
+  campaign without a message step, verified live 2026-12-11). It is read back before it starts (the note and the
+  message word for word; the audience exactly this lead of the enrichment list) and its targets checked right after (a
+  draft campaign's audience is not counted until it starts); otherwise it is deleted and the email path starts. Texts
+  containing `{` or `}` wait (ReachHunt spin syntax). Once the request has gone, the note and message are locked (an
+  edit or regenerate is refused); rejecting the LinkedIn DM before the message goes deletes the campaign and starts
+  the email path.
   At most `engine.linkedin.send.max_requests_per_day` (10) a day, inside the prospect's working hours (09:00-18:00 in
   their country, `engine.linkedin.send.timezones`);
-- accepted at any time before `accept_wait_hours` (4) from the request: the approved first message goes as soon as the
-  acceptance is seen, at any hour (operator, 2026-12-11), never twice (the conversation is searched for it before any
-  second hand-over);
+- accepted at any time before `accept_wait_hours` (4) from the request: ReachHunt sends the approved first message on
+  acceptance, at any hour (operator, 2026-12-11); the app only watches the conversation for that message and never
+  sends it itself, so it cannot go twice. A late acceptance still gets the message from ReachHunt;
 - a reply on LinkedIn ends the email path; ReachHunt's paid email search waits while LinkedIn still has its chance
   (`holds_email_search`) and never runs after a reply;
 - no acceptance, or no reply within `reply_wait_hours` (4) of the first message: the address (the draft's own, or a
@@ -606,3 +611,10 @@ and duplicates shared with the legacy pipeline, typed addresses, replies, bounce
 step on the page. The mailbox is a simulated one (`tests/helpers.py` `FakeTransport`); nothing is sent.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).
+
+## Operator pages
+
+Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_title`, `pb_objective`, `scenarios`,
+`words`, `qty`) and `api/readable.py` (`readable`: operator text as headings, points and short paragraphs). Dates are
+shown in the server's local time ("Today, 15:22", "9 Dec, 13:45"). The stylesheet link carries the file's modification
+time (`asset_v`), so a changed stylesheet is always reloaded.

@@ -310,5 +310,9 @@ def test_connect_campaign_is_written_in_the_workflow_format_for_one_lead():
     assert (method, path) == ("POST", "/api/v1/campaigns") and len(body["name"]) == 60 and "sequence" not in body
     assert body["workflow"] == [{"id": "connect", "type": "connect", "note": "Hi Sara", "withdrawAfterDays": 21}]
     assert body["audience"] == [{"leadListId": "list-1", "mode": "include", "selection": {"mode": "include", "ids": ["lead-9"]}}]
+    c.create_connect_campaign("Dentrebair", "acct", "list-1", "lead-9", "Hi Sara", 21, message="Thanks, Sara.")
+    assert seen[-1][2]["workflow"][1] == {"id": "accepted", "type": "condition", "condition": "invite_accepted",
+                                          "delayType": "wait_until", "no": [],
+                                          "yes": [{"id": "dm1", "type": "message", "step": {"variants": ["Thanks, Sara."]}}]}
     c.send_message("urn:li:1:2", "acct", "Thanks")
     assert seen[-1][1] == "/api/v1/conversations/urn%3Ali%3A1%3A2/messages" and seen[-1][2] == {"accountId": "acct", "text": "Thanks"}

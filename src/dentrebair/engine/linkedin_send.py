@@ -75,8 +75,8 @@ def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: 
                   "WHERE l.route='linkedin' AND l.state = ANY(%s) AND (%s::uuid IS NULL OR l.opportunity_id=%s::uuid) "
                   "ORDER BY l.created_at", (list(ACTIVE), opportunity_id, opportunity_id))
     for w in db.all("SELECT id, rh_campaign_id FROM engine_linkedin_outreach WHERE state='withdrawn' "
-                    "AND rh_campaign_id IS NOT NULL AND invited_at IS NULL"):
-        try:                                         # the prospect was rejected or suppressed before the request went
+                    "AND rh_campaign_id IS NOT NULL"):
+        try:                       # the prospect was rejected or suppressed: stop the campaign so its first message never goes
             rh.client.delete_campaigns([w["rh_campaign_id"]])
             _set(db, str(w["id"]), rh_campaign_id=None)
         except Exception as exc:
@@ -232,17 +232,19 @@ def _planned(x: Ctx, row: dict) -> None:
         return _wait(x, row, "no connected LinkedIn account in ReachHunt")
     if row.get("rh_campaign_id"):                    # created on an earlier run that stopped before starting it
         client.delete_campaigns([row["rh_campaign_id"]])
-    note = draft["linkedin_note"]
+    note, message = draft["linkedin_note"], draft["linkedin_message"]
+    if "{" in message or "}" in message or "{" in note or "}" in note:
+        return _wait(x, row, "the texts contain { or }, which ReachHunt reads as fill-in markers: edit them out first")
     name = f"Dentrebair {row['company_name']}"[:49] + f" {x.now:%Y-%m-%d}"
     camp = client.create_connect_campaign(name, account, x.rh.lists.get("enrich"), str(row["lead_id"]), note,
-                                          x.cfg.linkedin.send.withdraw_after_days)
+                                          x.cfg.linkedin.send.withdraw_after_days, message=message)
     cid = str(camp.get("id") or "")
     if not cid:
         return _to_email(x, row, "ReachHunt did not create the campaign")
     _set(x.db, str(row["id"]), rh_campaign_id=cid)
     row["rh_campaign_id"] = cid
     list_id = x.rh.lists.get("enrich")
-    problem = campaign_problem(client.campaign(cid), note, list_id, str(row["lead_id"]))
+    problem = campaign_problem(client.campaign(cid), note, list_id, str(row["lead_id"]), message)
     if problem:
         client.delete_campaigns([cid])
         _set(x.db, str(row["id"]), rh_campaign_id=None)
@@ -252,21 +254,36 @@ def _planned(x: Ctx, row: dict) -> None:
     if problem:                                      # targets are worked out at start: anyone else, and it is deleted
         client.delete_campaigns([cid])
         return _to_email(x, row, f"the started campaign {problem}; it was deleted")
-    _move(x, row, "inviting", "campaign started with the approved note", inviting_at=x.now,
+    _move(x, row, "inviting", "campaign started with the approved note and first message", inviting_at=x.now,
           waiting_for="ReachHunt to send the connection request")
     x.stats["requests"] += 1
 
 
-def campaign_problem(camp: dict, note: str, list_id: str, lead_id: str) -> str | None:
-    """The draft campaign as read back: one connection request carrying the approved note word for word, and an
-    audience of exactly this one lead of this list. A draft's audience is not counted yet (ReachHunt reports 0 even for
-    a whole list, seen 2026-12-11), so the selection itself is checked here and the people after the start."""
+def _message_text(step: dict) -> list:
+    inner = step.get("step") if isinstance(step.get("step"), dict) else step
+    return list(inner.get("variants") or [])
+
+
+def campaign_problem(camp: dict, note: str, list_id: str, lead_id: str, message: str | None = None) -> str | None:
+    """The draft campaign as read back: one connection request carrying the approved note word for word, then (with
+    `message`) one condition that waits until the request is accepted and sends the approved first message word for
+    word, and nothing else; an audience of exactly this one lead of this list. A draft's audience is not counted yet
+    (ReachHunt reports 0 even for a whole list, seen 2026-12-11), so the selection itself is checked here and the
+    people after the start."""
     steps = camp.get("workflow") or []
     connect = [s for s in steps if s.get("type") == "connect"]
-    if len(steps) != 1 or len(connect) != 1:
-        return f"{len(steps)} steps instead of one connection request"
+    want = 1 if message is None else 2
+    if len(steps) != want or len(connect) != 1 or steps[0].get("type") != "connect":
+        return f"{len(steps)} steps instead of the connection request" + ("" if message is None else " and the first message")
     if connect[0].get("note") != note:
         return "the note is not the approved text"
+    if message is not None:
+        cond = steps[1]
+        if (cond.get("type"), cond.get("condition"), cond.get("delayType")) != ("condition", "invite_accepted", "wait_until"):
+            return "the first message is not held until the request is accepted"
+        yes, no = cond.get("yes") or [], cond.get("no") or []
+        if no or len(yes) != 1 or yes[0].get("type") != "message" or _message_text(yes[0]) != [message]:
+            return "the first message is not the approved text"
     aud = camp.get("audience") or []
     if len(aud) != 1 or aud[0].get("mode", "include") != "include" or str(aud[0].get("leadListId")) != str(list_id):
         return "the audience is not the one lead list"
@@ -285,6 +302,8 @@ def targets_problem(targets: list[dict], lead_id: str) -> str | None:
 
 
 def _inviting(x: Ctx, row: dict) -> None:
+    if _stopped_by_operator(x, row):
+        return
     targets = x.rh.client.campaign_targets(row["rh_campaign_id"])
     problem = targets_problem(targets, str(row["lead_id"]))
     if problem:
@@ -307,7 +326,23 @@ def _inviting(x: Ctx, row: dict) -> None:
     _wait(x, row, "ReachHunt to send the connection request")
 
 
+def _stopped_by_operator(x: Ctx, row: dict) -> bool:
+    """The LinkedIn DM was rejected (or its approval voided) after the campaign started: the campaign holds the old
+    first message, so it is stopped before ReachHunt can send it, and the email path starts."""
+    why = linkedin_approved_problem(x.db, _draft(x, row))
+    if not why or not row.get("rh_campaign_id") or row.get("messaged_at"):
+        return False
+    x.rh.client.delete_campaigns([row["rh_campaign_id"]])
+    _set(x.db, str(row["id"]), rh_campaign_id=None)
+    row["rh_campaign_id"] = None
+    _to_email(x, row, f"the LinkedIn DM is no longer approved ({why}); ReachHunt's campaign was stopped so its first "
+                      "message does not go")
+    return True
+
+
 def _invited(x: Ctx, row: dict, *, target: dict | None = None) -> None:
+    if _stopped_by_operator(x, row):
+        return
     t = target if target is not None else _target(x, row)
     if t and t.get("inviteState") != row.get("invite_state"):
         _set(x.db, str(row["id"]), invite_state=t.get("inviteState"))
@@ -322,8 +357,23 @@ def _invited(x: Ctx, row: dict, *, target: dict | None = None) -> None:
 
 
 def _accepted(x: Ctx, row: dict) -> None:
-    """The first message goes as soon as the acceptance is seen, at any hour (operator, 2026-12-11)."""
+    """The first message goes as soon as the request is accepted, at any hour (operator, 2026-12-11). The campaign
+    carries it and ReachHunt sends it on acceptance; the app watches the conversation for it. Only for a campaign
+    without the message (none since 2026-12-11) does the app send it itself."""
+    if _stopped_by_operator(x, row):
+        return
     draft = _draft(x, row)
+    if row.get("rh_campaign_id"):
+        client, account = x.rh.client, x.rh.account_id()
+        conv = row.get("conversation_id") or str(client.conversation_for(str(row["lead_id"]), account).get("conversationId") or "")
+        if conv:
+            text = (draft or {}).get("linkedin_message") or ""
+            mine = next((m for m in client.messages(conv, account)
+                         if m.get("fromMe") and (m.get("text") or "").strip() == text.strip()), None)
+            if mine:
+                return _messaged_now(x, row, conv, str(mine.get("messageId") or ""), _when(mine.get("createdAt")) or x.now)
+            _set(x.db, str(row["id"]), conversation_id=conv)
+        return _wait(x, row, "ReachHunt to send the approved first message (it goes as soon as ReachHunt sees the acceptance)")
     why = linkedin_approved_problem(x.db, draft)
     if why:
         return _wait(x, row, why)

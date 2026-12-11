@@ -146,13 +146,23 @@ def test_each_linkedin_text_has_its_own_send_icon(db, policy, written, monkeypat
     w = build(db, policy, written)
     client, html, csrf = page(w)
     assert 'aria-label="Send the connection request with this note now"' in html
-    assert 'title="Goes only after they accept the connection request"' in html
+    assert 'title="Goes with the connection request: ReachHunt sends it as soon as they accept"' in html
     r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
                     data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_message"})
-    assert r.status_code == 409 and "only after they accept" in r.text and not w.rh.client.campaigns
+    assert r.status_code == 409 and "as soon as they accept" in r.text and not w.rh.client.campaigns
     r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
                     data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_note"})
     assert r.status_code == 303 and [c for c in w.rh.client.calls if c[0] == "start_campaign"]
     r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
                     data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_note"})
     assert r.status_code == 409 and "already gone" in r.text
+
+
+def test_the_page_locks_the_linkedin_texts_once_the_request_has_gone(db, policy, written, monkeypatch):
+    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
+    w = build(db, policy, written)
+    client, _, csrf = page(w)
+    client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_note"})
+    html = client.get(f"/engine/opportunities/{w.x.oid}").text
+    assert "ReachHunt holds the first message" in html and 'name="li_note"' not in html
+    assert 'aria-label="Regenerate the connection note only"' not in html

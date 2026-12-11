@@ -26,7 +26,7 @@ from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.drafts import (CheckContext, DraftError, _draft, _frozen, _new_version, _recheck, brief_lines, check_context,
+from dentrebair.engine.drafts import (CheckContext, DraftError, _draft, _frozen, _new_version, _recheck, brief_lines, check_context, linkedin_locked,
                                       content_problems, gather, paragraphs, words)
 from dentrebair.engine.enums import DraftStatus, Readiness, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.research import retry_note
@@ -112,6 +112,10 @@ def queue_texts(db: Database, draft_id: str, *, actor: str = "engine:linkedin", 
         _frozen(c, row)
     if route(db, row) is None:
         return {"queued": False, "reason": "the buyer is not on the LinkedIn route"}
+    with db.tx() as c:
+        if linkedin_locked(c, row):
+            raise DraftError("the connection request has gone and ReachHunt's campaign holds the note and first message, "
+                             "so they cannot be regenerated now")
     if row.get("linkedin_note") and not again:
         return {"queued": False, "reason": "the draft already has its LinkedIn texts"}
     if only and not (row.get("linkedin_note") and row.get("linkedin_message")):

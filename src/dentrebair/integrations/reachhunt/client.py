@@ -160,13 +160,19 @@ class ReachHuntClient:
 
     # ---- D-063 (L3): one-person campaigns for connection requests, and conversations for the first message
     def create_connect_campaign(self, name: str, account_id: str, list_id: str, lead_id: str, note: str,
-                                withdraw_after_days: int) -> dict:
-        """A draft LinkedIn campaign whose audience is one lead of a list and whose only step is a connection request
-        with this note. Written in the `workflow` format: in the older `sequence` format ReachHunt accepts the note and
+                                withdraw_after_days: int, message: str | None = None) -> dict:
+        """A draft LinkedIn campaign whose audience is one lead of a list: a connection request with this note and,
+        with `message`, that message sent as soon as the request is accepted (a `wait_until` `invite_accepted`
+        condition). ReachHunt will not start a campaign without a message step ("Write at least one message", seen
+        2026-12-11). Written in the `workflow` format: in the older `sequence` format ReachHunt accepts the note and
         drops it (seen 2026-12-10). Names are limited to 60 characters."""
+        workflow: list[dict] = [{"id": "connect", "type": "connect", "note": note, "withdrawAfterDays": withdraw_after_days}]
+        if message is not None:
+            workflow.append({"id": "accepted", "type": "condition", "condition": "invite_accepted", "delayType": "wait_until",
+                             "yes": [{"id": "dm1", "type": "message", "step": {"variants": [message]}}], "no": []})
         body = {"name": name[:60], "platform": "linkedin", "accountIds": [account_id],
                 "audience": [{"leadListId": list_id, "mode": "include", "selection": {"mode": "include", "ids": [lead_id]}}],
-                "workflow": [{"id": "connect", "type": "connect", "note": note, "withdrawAfterDays": withdraw_after_days}]}
+                "workflow": workflow}
         data = self._call("POST", "/campaigns", json=body)
         return data.get("campaign", data) if isinstance(data, dict) else {}
 

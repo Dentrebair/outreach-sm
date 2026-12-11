@@ -1,14 +1,14 @@
 {% extends "base.html" %}{% block title %}Learning{% endblock %}
 {% block content %}<header class="page-head"><div><h1>Learning &amp; evaluation</h1></div></header>
 <p class="note">Detailed traces, latency, token and cost breakdowns are in <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix</a>. Business metrics below state their denominator and whether they come from operator labels (human-validated), model evaluation or system records.</p>
-<h2>Business metrics</h2><div class="table-scroll"><table><tr><th>Stage</th><th>Metric</th><th>Value</th><th>Numerator / denominator</th><th>Source</th></tr>
-{% for m in metrics %}<tr><td>{{ m.stage }}</td><td>{{ m.name }}</td><td class="num"><b>{{ m.value if m.value is not none else 'None' }}</b></td><td class="muted">{{ m.num|round(2) }} {{ m.numerator }} / {{ m.den|round(2) }} {{ m.denominator }}</td>
-<td><span class="badge {{ 'b-ok' if m.source == 'HUMAN_VALIDATED' else 'b-warn' if m.source == 'MODEL_EVALUATED' else '' }}">{{ m.source }}</span></td></tr>{% endfor %}</table></div>
+<h2>Business metrics</h2><div class="table-scroll"><table><tr><th>Stage</th><th>Metric</th><th>Value</th><th>Counted from</th><th>Source</th></tr>
+{% for m in metrics %}<tr><td class="nobreak">{{ m.stage|words }}</td><td>{{ m.name }}</td><td class="num">{% if m.value is none %}<span class="muted">{{ m.value|qty }}</span>{% else %}<b>{{ m.value|qty }}</b>{% endif %}</td><td class="muted">{{ m.num|qty }} {{ m.numerator }}<span class="sub">out of {{ m.den|qty }} {{ m.denominator }}</span></td>
+<td><span class="badge {{ 'b-ok' if m.source == 'HUMAN_VALIDATED' else 'b-warn' if m.source == 'MODEL_EVALUATED' else '' }}">{{ m.source|words }}</span></td></tr>{% endfor %}</table></div>
 <h2>Where failures start (earliest upstream cause)</h2><div class="table-scroll"><table><tr><th>Improvement target</th><th>Failures</th><th>Downstream impact</th><th>Priority score</th></tr>
 {% for s in summary %}<tr><td>{{ s.target }}</td><td>{{ s.failures }}</td><td>{{ s.downstream_impact }}</td><td>{{ s.score }}</td></tr>{% else %}<tr><td colspan="4" class="muted">No attributed corrections yet.</td></tr>{% endfor %}</table></div>
 <h2>Improvement proposals</h2><p class="note">Generate with <code>dentrebair learn propose</code>. Proposals touching protected controls are blocked automatically.</p>
 <div class="table-scroll"><table><tr><th>Target</th><th>Change</th><th>Rationale</th><th>Status</th><th>Actions</th></tr>
-{% for p in proposals %}<tr><td>{{ p.target_type }}:{{ p.target_key }}</td><td>{{ p.proposed_change.summary or '' }}</td><td>{{ p.rationale[:300] }}</td><td>{{ p.status }}</td>
+{% for p in proposals %}<tr><td>{{ p.target_type }}:{{ p.target_key }}</td><td>{{ p.proposed_change.summary or '' }}</td><td>{{ p.rationale[:300] }}</td><td>{{ p.status|words }}</td>
 <td><form class="inline" method="post" action="/proposals/{{ p.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if p.status in ('PROPOSED','EVAL_FAILED') %}<button name="action" value="evaluate" class="secondary">Evaluate</button>{% endif %}
 {% if p.status == 'EVALUATED' %}<button name="action" value="approve" class="secondary">Approve</button>{% endif %}
@@ -16,15 +16,15 @@
 {% if p.status not in ('DEPLOYED','REJECTED') %}<button name="action" value="reject" class="secondary">Reject</button>{% endif %}</form></td></tr>
 {% else %}<tr><td colspan="5" class="muted">None.</td></tr>{% endfor %}</table></div>
 <h2>Prompt versions</h2><div class="table-scroll"><table><tr><th>Worker</th><th>Version</th><th>Status</th><th>By</th><th>When</th></tr>
-{% for p in prompts %}<tr><td>{{ p.worker }}</td><td>{{ p.version }}</td><td>{{ p.status }}</td><td>{{ p.created_by }}</td><td>{{ p.created_at.strftime('%Y-%m-%d') }}</td></tr>{% else %}<tr><td colspan="5" class="muted">All workers use their file baseline (prompts/*.md).</td></tr>{% endfor %}</table></div>
+{% for p in prompts %}<tr><td>{{ p.worker }}</td><td>{{ p.version }}</td><td>{{ p.status|words }}</td><td>{{ p.created_by }}</td><td>{{ (p.created_at|day) }}</td></tr>{% else %}<tr><td colspan="5" class="muted">All workers use their file baseline (prompts/*.md).</td></tr>{% endfor %}</table></div>
 <h2>Evaluation runs</h2><div class="table-scroll"><table><tr><th>When</th><th>Kind</th><th>Passed</th><th>Summary</th></tr>
-{% for e in evals %}<tr><td>{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ e.kind }}</td><td>{{ e.passed }}</td><td><pre class="data">{{ e.summary | tojson(indent=1) }}</pre></td></tr>{% else %}<tr><td colspan="4" class="muted">No runs yet.</td></tr>{% endfor %}</table></div>
+{% for e in evals %}<tr><td>{{ (e.created_at|when) }}</td><td>{{ e.kind }}</td><td>{{ e.passed }}</td><td><pre class="data">{{ e.summary | tojson(indent=1) }}</pre></td></tr>{% else %}<tr><td colspan="4" class="muted">No runs yet.</td></tr>{% endfor %}</table></div>
 <h2>Operator corrections and outcome signals</h2><div class="table-scroll"><table><tr><th>When</th><th>Target</th><th>Category</th><th>Earliest failure</th><th>Comment</th><th>Human</th></tr>
-{% for f in feedback %}<tr><td>{{ f.created_at.strftime('%m-%d %H:%M') }}</td><td>{{ f.target_type }}</td><td>{{ f.category }}</td><td>{{ f.attribution.earliest if f.attribution else '' }}</td><td>{{ (f.comment or '')[:200] }}</td><td>{{ 'yes' if f.human_validated else 'no' }}</td></tr>{% endfor %}</table></div>
+{% for f in feedback %}<tr><td>{{ (f.created_at|when) }}</td><td>{{ f.target_type|words }}</td><td>{{ f.category|words }}</td><td>{{ f.attribution.earliest if f.attribution else '' }}</td><td>{{ (f.comment or '')[:200] }}</td><td>{{ 'yes' if f.human_validated else 'no' }}</td></tr>{% endfor %}</table></div>
 <h2>Validated knowledge</h2>
 <form method="post" action="/knowledge" class="card"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="grid">
-<div><label for="k-kind">Kind</label><select id="k-kind" name="kind">{% for k in ['industry_process','challenge','root_cause','algorithm','automation_pattern','research_strategy','source_type','operator_preference','model_performance'] %}<option>{{ k }}</option>{% endfor %}</select></div>
+<div><label for="k-kind">Kind</label><select id="k-kind" name="kind">{% for k in ['industry_process','challenge','root_cause','algorithm','automation_pattern','research_strategy','source_type','operator_preference','model_performance'] %}<option value="{{ k }}">{{ k|words }}</option>{% endfor %}</select></div>
 <div><label for="k-industry">Industry</label><input id="k-industry" type="text" name="industry"></div><div><label for="k-title">Title</label><input id="k-title" type="text" name="title" required></div></div>
 <label for="k-summary">Summary (used as a hint for new investigations, never as evidence)</label><input id="k-summary" type="text" name="summary" required><p><button class="secondary">Add validated knowledge</button></p></form>
-<div class="table-scroll"><table><tr><th>Kind</th><th>Industry</th><th>Title</th><th>Summary</th><th>Uses</th></tr>{% for k in knowledge %}<tr><td>{{ k.kind }}</td><td>{{ k.industry or '' }}</td><td>{{ k.title }}</td><td>{{ k.body.summary }}</td><td>{{ k.uses }}</td></tr>{% endfor %}</table></div>
+<div class="table-scroll"><table><tr><th>Kind</th><th>Industry</th><th>Title</th><th>Summary</th><th>Uses</th></tr>{% for k in knowledge %}<tr><td>{{ k.kind|words }}</td><td>{{ k.industry or '' }}</td><td>{{ k.title }}</td><td>{{ k.body.summary }}</td><td>{{ k.uses }}</td></tr>{% endfor %}</table></div>
 {% endblock %}

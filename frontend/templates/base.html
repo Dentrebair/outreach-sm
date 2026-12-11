@@ -7,8 +7,9 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap">
 <link rel="icon" href="/static/favicon.ico" sizes="any"><link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <script src="/static/theme.js"></script><script src="/static/app.js" defer></script>
-<link rel="stylesheet" href="/static/app.css">{% block head %}{% endblock %}</head>
+<link rel="stylesheet" href="/static/app.css?v={{ asset_v() }}">{% block head %}{% endblock %}</head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 {% set path = request.url.path %}
 <div class="shell">
 <header class="sidebar">
@@ -34,7 +35,7 @@
     <p><button type="button" class="secondary theme-toggle" id="theme-toggle" aria-pressed="false" hidden>Dark mode</button></p>
   </div>
 </header>
-<main class="main"><div class="page">
+<main class="main" id="main" tabindex="-1"><div class="page">
 {% if emergency or usage_alerts %}<div class="notices">
 {% if emergency %}<div class="banner bad">Emergency stop is active: no messages will be sent and campaigns will not run.</div>{% endif %}
 {% if usage_alerts %}{% set a = usage_alerts[0] %}<div class="banner warn">Usage alert: {{ a.service }} has used {{ a.percent }}% of its budget

@@ -1,10 +1,10 @@
 {% extends "base.html" %}{% block title %}Review playbook{% endblock %}
-{% macro section(title, text) %}<h3>{{ title }}</h3>{% if text %}<pre>{{ text }}</pre>{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}{% endmacro %}
+{% macro section(title, text) %}<section class="pb-section"><h3>{{ title }}</h3>{% if text %}{{ text|readable }}{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}</section>{% endmacro %}
 {% block content %}
 <header class="page-head"><div><p class="crumb"><a href="{{ '/playbooks/' ~ pb.id if pb else '/playbooks' }}">{{ pb.name if pb else 'Playbooks' }}</a></p><h1>Review: {{ pb.name ~ ' v' ~ (current.version + 1) if pb else p.name }}
 </h1>{% if d.status != 'PENDING' %}<p class="page-sub"><span class="badge">{{ d.status|capitalize }}</span></p>{% endif %}</div></header>
 
-<div class="card"><b>Your instruction</b><pre>{{ d.instructions }}</pre></div>
+<div class="card"><b>Your instruction</b>{{ d.instructions|readable }}</div>
 
 {% if p.conflicts %}<div class="banner warn"><b>Left out</b> (the system enforces otherwise or cannot produce it):<ul>{% for c in p.conflicts %}<li>{{ c }}</li>{% endfor %}</ul></div>{% endif %}
 
@@ -32,7 +32,7 @@
 {% endif %}
 
 {% if current %}<details class="card"><summary>Current version (v{{ current.version }}) for comparison</summary>
-<h3>When to use</h3><pre>{{ current.when_to_use }}</pre>
+<h3>When to use</h3>{{ current.when_to_use|readable }}
 {{ section('Automation scope', current.scope_instructions) }}{{ section('Email', current.email_instructions) }}{{ section('Image', current.image_instructions) }}{{ section('Research focus', current.research_focus) }}
 </details>{% endif %}
 {% endblock %}

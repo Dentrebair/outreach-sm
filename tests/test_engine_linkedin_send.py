@@ -48,11 +48,17 @@ class CampaignClient(ActivityClient):
         self.inbox: list[dict] = []          # newest first, as ReachHunt returns them
         self.sent: list[tuple] = []
 
-    def create_connect_campaign(self, name, account_id, list_id, lead_id, note, withdraw_after_days):
+    def create_connect_campaign(self, name, account_id, list_id, lead_id, note, withdraw_after_days, message=None):
         cid = f"camp-{len(self.campaigns) + 1}"
         self.calls.append(("create_campaign", name, account_id, list_id, lead_id, note, withdraw_after_days))
+        self.message = message
+        wf = [{"id": "connect", "type": "connect", "note": note if self.keep_note else None}]
+        if message is not None:                       # as read back live 2026-12-11
+            wf.append({"id": "accepted", "type": "condition", "condition": "invite_accepted", "delayType": "wait_until",
+                       "withinDays": 0, "no": [], "yes": [{"id": "dm1", "type": "message",
+                                                           "step": {"id": "dm1", "type": "message", "variants": [message]}}]})
         self.campaigns[cid] = {"id": cid, "status": "draft",
-                               "workflow": [{"id": "connect", "type": "connect", "note": note if self.keep_note else None}],
+                               "workflow": wf,
                                "audience": [{"mode": "include", "count": 0, "total": 0, "leadListId": list_id,
                                              "selection": {"mode": "include", "ids": [lead_id]}}]}
         return {"id": cid}
@@ -86,6 +92,12 @@ class CampaignClient(ActivityClient):
         return {"messageId": f"m{len(self.sent)}"}
 
     def messages(self, conv, account_id, limit=50):
+        """ReachHunt sends the campaign's first message once the request is accepted (if the campaign still runs)."""
+        running = any(c.get("status") == "running" for c in self.campaigns.values())
+        if (running and str(self.target.get("inviteState") or "").lower() in ("accepted", "connected")
+                and getattr(self, "message", None) and not any(m["fromMe"] for m in self.inbox)):
+            self.rh_sent = getattr(self, "rh_sent", 0) + 1
+            self.inbox.insert(0, {"messageId": "rh-1", "fromMe": True, "text": self.message, "createdAt": None})
         return list(self.inbox)
 
 
@@ -202,6 +214,16 @@ def test_campaign_read_back_rules():
     good = {"workflow": [{"type": "connect", "note": NOTE}],
             "audience": [{"mode": "include", "count": 0, "leadListId": "L", "selection": {"mode": "include", "ids": ["lead-1"]}}]}
     assert campaign_problem(good, NOTE, "L", "lead-1") is None
+    held = {"type": "condition", "condition": "invite_accepted", "delayType": "wait_until", "no": [],
+            "yes": [{"type": "message", "step": {"variants": [MESSAGE]}}]}
+    two = {**good, "workflow": [{"type": "connect", "note": NOTE}, held]}
+    assert campaign_problem(two, NOTE, "L", "lead-1", MESSAGE) is None
+    assert "not the approved text" in campaign_problem(two, NOTE, "L", "lead-1", MESSAGE + " ")
+    assert "until the request is accepted" in campaign_problem(
+        {**two, "workflow": [{"type": "connect", "note": NOTE}, {**held, "delayType": "within"}]}, NOTE, "L", "lead-1", MESSAGE)
+    assert "not the approved text" in campaign_problem(
+        {**two, "workflow": [{"type": "connect", "note": NOTE}, {**held, "no": [{"type": "message"}]}]}, NOTE, "L", "lead-1", MESSAGE)
+    assert "steps" in campaign_problem(good, NOTE, "L", "lead-1", MESSAGE)
     assert "note" in campaign_problem({**good, "workflow": [{"type": "connect", "note": NOTE + " "}]}, NOTE, "L", "lead-1")
     assert "steps" in campaign_problem({**good, "workflow": [{"type": "connect", "note": NOTE}, {"type": "message"}]}, NOTE, "L", "lead-1")
     assert "one person" in campaign_problem({**good, "audience": [{"mode": "include", "leadListId": "L",
@@ -239,11 +261,11 @@ def test_accepted_within_the_wait_sends_the_first_message_at_once_at_any_hour(db
     w.rh.client.target["inviteState"] = "accepted"
     late = MONDAY_10_DUBAI + dt.timedelta(hours=3, minutes=59)
     go(w, late)
-    assert w.rh.client.sent == [("conv-1", "acct-1", MESSAGE)]
+    assert w.rh.client.sent == [] and w.rh.client.rh_sent == 1                 # ReachHunt's campaign sent it, not the app
     r = li(db, w.x.oid)
     assert r["state"] == "messaged" and r["reply_due_at"] == late + dt.timedelta(hours=4)
     go(w, late + dt.timedelta(minutes=5))
-    assert len(w.rh.client.sent) == 1                                          # never twice
+    assert w.rh.client.sent == [] and w.rh.client.rh_sent == 1                 # never twice
 
 
 def test_the_first_message_is_not_sent_twice_after_an_unconfirmed_hand_over(db, w):
@@ -255,14 +277,26 @@ def test_the_first_message_is_not_sent_twice_after_an_unconfirmed_hand_over(db, 
     assert w.rh.client.sent == [] and li(db, w.x.oid)["state"] == "messaged"
 
 
-def test_an_edit_after_approval_stops_everything(db, w):
+def test_the_linkedin_texts_cannot_change_once_the_request_has_gone(db, w):
     invited(w)
-    w.rh.client.target["inviteState"] = "accepted"
     d = draft_of(db, w.x.oid)
-    dr.edit(db, w.x.rt.cfg, w.x.did, subject=d["subject"], body=d["body"], actor="operator",
-            linkedin_message=MESSAGE.replace("same day", "same afternoon"))
+    with pytest.raises(dr.DraftError, match="cannot change now"):
+        dr.edit(db, w.x.rt.cfg, w.x.did, subject=d["subject"], body=d["body"], actor="operator",
+                linkedin_message=MESSAGE.replace("same day", "same afternoon"))
+    from dentrebair.engine.linkedin_texts import queue_texts
+    with pytest.raises(dr.DraftError, match="cannot be regenerated"):
+        queue_texts(db, w.x.did, actor="operator", again=True)
+    dr.edit(db, w.x.rt.cfg, w.x.did, subject=d["subject"] + " again", body=d["body"], actor="operator")   # the email can
+
+
+def test_rejecting_the_linkedin_dm_after_the_request_stops_the_campaign(db, w):
+    invited(w)
+    dr.reject_part(db, w.x.rt.cfg, w.x.did, "linkedin", actor="operator", reason="wrong tone")
+    w.rh.client.target["inviteState"] = "accepted"
     go(w, MONDAY_10_DUBAI + dt.timedelta(hours=1))
-    assert w.rh.client.sent == [] and "approval" in li(db, w.x.oid)["waiting_for"]
+    assert ("delete_campaigns", ("camp-1",)) in w.rh.client.calls
+    r = li(db, w.x.oid)
+    assert r["state"] == "emailing" and r["rh_campaign_id"] is None and getattr(w.rh.client, "rh_sent", 0) == 0
 
 
 def test_a_reply_on_linkedin_ends_the_email_path(db, w):

@@ -347,3 +347,133 @@ a.icon-btn { display: inline-flex; align-items: center; justify-content: center;
 .reject-prospect > summary { color: var(--color-error); font-weight: 500; }
 .sheet-body + .sheet-body { margin-top: var(--space-sm); }
 
+
+/* ---------------------------------------------------------------- Readability pass 2 (operator, 2026-12-11)
+   Darker secondary text, slightly larger small text, space between paragraphs, lists and blocks everywhere. */
+:root {
+  --color-muted: light-dark(oklch(36% 0.013 45), oklch(82% 0.01 60));
+  --color-quiet: light-dark(oklch(31% 0.013 42), oklch(86% 0.008 62));
+  --text-sm: 0.9375rem;
+}
+body { color: var(--color-ink); }
+p + p, p + ul, p + ol, ul + p, ol + p, p + form, form + p, ul + form, p + .actions, .actions + p, table + p,
+.table-scroll + p, p + .table-scroll, p + details, details + p { margin-top: var(--space-sm); }
+li + li { margin-top: var(--space-xs); }
+.card + .card, .card + form.card, form.card + .card, form.card + form.card, .card + details.card, details.card + details.card { margin-top: var(--space-lg); }
+.card h3, .card > b:first-child { display: block; margin: var(--space-lg) 0 var(--space-xs); }
+.card > h3:first-child, .card > section:first-child > h3 { margin-top: 0; }
+label { display: inline-block; margin-bottom: var(--space-2xs); }
+
+/* operator text laid out as steps, points and short paragraphs (api/readable.py) */
+.readable { max-width: 72ch; }
+.readable > * + * { margin-top: var(--space-sm); }
+.readable p { line-height: 1.7; }
+.readable .rd-step { margin-top: var(--space-lg); padding: var(--space-2xs) var(--space-sm); border-left: 3px solid var(--color-accent-2);
+  background: var(--color-paper-2); border-radius: 0 var(--radius-input) var(--radius-input) 0; font-size: var(--text-md); font-weight: 600; color: var(--color-ink); }
+.readable .rd-step:first-child { margin-top: 0; }
+.readable .rd-points { padding-left: var(--space-lg); }
+.readable .rd-points > li { line-height: 1.65; }
+.readable .rd-points > li + li { margin-top: var(--space-xs); }
+.readable .rd-label { margin-bottom: 0; }
+.readable .rd-label + .rd-points { margin-top: var(--space-2xs); }
+.readable strong { font-weight: 600; color: var(--color-ink); }
+
+/* playbook page: one block per part, each with a clear heading */
+.pb-sections { display: grid; gap: 0; padding: 0; }
+.pb-section { padding: var(--space-lg); }
+.pb-sections > * + * , .pb-sections > div + div > .pb-section, .pb-sections > section + div > .pb-section { border-top: 1px solid var(--color-rule); }
+.pb-section > h3 { margin: 0 0 var(--space-sm); font-size: var(--text-lg); }
+.toc + .card { margin-top: var(--space-md); }
+
+/* mailboxes & controls */
+.ctl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--space-md); margin-top: var(--space-sm); }
+.ctl-card { display: grid; align-content: start; gap: var(--space-sm); padding: var(--space-lg); background: var(--color-cotton);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
+.ctl-card h3 { margin: 0; font-size: var(--text-md); }
+.ctl-card p + p, .ctl-card p + form, .ctl-card form + p { margin-top: 0; }
+.ctl-value { font: 400 var(--text-xl)/1.1 var(--font-outlier); font-variant-numeric: tabular-nums; }
+.mb-card { padding: var(--space-lg); background: var(--color-cotton); border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
+.mb-card + .mb-card { margin-top: var(--space-md); }
+.mb-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin-bottom: var(--space-md); }
+.mb-top h3 { margin: 0 var(--space-sm) 0 0; font-size: var(--text-lg); }
+.mb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-top: var(--space-md);
+  padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
+.mb-limit { display: inline-flex; align-items: center; gap: var(--space-xs); margin-left: auto; }
+.mb-limit label { margin: 0; color: var(--color-quiet); font-size: var(--text-sm); }
+.mb-limit input { width: 5rem; }
+.point-label { min-width: 9rem; }
+
+.ctl-card > * { min-width: 0; }
+.ctl-card li { overflow-wrap: anywhere; }
+/* cards side by side in a grid row take no stacking gap */
+.case > .card + .card, .ctl-grid > * + *, .split > * + * { margin-top: 0; }
+.case { align-items: start; }
+
+/* ---------------------------------------------------------------- Pass 3 (operator, 2026-12-11): compact metrics,
+   icon controls, cards side by side, text using the full width */
+.note { max-width: 100ch; }
+.page > .note, section > .note { max-width: none; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-sm); margin-top: var(--space-md); }
+.tile { display: grid; gap: var(--space-2xs); align-content: start; padding: var(--space-sm) var(--space-md); background: var(--color-cotton);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
+.tile-label { font-size: var(--text-sm); color: var(--color-quiet); }
+.tile-value { font: 400 var(--text-xl)/1.1 var(--font-outlier); font-variant-numeric: tabular-nums; color: var(--color-ink); }
+.tile-row { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--control-h); }
+.tiles-note { margin-top: var(--space-sm); }
+.tiles-note .points { margin-top: var(--space-xs); }
+.switch { position: relative; width: 3.25rem; min-width: 3.25rem; min-height: 1.75rem; height: 1.75rem; padding: 0; border-radius: 999px;
+  background: var(--color-rule-2); border: 1px solid var(--color-rule-2); }
+.switch[aria-checked="true"] { background: var(--color-success); border-color: var(--color-success); }
+.switch-knob { position: absolute; top: 2px; left: 2px; width: 1.35rem; height: 1.35rem; border-radius: 50%; background: var(--color-cotton);
+  transition: transform var(--dur-short) var(--ease-out); }
+.switch[aria-checked="true"] .switch-knob { transform: translateX(1.5rem); }
+.switch:hover { background: var(--color-muted); }
+.switch[aria-checked="true"]:hover { background: var(--color-success); opacity: 0.9; }
+.mb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--space-md); align-items: start; }
+.mb-grid > .mb-card + .mb-card { margin-top: 0; }
+.mb-card { display: grid; gap: var(--space-sm); }
+.mb-card h3 { margin: 0; font-size: var(--text-md); overflow-wrap: anywhere; }
+.mb-badges { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin: 0; }
+.mb-sent { display: flex; align-items: baseline; gap: var(--space-xs); margin: 0; }
+.mb-card details .points { margin-top: var(--space-sm); }
+.mb-card .mb-actions { margin-top: var(--space-sm); }
+.mb-card .mb-limit { margin-left: 0; }
+.mb-id { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.mb-card .point-label { min-width: 7rem; }
+.intro-points { margin-top: var(--space-md); }
+.intro-points .points { max-width: none; }
+.pb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--space-md); }
+.pb-card { display: grid; align-content: start; gap: var(--space-xs); padding: var(--space-md) var(--space-lg); background: var(--color-cotton);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
+.pb-card h3 { margin: 0; font-size: var(--text-md); max-width: none; }
+.pb-card p { margin: 0; color: var(--color-ink-2); }
+.pb-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-top: var(--space-xs) !important; }
+.count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.6em; height: 1.6em; margin-left: var(--space-2xs);
+  border-radius: 999px; background: var(--color-paper-2); font-size: var(--text-sm); font-weight: 500; vertical-align: middle; }
+.points.tight > li + li { margin-top: var(--space-2xs); }
+td.reason .points { padding-left: var(--space-md); max-width: 46ch; }
+a.more { display: inline-block; margin-top: var(--space-2xs); font-size: var(--text-sm); }
+
+/* Pass 4: headings use the full width; tables fit without sideways scroll. */
+.page h2, .page h3 { max-width: none; text-wrap: pretty; }
+td.num .sub { font-family: var(--font-body); }
+td.opp { min-width: 20rem; }
+td.co { max-width: 16rem; }
+td.nobreak, .nobreak { white-space: nowrap; }
+.pb-table td.reason { min-width: 18rem; max-width: none; }
+.pb-table td.reason .points { max-width: none; }
+.pb-table th.num { white-space: normal; }
+.pb-card p { text-wrap: wrap; }
+td.buyer { min-width: 12rem; }
+/* Numbers in tables read in the body face, lined up, instead of the code face. */
+td.num { font-family: var(--font-body); font-size: var(--text-md); font-variant-numeric: tabular-nums; }
+td.num .sub { font-size: var(--text-sm); }
+.meter-figure { display: block; margin-top: var(--space-2xs); }
+td.meter-cell { min-width: 11rem; }
+td.opp { min-width: 16rem; }
+td.buyer { min-width: 10rem; }
+.pb-table th.num { white-space: nowrap; }
+/* Keyboard users can jump past the sidebar. */
+.skip-link { position: absolute; left: var(--space-sm); top: var(--space-sm); z-index: 100; padding: var(--space-xs) var(--space-sm); background: var(--color-board); color: var(--color-board-type); border-radius: var(--radius-stock); transform: translateY(-200%); }
+.skip-link:focus-visible { transform: none; }
+main:focus { outline: none; }

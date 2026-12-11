@@ -5,14 +5,14 @@
 
 <dl class="stats">
   <div class="stat"><dt>Messages that need review</dt><dd class="stat-value">{{ pending }}</dd><dd><a href="/outreach?status=APPROVAL_REQUIRED">Open approvals</a></dd></div>
-  <div class="stat"><dt>Critical controls</dt><dd>{% if attestation and attestation.value.passed %}<span class="badge b-ok">Passed {{ attestation.updated_at.strftime('%Y-%m-%d') }}</span>{% else %}<span class="badge b-bad">Not attested</span>{% endif %}</dd></div>
+  <div class="stat"><dt>Critical controls</dt><dd>{% if attestation and attestation.value.passed %}<span class="badge b-ok">Passed {{ (attestation.updated_at|day) }}</span>{% else %}<span class="badge b-bad">Not attested</span>{% endif %}</dd></div>
   <div class="stat"><dt>Auto send</dt><dd>{% if auto and auto.value.active %}<span class="badge b-warn">Activated</span>{% else %}<span class="badge">Off</span>{% endif %}</dd></div>
 </dl>
 
 <section>
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Mode</th><th class="num">Prospects</th><th class="num">Awaiting approval</th><th>Created</th></tr></thead><tbody>
 {% for c in campaigns %}<tr><td><a href="/campaigns/{{ c.id }}">{{ c.name }}</a></td><td>{{ state(c.status) }}</td><td>{{ state(c.mode) }}</td>
-<td class="num">{{ c.prospects }}</td><td class="num">{{ c.awaiting }}</td><td class="nowrap">{{ c.created_at.strftime('%Y-%m-%d') }}</td></tr>
+<td class="num">{{ c.prospects }}</td><td class="num">{{ c.awaiting }}</td><td class="nowrap">{{ (c.created_at|day) }}</td></tr>
 {% else %}<tr><td colspan="6" class="empty">No campaigns yet. <a href="/campaigns/new">Create the first one</a> to start researching companies.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 {% endblock %}

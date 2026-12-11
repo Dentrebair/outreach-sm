@@ -57,7 +57,7 @@
 </section>
 
 <section><h2>Versions</h2>
-<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></section>
+<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ (v.created_at|when) }}</td></tr>{% endfor %}</tbody></table></div></section>
 
 <section><h2>Delivery</h2>
 <div class="table-scroll"><table><thead><tr><th>Status</th><th>Dry run</th><th class="num">Attempts</th><th>Accepted</th><th>Sent copy UID</th><th>Last error</th></tr></thead><tbody>

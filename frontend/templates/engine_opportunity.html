@@ -4,7 +4,7 @@
 <header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ opp.campaign_id }}">Ranked opportunities</a></p>
 <h1>{{ opp.title }}</h1>
 <p class="page-sub"><span class="badge">{{ state(opp.state) }}</span>{% if opp.verdict %}<span class="badge">{{ state(opp.verdict) }}</span>{% endif %}
-{% if opp.readiness %}<span class="badge">{{ opp.readiness }}</span>{% endif %}{% if opp.contact_pending %}<span class="badge b-warn">Contact-pending</span>{% endif %}
+{% if opp.readiness %}<span class="badge">{{ opp.readiness }}</span>{% endif %}{% if opp.contact_pending %}<span class="badge b-warn">Email address pending</span>{% endif %}
 {{ opp.company }}{% if opp.city %}, {{ opp.city }}{% endif %}</p></div></header>
 
 <dl class="stats summary" aria-label="At a glance">
@@ -45,13 +45,14 @@
 
 {% if on_linkedin %}
 {% set li_written = draft.linkedin_note and draft.linkedin_message %}
+{% set li_locked = linkedin and linkedin.inviting_at %}
 <section aria-labelledby="li-head" class="part">
 <div class="part-head">
   <h2 id="li-head">LinkedIn DM</h2>
   <span class="badge {{ 'b-ok' if linkedin_approval else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Approved' if linkedin_approval else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready for review' }}</span>
-  {% set li_step = {'planned': 'Send the connection request now', 'accepted': 'Send the first message now'}.get(linkedin.state) %}
+  {% set li_step = {'planned': 'Send the connection request now'}.get(linkedin.state) %}
   {% set li_why = 'Approve the LinkedIn DM first' if not linkedin_approval else (None if li_step else linkedin_state[linkedin.state]|first_upper) %}
-  {% call part_actions('linkedin', 'LinkedIn DM', li_written and not linkedin_approval and not draft.linkedin_rejected_reason and not linkedin_checks and draft.status != 'rejected', li_written and not draft.linkedin_rejected_reason and draft.status != 'rejected', open) %}
+  {% call part_actions('linkedin', 'LinkedIn DM', li_written and not linkedin_approval and not draft.linkedin_rejected_reason and not linkedin_checks and draft.status != 'rejected', li_written and not draft.linkedin_rejected_reason and draft.status != 'rejected', open and not li_locked) %}
   <form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="send_linkedin">
   {{ send_button(li_step or 'Send on LinkedIn', li_why) }}</form>
   {% endcall %}
@@ -59,12 +60,12 @@
 <ul class="points">
   <li><span class="point-label">To</span> {{ linkedin.full_name }} on LinkedIn{% if linkedin.profile_url %}, <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">profile</a>{% endif %}</li>
   <li><span class="point-label">Status</span> {{ linkedin_state[linkedin.state]|first_upper }}</li>
-  {% if linkedin.waiting_for %}<li><span class="point-label">Waiting for</span> {{ linkedin.waiting_for }}</li>{% endif %}
-  {% if linkedin.invited_at %}<li><span class="point-label">Request sent</span> {{ linkedin.invited_at.strftime('%Y-%m-%d %H:%M') }} UTC</li>{% endif %}
-  {% if linkedin.accepted_at %}<li><span class="point-label">Accepted</span> {{ linkedin.accepted_at.strftime('%Y-%m-%d %H:%M') }} UTC (when the app saw it)</li>{% endif %}
-  {% if linkedin.messaged_at %}<li><span class="point-label">First message</span> {{ linkedin.messaged_at.strftime('%Y-%m-%d %H:%M') }} UTC</li>{% endif %}
-  {% if linkedin.replied_at %}<li><span class="point-label">Reply</span> {{ linkedin.replied_at.strftime('%Y-%m-%d %H:%M') }} UTC</li>{% endif %}
-  {% if linkedin.emailed_at %}<li><span class="point-label">Email sent</span> {{ linkedin.emailed_at.strftime('%Y-%m-%d %H:%M') }} UTC</li>{% endif %}
+  {% if linkedin.waiting_for %}<li><span class="point-label">Waiting for</span> {% if linkedin.state == 'invited' and linkedin.accept_due_at %}Acceptance until {{ linkedin.accept_due_at|when }}, then the email{% elif linkedin.state == 'messaged' and linkedin.reply_due_at %}A reply until {{ linkedin.reply_due_at|when }}, then the email{% else %}{{ linkedin.waiting_for|first_upper }}{% endif %}</li>{% endif %}
+  {% if linkedin.invited_at %}<li><span class="point-label">Request sent</span> {{ (linkedin.invited_at|when) }}</li>{% endif %}
+  {% if linkedin.accepted_at %}<li><span class="point-label">Accepted</span> {{ (linkedin.accepted_at|when) }} (when the app saw it)</li>{% endif %}
+  {% if linkedin.messaged_at %}<li><span class="point-label">First message</span> {{ (linkedin.messaged_at|when) }}</li>{% endif %}
+  {% if linkedin.replied_at %}<li><span class="point-label">Reply</span> {{ (linkedin.replied_at|when) }}</li>{% endif %}
+  {% if linkedin.emailed_at %}<li><span class="point-label">Email sent</span> {{ (linkedin.emailed_at|when) }}</li>{% endif %}
 </ul>
 <ul class="points points-quiet">
   <li>The connection request carries the note.</li>
@@ -74,12 +75,13 @@
 </ul>
 {% if draft.linkedin_rejected_reason %}<p class="callout bad">You rejected these texts: {{ draft.linkedin_rejected_reason }}. Regenerate or edit them, then approve.</p>{% endif %}
 {% if linkedin_checks %}<ul class="points points-bad">{% for c in linkedin_checks %}<li><span class="visually-hidden">Fails: </span>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}
-{% if linkedin_approval %}<p class="callout ok">Approved by {{ linkedin_approval.approved_by }} on {{ linkedin_approval.created_at.strftime('%Y-%m-%d %H:%M') if linkedin_approval.created_at else '' }}. Any change to the note or message voids it.</p>{% endif %}
+{% if li_locked %}<p class="callout">The connection request has gone with this note. ReachHunt holds the first message and sends it as soon as they accept, so neither can change now. Rejecting the LinkedIn DM stops the campaign before the message goes.</p>{% endif %}
+{% if linkedin_approval %}<p class="callout ok">Approved by {{ linkedin_approval.approved_by }} on {{ (linkedin_approval.created_at|when) if linkedin_approval.created_at else '' }}. Any change to the note or message voids it.</p>{% endif %}
 <article class="sheet sheet-wide" aria-label="LinkedIn texts as they would be sent">
   {% if li_written %}
-  <div class="sheet-label-row"><h3 class="sheet-label">Connection note <span class="muted">({{ draft.linkedin_note|length }} of {{ linkedin_cfg.note_max_chars }} characters)</span></h3>{% if open %}<span class="sheet-label-actions">{{ regen('linkedin_note', 'connection note only', true) }}{{ li_send('linkedin_note', 'Send the connection request with this note now', 'Approve the LinkedIn DM first' if not linkedin_approval else (None if linkedin.state == 'planned' else 'The connection request has already gone')) }}</span>{% endif %}</div>
+  <div class="sheet-label-row"><h3 class="sheet-label">Connection note <span class="muted">({{ draft.linkedin_note|length }} of {{ linkedin_cfg.note_max_chars }} characters)</span></h3>{% if open and not li_locked %}<span class="sheet-label-actions">{{ regen('linkedin_note', 'connection note only', true) }}{{ li_send('linkedin_note', 'Send the connection request with this note now', 'Approve the LinkedIn DM first' if not linkedin_approval else (None if linkedin.state == 'planned' else 'The connection request has already gone')) }}</span>{% endif %}</div>
   <div class="sheet-body prose-pre">{{ draft.linkedin_note }}</div>
-  <div class="sheet-label-row"><h3 class="sheet-label">First message, once they accept <span class="muted">({{ draft.linkedin_message|wordcount }} of {{ linkedin_cfg.message_max_words }} words)</span></h3>{% if open %}<span class="sheet-label-actions">{{ regen('linkedin_message', 'first message only', true) }}{{ li_send('linkedin_message', 'Send the first message now', 'Approve the LinkedIn DM first' if not linkedin_approval else (None if linkedin.state == 'accepted' else 'The first message has already gone' if linkedin.state in ('messaged', 'replied', 'emailing', 'emailed') else 'Goes only after they accept the connection request')) }}</span>{% endif %}</div>
+  <div class="sheet-label-row"><h3 class="sheet-label">First message, once they accept <span class="muted">({{ draft.linkedin_message|wordcount }} of {{ linkedin_cfg.message_max_words }} words)</span></h3>{% if open and not li_locked %}<span class="sheet-label-actions">{{ regen('linkedin_message', 'first message only', true) }}{{ li_send('linkedin_message', 'Sent by ReachHunt as soon as they accept', 'Approve the LinkedIn DM first' if not linkedin_approval else 'Goes with the connection request: ReachHunt sends it as soon as they accept') }}</span>{% endif %}</div>
   <div class="sheet-body prose-pre">{{ draft.linkedin_message }}</div>
   {% elif linkedin_pending %}<p class="sheet-body note">The note and first message are being written; they appear here once the worker has run.</p>
   {% else %}<p class="sheet-body note">No LinkedIn texts yet. Use the regenerate button above to have them written.</p>{% endif %}
@@ -132,7 +134,7 @@
 <div class="field"><label for="d-subject">Email subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}"></div>
 <div class="field"><label for="d-body">Email body</label><textarea id="d-body" name="body" rows="16" aria-describedby="d-body-help">{{ draft.body }}</textarea>
 <p class="note" id="d-body-help">Leave an empty line between paragraphs; each becomes its own spaced paragraph. At most {{ max_words }} words. Facts and numbers must come from the cited claims.</p></div>
-{% if on_linkedin or draft.linkedin_note %}
+{% if (on_linkedin or draft.linkedin_note) and not li_locked %}
 <div class="field"><label for="d-li-note">LinkedIn connection note</label><textarea id="d-li-note" name="li_note" rows="4" maxlength="{{ linkedin_cfg.note_max_chars }}" aria-describedby="d-li-note-help">{{ draft.linkedin_note or '' }}</textarea>
 <p class="note" id="d-li-note-help">At most {{ linkedin_cfg.note_max_chars }} characters, plain text, no link.</p></div>
 <div class="field"><label for="d-li-message">First LinkedIn message, once they accept</label><textarea id="d-li-message" name="li_message" rows="8" aria-describedby="d-li-message-help">{{ draft.linkedin_message or '' }}</textarea>
@@ -195,20 +197,20 @@
 {% if sends %}<section><h2>Send record</h2>
 <div class="table-scroll"><table><thead><tr><th>Status</th><th>From</th><th>To</th><th class="num">Attempts</th><th>When</th></tr></thead><tbody>
 {% for o in sends %}<tr><td>{{ {'DRY_RUN_RECORDED': 'Dry run recorded (nothing sent)', 'ACCEPTED': 'Accepted by Hostinger', 'UNCERTAIN': 'Not confirmed yet: checking the Sent folder', 'SENDING': 'Sending', 'FAILED': 'Not sent', 'BOUNCED': 'Bounced', 'RESERVED': 'Queued'}.get(o.status, state(o.status)) }}{% if o.last_error %}<span class="sub">{{ o.last_error }}</span>{% endif %}</td>
-<td>{{ o.mailbox }}</td><td>{{ o.recipient }}</td><td class="num">{{ o.attempts }}</td><td class="nowrap muted">{{ o.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}
+<td>{{ o.mailbox }}</td><td>{{ o.recipient }}</td><td class="num">{{ o.attempts }}</td><td class="nowrap muted">{{ (o.created_at|when) }}</td></tr>{% endfor %}
 </tbody></table></div></section>{% endif %}
-{% if draft.status == 'sent' %}<p class="note">Sent {{ 'through Hostinger' if draft.sent_via == 'hostinger' else 'by you, outside this app' }} on {{ draft.sent_at.strftime('%Y-%m-%d %H:%M') }}. A sent email cannot be changed.</p>{% endif %}
+{% if draft.status == 'sent' %}<p class="note">Sent {{ 'through Hostinger' if draft.sent_via == 'hostinger' else 'by you, outside this app' }} on {{ (draft.sent_at|when) }}. A sent email cannot be changed.</p>{% endif %}
 
 {% if events or opp.state in ('sent', 'closed') %}<section aria-labelledby="replies-head"><h2 id="replies-head">Replies</h2>
 <div class="table-scroll"><table><thead><tr><th>What came back</th><th>From</th><th>Suggests</th><th>When</th></tr></thead><tbody>
 {% for e in events %}<tr><td>{{ state(e.kind) }}{% if e.classification %}, {{ state(e.classification)|lower }}{% endif %}{% if e.details.summary %}<span class="sub">{{ e.details.summary }}</span>{% endif %}</td>
 <td>{{ e.from_address or '' }}<span class="sub">{{ e.subject or '' }}</span></td><td>{{ state(e.suggested) if e.suggested else '' }}</td>
-<td class="nowrap muted">{{ (e.received_at or e.created_at).strftime('%m-%d %H:%M') }}</td></tr>
+<td class="nowrap muted">{{ (e.received_at or e.created_at)|when }}</td></tr>
 {% else %}<tr><td colspan="4" class="empty">No reply yet. Replies, bounces and opt-outs are matched when the worker checks the mailbox.</td></tr>{% endfor %}
 </tbody></table></div></section>{% endif %}
 
 {% if opp.state in ('sent', 'closed') %}<section aria-labelledby="outcome-head"><h2 id="outcome-head">Record the outcome</h2>
-{% if outcomes %}<ul>{% for o in outcomes %}<li>{{ state(o.outcome) }}{% if o.note %}: {{ o.note }}{% endif %} <span class="muted">({{ o.recorded_by }}, {{ o.created_at.strftime('%Y-%m-%d') }})</span></li>{% endfor %}</ul>{% endif %}
+{% if outcomes %}<ul>{% for o in outcomes %}<li>{{ state(o.outcome) }}{% if o.note %}: {{ o.note }}{% endif %} <span class="muted">({{ o.recorded_by }}, {{ (o.created_at|day) }})</span></li>{% endfor %}</ul>{% endif %}
 <form method="post" action="/engine/opportunities/{{ opp.id }}/outcome" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if events %}<input type="hidden" name="event_id" value="{{ events[-1].id }}">{% endif %}
 <div class="field"><label for="o-outcome">Outcome</label><select id="o-outcome" name="outcome">
@@ -237,7 +239,7 @@
 <td>{% if im.passed %}<span class="ok">Passed</span>{% else %}<span class="bad">Failed</span>{% for pr in im.problems %}<span class="sub">{{ pr }}</span>{% endfor %}{% endif %}
 <span class="sub">Readability {{ im.review.readability }}/5, matches the solution {{ im.review.matches_solution }}/5</span></td>
 <td>{{ im.image_model or '' }}<span class="sub">{{ '$%.3f'|format(im.cost_usd|float) if im.cost_usd is not none else '' }}</span></td>
-<td class="nowrap muted">{{ im.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+<td class="nowrap muted">{{ (im.created_at|when) }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
 </section>
 {% else %}
 <div class="banner warn">No draft yet.{% if opp.readiness_notes %} Not ready for outreach: {{ opp.readiness_notes|join('; ') }}.{% endif %}</div>
@@ -304,7 +306,7 @@
 <td>{{ m.status }}</td></tr>
 {% else %}<tr><td colspan="3" class="empty">No modules mapped{{ ' (researched before mapping existed)' if not opp.outcomes }}.</td></tr>{% endfor %}</tbody></table></div>
 <h3>Executed</h3>
-{% if executed %}<ul>{% for r in executed %}<li>{{ r.label }} {{ r.name }}, version {{ r.playbook_version }}: {{ state(r.outcome or r.status)|lower }} <span class="muted">(${{ '%.4f' % r.cost_usd|float }}, {{ r.created_at.strftime('%m-%d %H:%M') }})</span>
+{% if executed %}<ul>{% for r in executed %}<li>{{ r.label }} {{ r.name }}, version {{ r.playbook_version }}: {{ state(r.outcome or r.status)|lower }} <span class="muted">(${{ '%.4f' % r.cost_usd|float }}, {{ (r.created_at|when) }})</span>
 {% if r.unresolved_reason %}<span class="sub">Gap still open: {{ state(r.unresolved_reason)|lower }}{% if r.unresolved_note %}. {{ r.unresolved_note }}{% endif %}</span>{% endif %}
 {% if r.score_before is not none %}<span class="sub">Score {{ r.score_before }} before, {{ r.score_after }} after</span>{% endif %}</li>{% endfor %}</ul>
 {% else %}<p class="muted">No playbook has run on this opportunity.</p>{% endif %}
@@ -313,7 +315,7 @@
 {% if selections %}<details class="fold" id="sel-head"><summary><h2>Why this opportunity</h2><span class="gist">{{ selections|length }} decision{{ 's' if selections|length != 1 }}; last: {{ state(selections[-1].step)|lower }}, {{ 'this one' if selections[-1].selected_opportunity_id|string == opp.id|string else 'another' }}</span></summary>
 <p class="note">Every time code picked one of {{ opp.company }}'s opportunities, with its reason for this one.</p>
 <div class="table-scroll"><table><thead><tr><th>Step</th><th>Picked</th><th>This opportunity</th></tr></thead><tbody>
-{% for s in selections %}<tr><td class="nowrap">{{ state(s.step) }}<span class="sub">{{ s.created_at.strftime('%m-%d %H:%M') }}</span></td>
+{% for s in selections %}<tr><td class="nowrap">{{ state(s.step) }}<span class="sub">{{ (s.created_at|when) }}</span></td>
 <td>{{ 'This one' if s.selected_opportunity_id|string == opp.id|string else 'Another' if s.selected_opportunity_id else 'None' }}<span class="sub">{{ s.rationale|plain }}</span></td>
 <td>{% if s.this %}{{ s.this.reason|plain }}<span class="sub">Score {{ s.this.score }}, {{ s.this.evidence.usable }} usable claims</span>{% else %}<span class="muted">Not listed</span>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div></details>{% endif %}
@@ -330,5 +332,5 @@
 </tbody></table></div></details>{% endif %}
 
 {% if versions %}<details class="fold"><summary><h2>Versions</h2><span class="gist">{{ versions|length }} version{{ 's' if versions|length != 1 }}</span></summary>
-<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Recipient</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td>{{ v.recipient or '' }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ v.created_at.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+<div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Recipient</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td>{{ v.recipient or '' }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ (v.created_at|when) }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
 {% endblock %}
