@@ -75,6 +75,8 @@ def phoenix_up(url: str, ttl: float = 30.0) -> bool:
 def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
+    app.state.engine = None          # the engine runtime (model gateway and task handlers), built on first use
+    app.state.outreach_deps = None   # () -> (ReachHunt provider, EngineSender) for the LinkedIn send button
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
     templates.env.filters["first_upper"] = lambda v: (str(v)[:1].upper() + str(v)[1:]) if v else ""   # keeps "LinkedIn"
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
@@ -433,6 +435,33 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         from dentrebair.engine.config import EngineConfig
         return EngineConfig.load(runtime().policy)
 
+    def engine_rt():
+        if app.state.engine is None:
+            from dentrebair.engine.cli import _runtime
+            app.state.engine = _runtime(runtime().db)
+        return app.state.engine
+
+    def run_now(tid: str) -> None:
+        """Run the operator's regenerate at once instead of leaving it for a worker; a failure is shown on the page."""
+        from dentrebair.engine.tasks import run_one
+        ert = engine_rt()
+        run_one(runtime().db, ert.gateway, ert.handlers, owner="review-page", lease_seconds=ert.cfg.lease_seconds,
+                task_id=tid)
+        t = runtime().db.one("SELECT status, last_error FROM engine_research_tasks WHERE id=%s", (tid,))
+        if t and t["status"] not in ("completed", "queued"):
+            raise HTTPException(409, f"regenerating did not finish ({t['status']}): {(t['last_error'] or '')[:300]}")
+
+    def outreach_deps():
+        if app.state.outreach_deps is not None:
+            return app.state.outreach_deps()
+        from dentrebair.engine.runtime import email_verifier, reachhunt_provider
+        from dentrebair.engine.sending import EngineSender
+        r = runtime()
+        rh = reachhunt_provider(db=r.db)
+        if rh is None:
+            raise HTTPException(409, "ReachHunt is not configured, so nothing can go on LinkedIn")
+        return rh, EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy))
+
     def uid(value: str | None) -> str | None:
         """Engine ids are UUIDs; anything else is a 404, not a database error."""
         if value is None:
@@ -675,12 +704,37 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 dr.approve(db, engine_cfg(), did, actor=user, part=part)
             elif action == "reject":               # one part's text, with the operator's reason
                 dr.reject_part(db, engine_cfg(), did, part, actor=user, reason=note)
-            elif action == "regenerate":           # the model writes that part again (a rejection reason guides it)
-                if part == "linkedin":
+            elif action == "regenerate":           # the model writes that part again, now (a rejection reason guides it)
+                if part in ("linkedin", "linkedin_note", "linkedin_message"):
                     from dentrebair.engine.linkedin_texts import queue_texts
-                    queue_texts(db, did, actor=user, again=True)
+                    only = {"linkedin_note": "note", "linkedin_message": "message"}.get(part)
+                    q = queue_texts(db, did, actor=user, again=True, only=only)
                 else:
-                    dr.queue_redraft(db, did, actor=user)
+                    q = dr.queue_redraft(db, did, actor=user)
+                if q.get("task_id"):
+                    run_now(q["task_id"])
+                elif q.get("reason"):
+                    raise HTTPException(409, q["reason"])
+            elif action == "send_linkedin":        # the next LinkedIn step for this prospect, now; every check applies
+                from dentrebair.engine.linkedin_send import run_outreach
+                before = db.one("SELECT state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (row["opportunity_id"],))
+                if before is None:
+                    raise HTTPException(409, "this prospect is not on the LinkedIn route")
+                need = {"linkedin_note": ("planned", "the connection request has already gone"),
+                        "linkedin_message": ("accepted", "the first message goes only after they accept the connection "
+                                                         "request")}.get(part)
+                if need and before["state"] != need[0]:
+                    raise HTTPException(409, "not sent: " + ("the first message has already gone"
+                                                             if part == "linkedin_message" and before["state"] in
+                                                             ("messaged", "replied", "emailing", "emailed") else need[1]))
+                rh, sender = outreach_deps()
+                stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=str(row["opportunity_id"]))
+                after = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE opportunity_id=%s",
+                               (row["opportunity_id"],))
+                if stats.get("skipped"):
+                    raise HTTPException(409, f"not sent: {stats['skipped']}")
+                if after["state"] == before["state"]:
+                    raise HTTPException(409, "not sent yet: waiting for " + (after["waiting_for"] or "the next step"))
             elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
             elif action == "sent_elsewhere":

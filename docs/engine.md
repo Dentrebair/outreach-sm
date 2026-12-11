@@ -257,7 +257,15 @@ the changed part's approval. Rejecting a part (`reject_part`) voids its approval
 model receives when that part is regenerated; the part cannot be approved again until a new version. Rejecting the
 prospect (`reject`) rejects the draft and withdraws its LinkedIn outreach. `dentrebair engine linkedin --texts` queues
 texts for LinkedIn-route drafts that have none. The review page has a LinkedIn DM section and an Email section, each
-with a tick (approve), a cross (reject with a reason) and a regenerate icon, then "Reject this prospect".
+with a tick (approve), a cross (reject with a reason), a regenerate icon and a send icon, then "Reject this prospect".
+Regenerate runs at once on the page (no worker needed) and asks the model for clearly different wording; the note and
+the first message each have their own regenerate icon, which keeps the other text exactly. A finished request can be
+asked again; a second click while one runs reuses it. The LinkedIn send icon runs this prospect's next LinkedIn step
+now (`run_outreach(opportunity_id=...)`: the connection request, or the first message once accepted) with every rule
+in force, and says why when nothing went (working hours, limits, live sending off). The note and the first message also have their own send icon beside their regenerate icon: the note's sends the
+connection request, the message's only once they have accepted. The email send icon is the normal
+send (a dry run while live sending is off). Both are greyed out, with the reason as their tooltip, until that part is
+approved.
 
 **LinkedIn sending** (D-063 L3, `linkedin_send.py`, migration 027). A LinkedIn-route draft may be approved before its
 address is known: the email approval then binds the email but not the recipient (`engine_drafts.recipient_bound`

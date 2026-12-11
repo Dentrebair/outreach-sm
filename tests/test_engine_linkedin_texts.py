@@ -214,7 +214,12 @@ def test_the_review_page_shows_and_edits_the_linkedin_texts(db, policy, planned)
     assert r.status_code == 303
     after = draft_of(db, x.oid)
     assert after["linkedin_note"].startswith("Hi Sara, I noticed quotes") and after["version"] == d["version"] + 1
+    client.app.state.engine = x.rt                      # the test model, never a real one
+    x.llm.responses["engine_linkedin"] = texts(note=NOTE.replace("Hi Sara", "Hello Sara"))
+    v = draft_of(db, x.oid)["version"]
     r = client.post(f"/engine/drafts/{x.did}/action", data={"csrf": csrf, "action": "regenerate", "part": "linkedin"},
                     follow_redirects=False)
-    assert r.status_code == 303
-    assert db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE kind=%s AND status='queued'", (KIND,))["n"] == 1
+    assert r.status_code == 303                          # written at once: nothing is left waiting for a worker
+    assert db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE kind=%s AND status='queued'", (KIND,))["n"] == 0
+    d = draft_of(db, x.oid)
+    assert d["version"] == v + 1 and d["linkedin_note"].startswith("Hello Sara")

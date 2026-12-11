@@ -39,7 +39,7 @@ from dentrebair.engine.economics import numbers_in
 from dentrebair.engine.enums import DraftStatus, OpportunityReason, OpportunityState, Readiness, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.research import _company_lines, retry_note
 from dentrebair.engine.states import audit, transition_opportunity
-from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
+from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue, repeat_key
 from dentrebair.execution.suppression import is_suppressed
 from dentrebair.persistence.db import Database, J
 
@@ -303,14 +303,16 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
         redraft_of = ctx.task["scope"].get("redraft_of")       # D-057: a new version of an existing draft, not a new draft
         feedback: list[str] = []
         if redraft_of:
-            row = ctx.db.one("SELECT status, body, email_rejected_reason FROM engine_drafts WHERE id=%s AND opportunity_id=%s",
+            row = ctx.db.one("SELECT status, subject, body, email_rejected_reason FROM engine_drafts WHERE id=%s AND opportunity_id=%s",
                              (redraft_of, oid))
             if row is None or row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
                 raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS,
                                "the draft to redraft is gone, rejected or sent")
             if row["email_rejected_reason"]:          # the operator rejected the last version: their reason guides this one
                 feedback = [f"The operator rejected the previous version for this reason: {row['email_rejected_reason']}. "
-                            f"Write a different version that addresses it. Previous body: {row['body']}"]
+                            f"Write a different version that addresses it."]
+            feedback.append("The operator asked for a new version: write clearly different wording (another opening and "
+                            f"angle), not a light rewording. Previous subject: {row['subject']} | previous body: {row['body']}")
         else:
             if ctx.db.one("SELECT 1 AS x FROM engine_drafts WHERE opportunity_id=%s", (oid,)):
                 return {"skipped": "the opportunity already has a draft"}
@@ -421,8 +423,8 @@ def replace(ctx: TaskContext, cfg: EngineConfig, d: DraftInputs, out: DraftOutpu
 
 
 def queue_redraft(db: Database, draft_id: str, *, actor: str) -> dict[str, Any]:
-    """Queue a fresh model draft as the next version of this draft (D-057). Once per version: asking again before the
-    worker has run returns the same task."""
+    """Queue a fresh model draft as the next version of this draft (D-057). A second click while it is queued
+    or running returns the same task; once it has finished, each click asks again."""
     with db.tx() as c:
         row = _draft(c, draft_id)
         if row["status"] == DraftStatus.REJECTED:
@@ -431,7 +433,7 @@ def queue_redraft(db: Database, draft_id: str, *, actor: str) -> dict[str, Any]:
         audit(c, actor, "engine:redraft_requested", "engine_draft", draft_id, {"version": row["version"]})
     spec = TaskSpec(campaign_id=str(row["campaign_id"]), company_id=str(row["company_id"]), stage=Stage.BUYER, kind="draft",
                     objective="Redraft the outreach email as a new version for human review",
-                    idempotency_key=f"redraft:{draft_id}:v{row['version']}",
+                    idempotency_key=repeat_key(db, f"redraft:{draft_id}:v{row['version']}"),
                     scope={"opportunity_id": str(row["opportunity_id"]), "redraft_of": draft_id})
     tid, created = enqueue(db, spec)
     return {"queued": created, "task_id": tid}

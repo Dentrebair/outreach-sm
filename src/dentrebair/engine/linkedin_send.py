@@ -60,8 +60,9 @@ def in_working_hours(cfg: EngineConfig, country: str | None, default_tz: str, no
 
 # ---------------------------------------------------------------- the run
 def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: dt.datetime | None = None,
-                 actor: str = ACTOR) -> dict[str, Any]:
-    """Move every active LinkedIn-route row on by one step. `rh` is ReachHuntEnrichment; `sender` the EngineSender."""
+                 actor: str = ACTOR, opportunity_id: str | None = None) -> dict[str, Any]:
+    """Move every active LinkedIn-route row on by one step. `rh` is ReachHuntEnrichment; `sender` the EngineSender.
+    `opportunity_id`: only that prospect (the send button on the review page); every rule and check still applies."""
     now = now or dt.datetime.now(dt.timezone.utc)
     stats: dict[str, Any] = {"requests": 0, "invited": 0, "messaged": 0, "replied": 0, "emailing": 0, "emailed": 0,
                              "no_address": 0, "waiting": 0}
@@ -71,7 +72,8 @@ def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: 
     rows = db.all("SELECT l.*, ct.full_name, co.name AS company_name, co.country, co.canonical_domain, o.campaign_id "
                   "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
-                  "WHERE l.route='linkedin' AND l.state = ANY(%s) ORDER BY l.created_at", (list(ACTIVE),))
+                  "WHERE l.route='linkedin' AND l.state = ANY(%s) AND (%s::uuid IS NULL OR l.opportunity_id=%s::uuid) "
+                  "ORDER BY l.created_at", (list(ACTIVE), opportunity_id, opportunity_id))
     for w in db.all("SELECT id, rh_campaign_id FROM engine_linkedin_outreach WHERE state='withdrawn' "
                     "AND rh_campaign_id IS NOT NULL AND invited_at IS NULL"):
         try:                                         # the prospect was rejected or suppressed before the request went

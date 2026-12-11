@@ -313,6 +313,18 @@ details.fold > * + * { margin-top: var(--space-md); }
 .icon-btn.approve:hover { background: var(--color-success-wash); }
 .icon-btn.reject { color: var(--color-error); border-color: currentColor; }
 .icon-btn.reject:hover { background: var(--color-error-wash); }
+.icon-btn.send { color: var(--color-accent-2); border-color: currentColor; }
+.icon-btn.send:hover:not(:disabled) { background: var(--color-paper-2); }
+a.icon-btn { display: inline-flex; align-items: center; justify-content: center; min-height: var(--control-h); border: 1px solid; border-radius: var(--radius-stock); }
+.icon-btn-sm { width: 2rem; min-width: 2rem; min-height: 2rem; }
+.icon-btn-sm .icon { width: 16px; height: 16px; }
+.icon-btn[aria-busy="true"] .icon { animation: icon-spin 0.9s linear infinite; }
+@keyframes icon-spin { to { transform: rotate(360deg); } }
+.sheet-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); max-width: 40rem; margin: var(--space-lg) auto var(--space-xs); }
+.sheet-label-row:first-child { margin-top: 0; }
+.sheet-label-row .sheet-label { margin: 0; max-width: none; }
+.sheet-label-actions { display: inline-flex; gap: var(--space-xs); }
+.sheet-wide > .sheet-body + .sheet-label-row { padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
 .icon { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .reject-pop { position: relative; }
 .reject-pop > summary { list-style: none; margin: 0; padding: 0; min-height: var(--control-h); display: inline-flex; align-items: center; justify-content: center; border: 1px solid; border-radius: var(--radius-stock); cursor: pointer; }

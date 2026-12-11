@@ -29,9 +29,13 @@
     var used = e.submitter;
     form.querySelectorAll("button").forEach(function (b) {
       b.setAttribute("aria-disabled", "true");
-      if (b === used) { b.setAttribute("aria-busy", "true"); b.dataset.label = b.textContent; b.textContent = "Working…"; }
+      if (b === used) {
+        b.setAttribute("aria-busy", "true");
+        if (b.classList.contains("icon-btn")) return;          // an icon button keeps its icon, which turns while busy
+        b.dataset.label = b.textContent; b.textContent = "Working…";
+      }
     });
-    if (note) note.textContent = "Working on it. The page updates when it is done.";
+    if (note) note.textContent = used && used.value === "regenerate" ? "Writing a new version with the model. This takes up to a minute." : "Working on it. The page updates when it is done.";
   });
   // Coming back with the browser's Back button restores a page from memory: make its forms usable again.
   window.addEventListener("pageshow", function (e) {

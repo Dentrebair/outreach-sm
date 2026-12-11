@@ -31,7 +31,7 @@ from dentrebair.engine.drafts import (CheckContext, DraftError, _draft, _frozen,
 from dentrebair.engine.enums import DraftStatus, Readiness, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.research import retry_note
 from dentrebair.engine.states import audit
-from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
+from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue, repeat_key
 from dentrebair.persistence.db import Database, J
 
 WORKER = "engine_linkedin"
@@ -98,9 +98,13 @@ def missing_problem(db: Database, draft: dict) -> str | None:
 
 
 # ---------------------------------------------------------------- the task
-def queue_texts(db: Database, draft_id: str, *, actor: str = "engine:linkedin", again: bool = False) -> dict[str, Any]:
+def queue_texts(db: Database, draft_id: str, *, actor: str = "engine:linkedin", again: bool = False,
+                only: str | None = None) -> dict[str, Any]:
     """Queue the LinkedIn texts for a draft whose buyer is on the LinkedIn route. Once per draft, unless `again` (the
-    operator asks for fresh texts: once per version)."""
+    operator asks for fresh texts; each finished request may be asked again). `only`: "note" or "message" rewrites that
+    text and keeps the other exactly."""
+    if only not in (None, "note", "message"):
+        raise DraftError("only the note or the message can be regenerated on its own")
     with db.tx() as c:
         row = _draft(c, draft_id)
         if row["status"] == DraftStatus.REJECTED:
@@ -110,10 +114,15 @@ def queue_texts(db: Database, draft_id: str, *, actor: str = "engine:linkedin", 
         return {"queued": False, "reason": "the buyer is not on the LinkedIn route"}
     if row.get("linkedin_note") and not again:
         return {"queued": False, "reason": "the draft already has its LinkedIn texts"}
-    key = f"{KIND}:{draft_id}" + (f":v{row['version']}" if again else "")
+    if only and not (row.get("linkedin_note") and row.get("linkedin_message")):
+        only = None                                  # nothing to keep yet: write both
+    key = f"{KIND}:{draft_id}" + (f":v{row['version']}" if again else "") + (f":{only}" if only else "")
+    if again:
+        key = repeat_key(db, key)
     spec = TaskSpec(campaign_id=str(row["campaign_id"]), company_id=str(row["company_id"]), stage=Stage.BUYER, kind=KIND,
                     objective="Write the LinkedIn connection note and first message for human review",
-                    idempotency_key=key, scope={"opportunity_id": str(row["opportunity_id"]), "draft_id": draft_id})
+                    idempotency_key=key, scope={"opportunity_id": str(row["opportunity_id"]), "draft_id": draft_id,
+                                                "again": again, "only": only})
     tid, created = enqueue(db, spec)
     if created:
         with db.tx() as c:
@@ -150,24 +159,43 @@ def make_handlers(deps: LinkedInTextDeps) -> dict[str, Handler]:
         except DraftError as exc:
             raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, str(exc))
         level, lc = Readiness(row["readiness"]), deps.cfg.linkedin
+        only, again = ctx.task["scope"].get("only"), ctx.task["scope"].get("again")
+        if only and not (row["linkedin_note"] and row["linkedin_message"]):
+            only = None
         feedback = ([f"The operator rejected the previous LinkedIn texts for this reason: {row['linkedin_rejected_reason']}. "
-                     f"Write different ones that address it. Previous note: {row['linkedin_note']} | previous message: "
-                     f"{row['linkedin_message']}"] if row["linkedin_rejected_reason"] else [])
+                     f"Write different ones that address it."] if row["linkedin_rejected_reason"] else [])
+        if again and row["linkedin_note"]:
+            feedback.append(f"The operator asked for a new version: write clearly different wording (another opening, "
+                            f"another angle), not a light rewording. Previous note: {row['linkedin_note']} | previous "
+                            f"message: {row['linkedin_message']}")
+        if only == "note":
+            feedback.append(f"Write a new connection note only. The first message stays; return it unchanged: {row['linkedin_message']}")
+        elif only == "message":
+            feedback.append(f"Write a new first message only. The connection note stays; return it unchanged: {row['linkedin_note']}")
         payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"draft_id: {did}", *feedback], limits=[
             f"Note limit: {lc.note_max_chars} characters. First-message limit: {lc.message_max_words} words; for each "
             f"paragraph: {deps.cfg.outreach.max_paragraph_words}",
             f"The email they get if LinkedIn gets no answer (say the same in fewer words; do not copy it): "
             f"subject: {row['subject']} | body: {row['body']}"]))
 
+        kept_claims = [c["label"] for c in (row.get("linkedin_claims") or []) if isinstance(c, dict)] if only else []
+
+        def final(out: LinkedInTexts) -> tuple[str, str, list[str]]:
+            """The texts as stored: with `only`, the kept text is the previous one, whatever the model returned."""
+            note = row["linkedin_note"] if only == "message" else out.note
+            message = row["linkedin_message"] if only == "note" else out.message
+            return note, message, list(dict.fromkeys([*out.claims, *kept_claims]))
+
         def semantic(out: LinkedInTexts) -> list[str]:
             errs = [] if out.draft_id == did else [f"draft_id must be {did}"]
-            return errs + check_linkedin(out.note, out.message, out.claims, check_context(d, deps.cfg, level, False), deps.cfg)
+            return errs + check_linkedin(*final(out), check_context(d, deps.cfg, level, False), deps.cfg)
 
         prompt = load_file_prompt(WORKER)
         res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=[],
                                     payload=payload, output_model=LinkedInTexts, tier=deps.cfg.outreach.model_tier,
                                     max_tokens=deps.cfg.outreach.max_tokens, prompt_version=prompt.version, semantic=semantic)
-        out: LinkedInTexts = res.output
+        note, message, claims = final(res.output)    # with `only`, the operator's kept text is never changed here
+        out = res.output.model_copy(update={"note": note, "message": message, "claims": claims})
         cited = [{"claim_id": d.usable[k].id, "label": k, "text": d.usable[k].text, "sources": d.usable[k].sources}
                  for k in dict.fromkeys(out.claims) if k in d.usable]
         with ctx.db.tx() as c:
