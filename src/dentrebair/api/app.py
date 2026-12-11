@@ -1,11 +1,13 @@
 """Operator interface (server-rendered). Long-running work happens in `dentrebair worker`, never in a request.
 
-Security: no login; the UI is for the local machine only. `dentrebair serve` binds to loopback, requests whose Host
-is not localhost are refused (blocks DNS rebinding), and every POST needs a CSRF double-submit token (blocks other
-websites from triggering actions). Every action is audited under OPERATOR_USERNAME.
+Security: without OPERATOR_PASSWORD_HASH the UI is for the local machine only: `dentrebair serve` binds to loopback
+and requests whose Host is not localhost are refused (blocks DNS rebinding). With it (D-065, Railway) every page
+needs a password login (api/auth.py) and the public hostname is also accepted. Every POST needs a CSRF
+double-submit token (blocks other websites from triggering actions). Every action is audited under OPERATOR_USERNAME.
 """
 from __future__ import annotations
 
+import os
 import re
 import secrets
 import socket
@@ -37,6 +39,7 @@ from dentrebair.execution.render import render as render_email
 from dentrebair.agents import playbook_preview
 from dentrebair.agents.llm import WorkerFailed
 from dentrebair.agents import playbooks as pbk
+from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
@@ -123,10 +126,40 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             r.repo.set_campaign_status(cid, "RUNNING", user)
         runner.start(cid)
 
+    limiter = login.LoginLimiter()
+
+    def login_conf() -> dict:
+        """D-065: login is on when OPERATOR_PASSWORD_HASH is set; the public hostname is then accepted too."""
+        if getattr(app.state, "login", None) is None:
+            st = runtime().settings
+            h = (st.operator_password_hash or "").strip()
+            names = st.public_hostname or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+            app.state.login = {"on": bool(h), "hash": h,
+                               "secret": login.session_secret(st.session_secret, h) if h else b"",
+                               "hosts": {x.strip().lower() for x in names.split(",") if x.strip()} if h else set()}
+        return app.state.login
+
+    def host_of(request: Request) -> str:
+        return (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+
+    def host_ok(request: Request) -> bool:
+        h = host_of(request)
+        return h in LOCAL_HOSTS or h in login_conf()["hosts"]
+
+    def is_https(request: Request) -> bool:
+        return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+
+    def client_of(request: Request) -> str:
+        fwd = request.headers.get("x-forwarded-for", "")
+        return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
+
+    def safe_next(path: str | None) -> str:
+        p = (path or "/").strip()
+        return p if p.startswith("/") and not p.startswith("//") and "\\" not in p and "\n" not in p else "/"
+
     def operator(request: Request) -> str:
-        """No login. Only local requests are served; the name is used for the audit trail."""
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        if host not in LOCAL_HOSTS:
+        """Local requests, or the public hostname once login is on; the name is used for the audit trail."""
+        if not host_ok(request):
             raise HTTPException(403, HOST_REFUSED)
         return runtime().settings.operator_username
 
@@ -143,9 +176,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ctx.update(request=request, csrf=token, now=datetime.now(timezone.utc),
                    phoenix=r.settings.phoenix_ui_url if phoenix_up(r.settings.phoenix_ui_url) else None,
                    emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
-                   usage_alerts=open_alerts(r.db))
+                   usage_alerts=open_alerts(r.db), login_on=login_conf()["on"])
         resp = templates.TemplateResponse(request, name, ctx)
-        resp.set_cookie("csrf", token, httponly=True, samesite="strict")
+        resp.set_cookie("csrf", token, httponly=True, samesite="strict", secure=is_https(request))
         return resp
 
     def back(url: str) -> RedirectResponse:
@@ -154,8 +187,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def error_page(request: Request, status: int, message: str) -> Response:
         """Refusals and missing pages, shown inside the app with a way back (antislop R-27). A request from a host
         that is not this machine gets plain text: the UI is never rendered for it."""
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        if message == HOST_REFUSED or host not in LOCAL_HOSTS:
+        if message == HOST_REFUSED or not host_ok(request):
             return PlainTextResponse(message, status_code=status)
         ref = request.headers.get("referer") or ""
         m = re.match(r"https?://[^/]+(/[^\s]*)$", ref)
@@ -167,6 +199,64 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except Exception:                                   # the database itself is down: say so without the shell
             return PlainTextResponse(f"{status}: {text}", status_code=status)
         resp.status_code = status
+        return resp
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        """D-065: with login on, every page but the sign-in page, static files and the health check needs a session."""
+        path = request.url.path
+        if path == "/healthz":
+            return PlainTextResponse("ok")
+        if path.startswith("/static/") or path == "/login":
+            return await call_next(request)
+        conf = login_conf()
+        if conf["on"] and not login.session_valid(conf["secret"], request.cookies.get(login.SESSION_COOKIE)):
+            if not host_ok(request):
+                return PlainTextResponse(HOST_REFUSED, status_code=403)
+            from urllib.parse import quote
+            return RedirectResponse("/login?next=" + quote(path if request.method == "GET" else "/"), status_code=303)
+        return await call_next(request)
+
+    def login_form(request: Request, nxt: str, error: str = "", status: int = 200) -> HTMLResponse:
+        token = request.cookies.get("csrf") or secrets.token_urlsafe(24)
+        resp = templates.TemplateResponse(request, "login.html", {"csrf": token, "next": safe_next(nxt), "error": error},
+                                          status_code=status)
+        resp.set_cookie("csrf", token, httponly=True, samesite="strict", secure=is_https(request))
+        return resp
+
+    @app.get("/login")
+    def login_page(request: Request, next: str = "/"):
+        if not login_conf()["on"]:
+            return back("/")
+        if not host_ok(request):
+            raise HTTPException(403, HOST_REFUSED)
+        return login_form(request, next)
+
+    @app.post("/login")
+    async def login_submit(request: Request, password: str = Form(""), next: str = Form("/"), _=Depends(csrf)):
+        conf = login_conf()
+        if not conf["on"]:
+            return back("/")
+        if not host_ok(request):
+            raise HTTPException(403, HOST_REFUSED)
+        who = client_of(request)
+        if limiter.blocked(who):
+            return login_form(request, next, "Too many wrong passwords. Wait 15 minutes and try again.", 429)
+        if not login.verify_password(password, conf["hash"]):
+            limiter.failed(who)
+            runtime().repo.audit("anonymous", "login:failed", "operator_ui", None, {"client": who[:64]})
+            return login_form(request, next, "That password is not right.", 401)
+        limiter.succeeded(who)
+        runtime().repo.audit(runtime().settings.operator_username, "login:ok", "operator_ui", None, {"client": who[:64]})
+        resp = back(safe_next(next))
+        resp.set_cookie(login.SESSION_COOKIE, login.make_session(conf["secret"]), max_age=login.SESSION_SECONDS,
+                        httponly=True, samesite="lax", secure=is_https(request))
+        return resp
+
+    @app.post("/logout")
+    async def logout(request: Request, _=Depends(csrf)):
+        resp = back("/login")
+        resp.delete_cookie(login.SESSION_COOKIE)
         return resp
 
     @app.exception_handler(StarletteHTTPException)

@@ -477,3 +477,8 @@ td.buyer { min-width: 10rem; }
 .skip-link { position: absolute; left: var(--space-sm); top: var(--space-sm); z-index: 100; padding: var(--space-xs) var(--space-sm); background: var(--color-board); color: var(--color-board-type); border-radius: var(--radius-stock); transform: translateY(-200%); }
 .skip-link:focus-visible { transform: none; }
 main:focus { outline: none; }
+/* Sign-in page (D-065). */
+.login { min-height: 100dvh; display: grid; place-items: center; padding: var(--space-lg); }
+.login-card { width: min(100%, 24rem); display: grid; gap: var(--space-sm); padding: var(--space-xl); background: var(--color-cotton); border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
+.login-card h1 { font-size: var(--text-xl); max-width: none; }
+.login-card button { width: 100%; }

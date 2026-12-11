@@ -33,6 +33,7 @@
     <p class="sending-state{{ ' is-live' if live }}">{{ "Live sending on" if live else "Live sending off (dry run)" }}</p>
     <p class="muted">Mode: {{ (env_mode or '')|replace('_', ' ')|capitalize }}</p></div>
     <p><button type="button" class="secondary theme-toggle" id="theme-toggle" aria-pressed="false" hidden>Dark mode</button></p>
+    {% if login_on %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><p><button class="secondary">Sign out</button></p></form>{% endif %}
   </div>
 </header>
 <main class="main" id="main" tabindex="-1"><div class="page">

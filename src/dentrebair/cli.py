@@ -112,6 +112,7 @@ def cmd_worker(a) -> None:
     from dentrebair.orchestrator.runner import Orchestrator
     rt = _rt()
     orch, ex, mon = Orchestrator(rt), ExecutionService(rt), MailboxMonitor(rt)
+    engine = EngineLoop(rt.db)
     last_health = 0.0
     print(f"worker started (interval {a.interval}s); Ctrl+C to stop")
     while True:
@@ -131,6 +132,8 @@ def cmd_worker(a) -> None:
                     print("campaign", c["id"], orch.run_campaign(str(c["id"]), discover_companies=not a.no_discovery))
                 for r in ex.send_due():
                     print("send", r.message_id, r.status, r.detail[:120])
+                for line in engine.tick():        # D-065: the new pipeline's tasks, and the hourly LinkedIn step
+                    print(line)
             print("poll", mon.poll(), ex.reconcile_pending())
             if rt.enrichment.asynchronous:
                 from dentrebair.execution.reachhunt_sync import sync_all
@@ -142,6 +145,40 @@ def cmd_worker(a) -> None:
         if a.once:
             break
         time.sleep(a.interval)
+
+
+class EngineLoop:
+    """D-065: the worker runs the new pipeline. Every tick: queued research tasks (budget-bounded, as with
+    `engine work`). Every engine.linkedin.send.poll_minutes (60): LinkedIn checks, email lookups and outreach (as with
+    `engine linkedin --loop`). The caller skips it under the emergency stop."""
+
+    def __init__(self, db, max_tasks: int = 25) -> None:
+        self.db, self.max_tasks, self.rt, self.last_linkedin = db, max_tasks, None, 0.0
+
+    def tick(self, now: float | None = None) -> list[str]:
+        import json
+        from dentrebair.config import get_policy
+        from dentrebair.engine import cli as ecli
+        from dentrebair.engine.config import EngineConfig
+        from dentrebair.engine.tasks import recover_stale, run_one
+        now = now or time.time()
+        out: list[str] = []
+        if self.rt is None:
+            self.rt = ecli._runtime(self.db)
+        recovered = recover_stale(self.db, self.rt.budget)
+        if recovered:
+            out.append(f"engine: recovered {len(recovered)} stale task(s)")
+        for _ in range(self.max_tasks):
+            done = run_one(self.db, self.rt.gateway, self.rt.handlers, lease_seconds=self.rt.cfg.lease_seconds)
+            if done is None:
+                break
+            out.append(f"engine task {done[0]} {done[1].value}")
+        minutes = EngineConfig.load(get_policy()).linkedin.send.poll_minutes
+        if now - self.last_linkedin >= minutes * 60:
+            self.last_linkedin = now
+            step = {"checks": ecli._linkedin_checks(self.db), "lookups": ecli._lookups(self.db), "outreach": ecli._outreach(self.db)}
+            out.append("linkedin " + json.dumps(step, default=str))
+        return out
 
 
 def run_control_tests(rt, actor: str) -> tuple[bool, str]:
@@ -261,12 +298,30 @@ def cmd_reachhunt(a) -> None:
 
 
 def cmd_serve(a) -> None:
+    """Local by default. Listening beyond this machine (Railway: --host 0.0.0.0, PORT from the environment) needs the
+    password login (D-065): OPERATOR_PASSWORD_HASH must be set."""
+    import os
     import uvicorn
     from dentrebair.api.app import create_app
-    if a.host not in ("127.0.0.1", "localhost", "::1"):
-        sys.exit("The operator UI has no login, so it only listens on this machine (use --host 127.0.0.1)")
-    _rt()
-    uvicorn.run(create_app(), host=a.host, port=a.port, log_level="info")
+    rt = _rt()
+    port = a.port or int(os.environ.get("PORT", "8000"))
+    if a.host not in ("127.0.0.1", "localhost", "::1") and not rt.settings.operator_password_hash.strip():
+        sys.exit("Set OPERATOR_PASSWORD_HASH (dentrebair hash-password) before listening beyond this machine")
+    uvicorn.run(create_app(), host=a.host, port=port, log_level="info", proxy_headers=True, forwarded_allow_ips="*")
+
+
+def cmd_hash_password(a) -> None:
+    """D-065: prompt for the operator password and print the value for OPERATOR_PASSWORD_HASH (the password itself
+    is never stored or printed)."""
+    import getpass
+    from dentrebair.api.auth import hash_password
+    pw = getpass.getpass("New operator password (12 characters or more): ")
+    if pw != getpass.getpass("Same password again: "):
+        sys.exit("The two passwords differ; nothing printed")
+    try:
+        print(hash_password(pw))
+    except ValueError as exc:
+        sys.exit(str(exc))
 
 
 def cmd_stop(a) -> None:
@@ -349,9 +404,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--actor", **actor)
     s.set_defaults(fn=cmd_reachhunt)
     s = sub.add_parser("serve", help="start the operator UI")
-    s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 on Railway (needs OPERATOR_PASSWORD_HASH)")
+    s.add_argument("--port", type=int, default=0, help="default: $PORT, else 8000")
     s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("hash-password", help="print the OPERATOR_PASSWORD_HASH value for a new operator password")
+    s.set_defaults(fn=cmd_hash_password)
     s = sub.add_parser("emergency-stop")
     s.add_argument("state", choices=["on", "off"])
     s.add_argument("--actor", **actor)
