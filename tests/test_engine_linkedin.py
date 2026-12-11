@@ -197,8 +197,8 @@ def test_the_review_page_shows_the_buyers_channel(db, policy, chosen):
     run_checks(db, chosen.rt.cfg, rh)
     assert check_for(db, chosen.oid)["route"] == "linkedin"
     page = TestClient(create_app(w.rt)).get(f"/engine/opportunities/{chosen.oid}").text
-    assert "<dt>Channel</dt><dd>LinkedIn first, then email if no answer in 4 hours" in page
-    assert "Found only if LinkedIn gets no answer" in page              # L3: the address is looked for only if needed
+    assert '<span class="point-label">Channel</span> LinkedIn first, then email if no answer in 4 hours' in page
+    assert "found only if LinkedIn gets no answer" in page              # L3: the address is looked for only if needed
     assert "LinkedIn: LinkedIn first, then email if no answer in 4 hours. Active on LinkedIn and confirmed by full name (1,000 credits)" in page
 
 

@@ -41,8 +41,13 @@ point, even after the email went, moves the conversation to LinkedIn and stops f
    - the email, as today.
    All three get the same code checks (verified claims only, numbers from claims, no review sources, no urgency or ROI
    words unless evidenced).
-3. **One approval for all three.** The opportunity page shows the note, the first message and the email. Approving
-   binds the three texts and the LinkedIn profile (one hash). The email's recipient may not be known yet; see step 6.
+3. **Two approvals: the LinkedIn DM and the email** (operator, 2026-12-11; was one approval for all three). The
+   opportunity page has a LinkedIn DM section (note and first message) and an Email section, each with a tick
+   (approve), a cross (reject, with a reason) and a regenerate icon. The LinkedIn tick binds the note and the message
+   (`linkedin_hash`); the email tick binds the email (`email_hash`). The connection request and first message need the
+   LinkedIn approval; the email needs its own when it falls due. Rejecting a part stops that channel until a new version
+   is approved, and its reason goes to the model on regenerate. "Reject this prospect" stops both channels; the contact
+   stays on record. The email's recipient may not be known yet; see step 6.
 4. **Connection request.** ReachHunt's API sends connection requests only through campaigns, and campaign text can
    only fill in `{{firstName}}` and `{{company}}`. So each approved prospect gets a small campaign of their own: a lead
    list with that one person, one `connect` step with their note, withdraw after 21 days. The app creates and starts
@@ -71,7 +76,7 @@ point, even after the email went, moves the conversation to LinkedIn and stops f
    If no address is found, the email stays unsent and the opportunity is marked "no address"; the LinkedIn request
    stays open until it is withdrawn.
 7. **Replies, on either channel.** LinkedIn replies arrive by webhook (`message.received`) and, as a safety net, by
-   polling the conversation every 15 minutes, because ReachHunt only fires that webhook for messages under 10
+   polling the conversation every hour (`engine.linkedin.send.poll_minutes`, 60; operator 2026-12-11), because ReachHunt only fires that webhook for messages under 10
    minutes old when it picks them up. The poll reads ReachHunt's stored copy of the conversation (its API returns a
    `syncedAt` time for its own last refresh from LinkedIn), so it adds no LinkedIn activity; it runs only for prospects
    inside a wait, and only during working hours. Email replies arrive through the existing mailbox monitor. For each reply the

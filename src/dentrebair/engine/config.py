@@ -158,6 +158,7 @@ class LinkedInSendConfig(StrictModel):
     work_start_hour: int = Field(ge=0, le=23)           # requests and emails only in the prospect's working hours
     work_end_hour: int = Field(ge=1, le=24)
     timezones: dict[str, str]                           # country code -> IANA zone; others use SENDING_TIMEZONE
+    poll_minutes: int = Field(ge=5, le=240)             # `engine linkedin --loop`: how often the steps run
 
 
 class LinkedInConfig(StrictModel):

@@ -204,13 +204,15 @@ def cmd_linkedin(a) -> None:
     out: dict = {}
     if a.queue_existing:
         out["queued"] = queue_existing(db, campaign_id=a.campaign)
-    if a.every:                               # L3: keep the 4-hour waits moving until stopped (Ctrl-C)
+    if a.loop:                                # L3: keep the 4-hour waits moving until stopped (Ctrl-C)
         import time
+        from dentrebair.engine.config import EngineConfig
+        minutes = max(5, a.every) if a.every else EngineConfig.load(get_policy()).linkedin.send.poll_minutes
         while True:
             out = {"at": __import__("datetime").datetime.now().isoformat(timespec="seconds"), "checks": _linkedin_checks(db),
                    "lookups": _lookups(db), "outreach": _outreach(db)}
             print(json.dumps(out, default=str), flush=True)
-            time.sleep(max(1, a.every) * 60)
+            time.sleep(minutes * 60)
     out["checks"] = _linkedin_checks(db) or "not configured (ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY)"
     if a.send:
         out["outreach"] = _outreach(db)
@@ -341,8 +343,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
                    help="queue the LinkedIn note and first message for LinkedIn-route drafts without them; then run `engine work`")
     s.add_argument("--send", action="store_true",
                    help="L3: move approved prospects on one step (request, first message on acceptance, email when no answer)")
-    s.add_argument("--every", type=int, default=0, metavar="MINUTES",
-                   help="repeat the checks, email lookups and --send every MINUTES until stopped (keeps the 4-hour waits moving)")
+    s.add_argument("--loop", action="store_true",
+                   help="repeat the checks, email lookups and --send until stopped, every engine.linkedin.send.poll_minutes (60)")
+    s.add_argument("--every", type=int, default=0, metavar="MINUTES", help="with --loop: another interval, at least 5 minutes")
     s.set_defaults(fn=cmd_linkedin)
     s = es.add_parser("status", help="campaign spend, tasks and screened companies")
     s.add_argument("--campaign")

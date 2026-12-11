@@ -9,7 +9,8 @@ numbers from them, no unevidenced urgency or return, no review sources) and thes
   * the note: at most `engine.linkedin.note_max_chars` characters (300 with Premium);
   * the message: at most `engine.linkedin.message_max_words` words, short paragraphs, a question at L1;
   * no link in either, and no image (operator, 2026-12-10).
-The texts are part of the draft: a new version, one approval and one hash for the email and both texts.
+The texts are part of the draft (one version history), but approved and rejected on their own (operator, 2026-12-11):
+`drafts.approve_linkedin`, `drafts.reject_part`; the request and first message need that approval, the email its own.
 """
 from __future__ import annotations
 
@@ -90,10 +91,9 @@ def route(db: Database, draft: dict) -> dict | None:
 
 
 def missing_problem(db: Database, draft: dict) -> str | None:
-    """A LinkedIn-route draft is approved with its note and first message, never without (one approval for all three)."""
+    """A LinkedIn-route draft without its note and first message yet (they are approved on their own)."""
     if route(db, draft) and not (draft.get("linkedin_note") and draft.get("linkedin_message")):
-        return ("the buyer takes the LinkedIn route, so the connection note and first message are approved with the email; "
-                "they are not written yet: wait for the worker, or ask for them below")
+        return "the connection note and first message are not written yet: wait for the worker, or regenerate them"
     return None
 
 
@@ -150,7 +150,10 @@ def make_handlers(deps: LinkedInTextDeps) -> dict[str, Handler]:
         except DraftError as exc:
             raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, str(exc))
         level, lc = Readiness(row["readiness"]), deps.cfg.linkedin
-        payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"draft_id: {did}"], limits=[
+        feedback = ([f"The operator rejected the previous LinkedIn texts for this reason: {row['linkedin_rejected_reason']}. "
+                     f"Write different ones that address it. Previous note: {row['linkedin_note']} | previous message: "
+                     f"{row['linkedin_message']}"] if row["linkedin_rejected_reason"] else [])
+        payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"draft_id: {did}", *feedback], limits=[
             f"Note limit: {lc.note_max_chars} characters. First-message limit: {lc.message_max_words} words; for each "
             f"paragraph: {deps.cfg.outreach.max_paragraph_words}",
             f"The email they get if LinkedIn gets no answer (say the same in fewer words; do not copy it): "

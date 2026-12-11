@@ -122,27 +122,33 @@ def test_linkedin_checks(chosen):
     assert check_linkedin("", ok_msg, ["K1"], c, cfg) == ["the LinkedIn note and first message are both needed"]
 
 
-# ---------------------------------------------------------------- one approval for all three
-def test_a_linkedin_route_draft_cannot_be_approved_without_its_texts(db, planned):
+# ---------------------------------------------------------------- separate approvals (LinkedIn DM, email)
+def test_the_linkedin_dm_cannot_be_approved_before_its_texts_exist(db, planned):
     x = planned
     give_recipient(db, x)
-    with pytest.raises(dr.DraftError, match="connection note and first message are approved with the email"):
-        dr.approve(db, x.rt.cfg, x.did, actor="operator")
+    with pytest.raises(dr.DraftError, match="not written yet"):
+        dr.approve(db, x.rt.cfg, x.did, actor="operator", part="linkedin")
+    dr.approve(db, x.rt.cfg, x.did, actor="operator")                 # the email has its own approval
+    assert draft_of(db, x.oid)["status"] == "approved" and dr.active_approval(db, x.did, "linkedin") is None
     run_texts(db, x)
-    dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    assert draft_of(db, x.oid)["status"] == "approved"
+    dr.approve(db, x.rt.cfg, x.did, actor="operator", part="linkedin")
+    d = draft_of(db, x.oid)
+    assert dr.active_approval(db, x.did, "linkedin")["content_hash"] == dr.linkedin_hash(d)
+    assert dr.active_approval(db, x.did)["content_hash"] == dr.email_hash(d)
 
 
-def test_editing_a_linkedin_text_makes_a_new_version_and_voids_the_approval(db, planned):
+def test_editing_a_linkedin_text_voids_only_the_linkedin_approval(db, planned):
     x = planned
     run_texts(db, x)
     give_recipient(db, x)
+    dr.approve(db, x.rt.cfg, x.did, actor="operator", part="linkedin")
     dr.approve(db, x.rt.cfg, x.did, actor="operator")
     d = draft_of(db, x.oid)
     res = dr.edit(db, x.rt.cfg, x.did, subject=d["subject"], body=d["body"], actor="operator",
                   linkedin_note=NOTE.replace("would like", "would be glad"))
     after = draft_of(db, x.oid)
-    assert res["version"] == d["version"] + 1 and after["status"] == "ready" and dr.active_approval(db, x.did) is None
+    assert res["version"] == d["version"] + 1 and dr.active_approval(db, x.did, "linkedin") is None
+    assert after["status"] == "approved" and dr.active_approval(db, x.did)["content_hash"] == dr.email_hash(after)
     assert after["linkedin_note"].endswith("would be glad to connect.") and after["linkedin_message"] == MESSAGE
     assert after["content_hash"] == dr.draft_hash(after) != d["content_hash"]
 
@@ -156,12 +162,16 @@ def test_an_email_edit_keeps_the_linkedin_texts(db, planned):
     assert (after["linkedin_note"], after["linkedin_message"]) == (NOTE, MESSAGE)
 
 
-def test_an_edited_note_over_the_limit_blocks_the_draft(db, planned):
+def test_an_edited_note_over_the_limit_blocks_the_linkedin_dm(db, planned):
     x = planned
     run_texts(db, x)
+    give_recipient(db, x)
     d = draft_of(db, x.oid)
-    res = dr.edit(db, x.rt.cfg, x.did, subject=d["subject"], body=d["body"], actor="operator", linkedin_note="y" * 320)
-    assert res["status"] == "blocked" and any("320 characters" in p for p in res["problems"])
+    dr.edit(db, x.rt.cfg, x.did, subject=d["subject"], body=d["body"], actor="operator", linkedin_note="y" * 320)
+    after = draft_of(db, x.oid)
+    assert any("320 characters" in p for p in dr.problems(db, x.rt.cfg, after, part="linkedin"))
+    with pytest.raises(dr.DraftError, match="320 characters"):
+        dr.approve(db, x.rt.cfg, x.did, actor="operator", part="linkedin")
 
 
 def test_the_hash_of_a_draft_without_linkedin_texts_is_unchanged():
@@ -192,7 +202,8 @@ def test_the_review_page_shows_and_edits_the_linkedin_texts(db, policy, planned)
     client = TestClient(create_app(w.rt))
     page = client.get(f"/engine/opportunities/{x.oid}").text
     assert f"Connection note <span class=\"muted\">({len(NOTE)} of 300 characters)</span>" in page
-    assert "First message, once they accept" in page and "Approval binds the LinkedIn note, the first message" in page
+    assert "First message, once they accept" in page and 'aria-label="Approve the LinkedIn DM"' in page
+    assert 'aria-label="Regenerate the LinkedIn DM"' in page and "Why reject this LinkedIn DM?" in page
     assert 'name="li_note"' in page and 'name="li_message"' in page
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     d = draft_of(db, x.oid)
@@ -203,6 +214,7 @@ def test_the_review_page_shows_and_edits_the_linkedin_texts(db, policy, planned)
     assert r.status_code == 303
     after = draft_of(db, x.oid)
     assert after["linkedin_note"].startswith("Hi Sara, I noticed quotes") and after["version"] == d["version"] + 1
-    r = client.post(f"/engine/drafts/{x.did}/action", data={"csrf": csrf, "action": "linkedin_texts"}, follow_redirects=False)
+    r = client.post(f"/engine/drafts/{x.did}/action", data={"csrf": csrf, "action": "regenerate", "part": "linkedin"},
+                    follow_redirects=False)
     assert r.status_code == 303
     assert db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE kind=%s AND status='queued'", (KIND,))["n"] == 1

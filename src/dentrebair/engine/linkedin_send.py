@@ -3,7 +3,7 @@
 For a buyer on the LinkedIn route (linkedin.py) whose note, first message and email the operator approved together
 (linkedin_texts.py, drafts.approve), `run_outreach` moves the row on, one step per run:
 
-  planned   -> approved, live sending permitted, inside the prospect's working hours, under the daily request limit:
+  planned   -> LinkedIn texts approved, live sending permitted, inside the prospect's working hours, under the daily request limit:
                a one-person ReachHunt campaign is created with the approved note, read back (the note word for word,
                exactly one person), then started -> inviting. Anything ReachHunt did not keep: the campaign is deleted
                and the email path starts.
@@ -19,8 +19,9 @@ For a buyer on the LinkedIn route (linkedin.py) whose note, first message and em
                check runs again) inside working hours -> emailed. No address found -> no_address.
 
 Nothing goes to LinkedIn or the mailbox unless live sending is permitted (LIVE_SENDING_ENABLED, the controls
-attestation, no emergency stop). Every send is bound to the operator's approval of the exact text: the approval must
-still be active and the stored texts must still hash to it.
+attestation, no emergency stop). Every send is bound to the operator's approval of the exact text. The LinkedIn DM
+(note and first message) and the email are approved separately (operator, 2026-12-11): the request and the first
+message need the LinkedIn approval, the email its own; each must still be active and match the stored text.
 """
 from __future__ import annotations
 
@@ -71,6 +72,13 @@ def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: 
                   "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
                   "WHERE l.route='linkedin' AND l.state = ANY(%s) ORDER BY l.created_at", (list(ACTIVE),))
+    for w in db.all("SELECT id, rh_campaign_id FROM engine_linkedin_outreach WHERE state='withdrawn' "
+                    "AND rh_campaign_id IS NOT NULL AND invited_at IS NULL"):
+        try:                                         # the prospect was rejected or suppressed before the request went
+            rh.client.delete_campaigns([w["rh_campaign_id"]])
+            _set(db, str(w["id"]), rh_campaign_id=None)
+        except Exception as exc:
+            stats["error"] = f"deleting a withdrawn campaign: {str(exc)[:200]}"
     for row in rows:
         try:
             step = {"planned": _planned, "inviting": _inviting, "invited": _invited, "accepted": _accepted,
@@ -126,17 +134,34 @@ def _draft(x: Ctx, row: dict) -> dict | None:
                     "ORDER BY created_at DESC LIMIT 1", (row["opportunity_id"], row["contact_id"]))
 
 
-def approved_problem(db: Database, draft: dict | None) -> str | None:
-    """Why the approved texts may not go now: the approval must be active and match the stored texts exactly."""
-    if draft is None:
-        return "no draft"
-    if draft["status"] != DraftStatus.APPROVED:
-        return "waiting for your approval of the note, the first message and the email"
-    ap = dr.active_approval(db, str(draft["id"]))
-    if ap is None or ap["content_hash"] != draft["content_hash"] or dr.draft_hash(draft) != draft["content_hash"]:
-        return "the approval no longer matches the texts; approve again"
+def linkedin_approved_problem(db: Database, draft: dict | None) -> str | None:
+    """Why the note or first message may not go now: their own approval must be active and match them exactly (the
+    LinkedIn DM and the email are approved separately, operator 2026-12-11)."""
+    if draft is None or draft["status"] == DraftStatus.REJECTED:
+        return "no draft (the prospect was rejected)"
     if not (draft["linkedin_note"] and draft["linkedin_message"]):
-        return "the LinkedIn texts are missing"
+        return "the LinkedIn note and first message to be written"
+    if draft["linkedin_rejected_reason"]:
+        return "new LinkedIn texts: you rejected these (regenerate or edit them, then approve)"
+    ap = dr.active_approval(db, str(draft["id"]), "linkedin")
+    if ap is None:
+        return "your approval of the LinkedIn note and first message"
+    if ap["content_hash"] != dr.linkedin_hash(draft) or dr.draft_hash(draft) != draft["content_hash"]:
+        return "your approval again: the LinkedIn texts changed"
+    return None
+
+
+def email_approved_problem(db: Database, draft: dict | None) -> str | None:
+    """Why the email may not go now: the email approval must be active and match it exactly."""
+    if draft is None or draft["status"] == DraftStatus.REJECTED:
+        return "no draft (the prospect was rejected)"
+    if draft["email_rejected_reason"]:
+        return "a new email: you rejected this one (regenerate or edit it, then approve)"
+    ap = dr.active_approval(db, str(draft["id"]))
+    if draft["status"] != DraftStatus.APPROVED or ap is None:
+        return "your approval of the email"
+    if ap["content_hash"] != dr.email_hash(draft) or dr.draft_hash(draft) != draft["content_hash"]:
+        return "your approval again: the email changed"
     return None
 
 
@@ -185,7 +210,7 @@ def _to_email(x: Ctx, row: dict, reason: str) -> None:
 # ---------------------------------------------------------------- the steps
 def _planned(x: Ctx, row: dict) -> None:
     draft = _draft(x, row)
-    why = approved_problem(x.db, draft)
+    why = linkedin_approved_problem(x.db, draft)
     if why:
         return _wait(x, row, why)
     if _suppressed(x, row, draft):
@@ -297,7 +322,7 @@ def _invited(x: Ctx, row: dict, *, target: dict | None = None) -> None:
 def _accepted(x: Ctx, row: dict) -> None:
     """The first message goes as soon as the acceptance is seen, at any hour (operator, 2026-12-11)."""
     draft = _draft(x, row)
-    why = approved_problem(x.db, draft)
+    why = linkedin_approved_problem(x.db, draft)
     if why:
         return _wait(x, row, why)
     if _suppressed(x, row, draft):
@@ -369,7 +394,7 @@ def _emailing(x: Ctx, row: dict) -> None:
             x.stats["no_address"] += 1
             return
         return _wait(x, row, "ReachHunt is looking for the email address")
-    why = approved_problem(x.db, draft)
+    why = email_approved_problem(x.db, draft)
     if why:
         return _wait(x, row, why)
     if not x.live:

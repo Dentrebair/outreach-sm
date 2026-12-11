@@ -353,6 +353,7 @@ engine:
       invite_timeout_hours: 48 # ReachHunt never sent the request (limits, account problem): email instead
       work_start_hour: 9       # requests and emails go 09:00-18:00 in the prospect's country; the first
       work_end_hour: 18        # message goes whenever they accept
+      poll_minutes: 60         # `dentrebair engine linkedin --loop` runs the steps this often (operator, 2026-12-11)
       timezones: {AE: Asia/Dubai, SA: Asia/Riyadh, QA: Asia/Qatar, KW: Asia/Kuwait, BH: Asia/Bahrain, OM: Asia/Muscat,
                   IN: Asia/Kolkata, GB: Europe/London}
 

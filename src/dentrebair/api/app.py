@@ -491,9 +491,12 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                    linkedin=check_for(db, oid))                                      # D-063
         ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
+            live = draft["status"] not in ("rejected", "sent")
             ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
+                       linkedin_approval=dr.active_approval(db, str(draft["id"]), "linkedin"),
                        versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
-                       checks=dr.problems(db, engine_cfg(), draft) if draft["status"] not in ("rejected", "sent") else [],
+                       checks=dr.problems(db, engine_cfg(), draft, part="email") if live else [],
+                       linkedin_checks=dr.problems(db, engine_cfg(), draft, part="linkedin") if draft["status"] != "rejected" else [],
                        recipient_problem=dr.recipient_problem(db, draft))
             ctx.update(engine_send_context(db, draft, opp))
             ctx.update(engine_email_view(draft))
@@ -639,7 +642,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
                             note: str = Form(""), page: str = Form(""), include: str = Form(""),
-                            li_note: str | None = Form(None), li_message: str | None = Form(None),
+                            li_note: str | None = Form(None), li_message: str | None = Form(None), part: str = Form("email"),
                             user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
@@ -668,9 +671,17 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 if res["needs_image"]:
                     from dentrebair.engine.images import queue_image
                     queue_image(db, engine_cfg(), did, actor=user)
-            elif action == "approve":
-                dr.approve(db, engine_cfg(), did, actor=user)
-            elif action == "reject":
+            elif action == "approve":              # the email or the LinkedIn DM, each on its own (2026-12-11)
+                dr.approve(db, engine_cfg(), did, actor=user, part=part)
+            elif action == "reject":               # one part's text, with the operator's reason
+                dr.reject_part(db, engine_cfg(), did, part, actor=user, reason=note)
+            elif action == "regenerate":           # the model writes that part again (a rejection reason guides it)
+                if part == "linkedin":
+                    from dentrebair.engine.linkedin_texts import queue_texts
+                    queue_texts(db, did, actor=user, again=True)
+                else:
+                    dr.queue_redraft(db, did, actor=user)
+            elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
             elif action == "sent_elsewhere":
                 mark_sent_elsewhere(db, engine_cfg(), did, actor=user)

@@ -625,7 +625,7 @@ def test_web_pages_render_and_bad_ids_are_404(web):
     r = client.get(f"/engine?campaign={x.cid}")
     assert r.status_code == 200 and "Opportunity 1" in r.text and "Sara Haddad" in r.text
     r = client.get(f"/engine/opportunities/{x.oid}")
-    assert r.status_code == 200 and "Approve exact version" in r.text and f"s.haddad@{DOMAIN}" in r.text
+    assert r.status_code == 200 and 'aria-label="Approve the email"' in r.text and f"s.haddad@{DOMAIN}" in r.text
     assert "Verified by the mail server" in r.text
     assert client.get("/engine/opportunities/not-a-uuid").status_code == 404
     assert client.get("/engine/opportunities/00000000-0000-0000-0000-000000000000").status_code == 404

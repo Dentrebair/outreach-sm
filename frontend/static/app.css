@@ -5,6 +5,8 @@
 /* Hallmark · dismissed 19 · "Dentrebair – email enrichment" on /contacts is the real ReachHunt list name the operator must find, quoted as data */
 /* Hallmark · waive 49b · the wrapping links are company and playbook names inside data table cells, read at 320 to 768px · operator names are data and stay whole; the tables scroll sideways and the console is used at a desk */
 /* Hallmark · waive 72 · details.card is measured with the panel closed, so its hidden body reads as a negative bottom · opened, every card pads its contents at the large spacing step */
+/* Hallmark · dismissed 48 · the inline colours on the engine review page are inside the email preview, the email's own HTML as it is sent (mail clients read only inline styles) */
+/* Hallmark · dismissed F4 · .icon-btn is an outlined cotton button (tick, cross, regenerate); only the plain button is filled */
 /* Hallmark · answered F25 · data tables keep the naming column first and scroll sideways in .table-scroll under 60rem */
 /* Hallmark · reworded "{{ c.name }} {{ c.status }} {{ c.mode }}" to "{{ c.name }}" · 63, status and mode moved into badges beside the title */
 /* Hallmark · reworded "local test – kaveri (fixture) running dry_run" to "Local test – Kaveri (fixture)" · 63, status and mode moved into badges */
@@ -24,7 +26,16 @@
   --color-warn: light-dark(oklch(49% 0.1 70), oklch(80% 0.11 78)); --color-warn-wash: light-dark(oklch(94.5% 0.035 80), oklch(28% 0.045 75));
   --color-error-wash: light-dark(oklch(94.5% 0.025 27), oklch(28% 0.05 27)); --color-success-wash: light-dark(oklch(94.5% 0.03 150), oklch(27% 0.04 150));
   --sidebar-w: 15.5rem; --content-max: 76rem; --control-h: 44px; --sheet-max: 44rem;
+  /* secondary text: darker than muted so notes and sub-lines read easily (operator, 2026-12-11) */
+  --color-quiet: light-dark(oklch(38% 0.013 42), oklch(80% 0.01 60));
 }
+
+/* Readability (operator, 2026-12-11): more air between lines and points, secondary text in a readable tone */
+body { line-height: 1.65; }
+.note, .sub, td .sub, .sheet-head dt, .stat dt, .meta dt, .page-sub, .crumb { color: var(--color-quiet); }
+.note { line-height: 1.6; }
+.sub, td .sub { line-height: 1.55; margin-top: var(--space-2xs); }
+li + li { margin-top: var(--space-2xs); }
 
 /* Shell */
 .shell { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100dvh; }
@@ -89,7 +100,7 @@ a:hover { text-decoration-color: var(--color-accent-2); }
 .nowrap { white-space: nowrap; }
 
 /* Stats: siblings parted by hairlines */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); margin-inline: 0; margin-bottom: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); margin-inline: 0; margin-bottom: 0; }
 .stat { display: grid; align-content: start; gap: var(--space-2xs); margin: 0; padding: 0 var(--space-lg); border-left: 1px solid var(--color-rule); }
 .stat:first-child { padding-left: 0; border-left: 0; }
 .stat dt { font-size: var(--text-sm); color: var(--color-muted); }
@@ -287,3 +298,40 @@ details.fold > * + * { margin-top: var(--space-md); }
   .stat:first-child { border-top: 0; padding-top: 0; }
   .sheet { padding: var(--space-lg); }
 }
+
+/* Opportunity page: one section per channel (LinkedIn DM, Email), each with approve, reject and regenerate icons */
+.part { padding-top: var(--space-lg); border-top: 1px solid var(--color-rule); }
+.part > * + * { margin-top: var(--space-md); }
+.part-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); }
+.part-head h2 { margin-right: auto; }
+.part-head .badge { order: 2; }
+.part-actions { order: 3; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-xs); }
+.part-actions form { margin: 0; }
+.icon-btn { width: var(--control-h); min-width: var(--control-h); padding: 0; background: var(--color-cotton); border-color: var(--color-rule-2); color: var(--color-ink); }
+.icon-btn:hover { background: var(--color-paper-2); border-color: var(--color-muted); }
+.icon-btn.approve { color: var(--color-success); border-color: currentColor; }
+.icon-btn.approve:hover { background: var(--color-success-wash); }
+.icon-btn.reject { color: var(--color-error); border-color: currentColor; }
+.icon-btn.reject:hover { background: var(--color-error-wash); }
+.icon { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.reject-pop { position: relative; }
+.reject-pop > summary { list-style: none; margin: 0; padding: 0; min-height: var(--control-h); display: inline-flex; align-items: center; justify-content: center; border: 1px solid; border-radius: var(--radius-stock); cursor: pointer; }
+.reject-pop > summary::-webkit-details-marker { display: none; }
+.reject-pop > summary:focus-visible, .reject-prospect > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.reject-pop[open] > summary { margin-bottom: 0; background: var(--color-error-wash); }
+.reject-form { position: absolute; right: 0; top: calc(100% + var(--space-xs)); z-index: 2; width: min(24rem, 80vw); display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); background: var(--color-cotton); box-shadow: var(--cast-stock); }
+.points { margin: 0; padding-left: var(--space-lg); max-width: 70ch; }
+.points > li { padding-left: var(--space-2xs); line-height: 1.6; }
+.points > li + li { margin-top: var(--space-xs); }
+.points > li:has(> .point-label) { list-style: none; margin-left: calc(-1 * var(--space-lg)); padding-left: 0; }
+.point-label { display: inline-block; min-width: 7.5rem; color: var(--color-quiet); font-size: var(--text-sm); }
+.points-quiet { color: var(--color-quiet); font-size: var(--text-sm); }
+.points + .points-quiet { margin-top: var(--space-md); }
+.points-bad { padding: var(--space-sm) var(--space-md) var(--space-sm) var(--space-xl); border-radius: var(--radius-card); background: var(--color-warn-wash); color: var(--color-ink); }
+.callout { max-width: 70ch; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card); line-height: 1.6; }
+.callout.ok { background: var(--color-success-wash); color: var(--color-ink); }
+.callout.bad { background: var(--color-error-wash); color: var(--color-ink); }
+.part-quiet { border-top: 0; padding-top: 0; }
+.reject-prospect > summary { color: var(--color-error); font-weight: 500; }
+.sheet-body + .sheet-body { margin-top: var(--space-sm); }
+

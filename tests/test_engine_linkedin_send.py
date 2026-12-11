@@ -112,7 +112,8 @@ def build(db, policy, x, *, live=True, keep_note=True, approve=True):
     ready_mailboxes(rt)
     attest_controls(rt)
     db.run("UPDATE engine_contacts SET is_mock=false")   # stand-ins for real people; FakeTransport sends nothing anywhere
-    if approve:
+    if approve:                                          # the LinkedIn DM and the email are approved separately
+        dr.approve(db, x.rt.cfg, x.did, actor="operator", part="linkedin")
         dr.approve(db, x.rt.cfg, x.did, actor="operator")
     rh = AccountReachHunt(CampaignClient(keep_note=keep_note))
     rh.client.imported = True                            # Sara was added to the lead list by the LinkedIn check (L1)
@@ -146,7 +147,7 @@ def test_a_linkedin_route_draft_is_approved_without_an_address(db, w):
     d = draft_of(db, w.x.oid)
     ap = dr.active_approval(db, w.x.did)
     assert d["status"] == "approved" and d["recipient"] is None and d["recipient_bound"] is False
-    assert ap["content_hash"] == d["content_hash"] == dr.draft_hash(d)
+    assert ap["content_hash"] == dr.email_hash(d) and d["content_hash"] == dr.draft_hash(d)
     assert db.one("SELECT details FROM audit_log WHERE action='engine:draft_approved' ORDER BY at DESC LIMIT 1"
                   )["details"]["recipient_found_later"] is True
 
@@ -176,7 +177,7 @@ def test_nothing_goes_to_linkedin_while_live_sending_is_off(db, policy, written)
 def test_nothing_goes_before_approval(db, policy, written):
     w = build(db, policy, written, approve=False)
     go(w, MONDAY_10_DUBAI)
-    assert "waiting for your approval" in li(db, w.x.oid)["waiting_for"] and not w.rh.client.campaigns
+    assert "your approval of the LinkedIn note" in li(db, w.x.oid)["waiting_for"] and not w.rh.client.campaigns
 
 
 def test_the_request_goes_with_the_approved_note_to_one_person(db, w):
