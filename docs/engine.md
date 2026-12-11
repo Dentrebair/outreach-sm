@@ -32,9 +32,12 @@ approved email at a time when the operator clicks, and only when live sending is
 | `sales.py` | Desire, Urgency and Trust, readiness gates (L1 to L3), ranking and FR-08 metrics. Code only, no model call. |
 | `buyers.py` | `buyer` task: company pages and one search, people checked against their sources and anchored to the company, email verification. |
 | `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search). |
+| `linkedin.py` | D-063: LinkedIn or email for each chosen buyer (people search, recent-activity filter, add, full-name check). |
+| `linkedin_texts.py` | D-063: the LinkedIn connection note and first message: `linkedin_texts` task, checks, approval with the email. |
+| `linkedin_send.py` | D-063 L3: the connection request, the first message on acceptance, the email when LinkedIn gets no answer. |
 | `drafts.py` | `draft` task, the text checks (AT-43), and review: edit, recipient, approve, reject, CSV export. |
 | `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
-| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / status`. |
+| `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / emails / linkedin / status`. |
 | `config.py`, `repo.py` | The `engine:` block of `config/default.yaml` (protected from the learning loop), and creating campaigns and companies. |
 
 ## Tables (migration 012)
@@ -223,11 +226,75 @@ draft is still written (AT-40). Tests and scripts never make SMTP checks: only t
 **ReachHunt, the third way** (D-062, `email_lookup.py`). Only when the published address and Reacher's patterns both got
 a real answer and neither was confirmed. "Could not connect to the mail server" (outbound port 25 blocked) is not an
 answer, so ReachHunt is not paid for it; run `dentrebair engine emails --retry` once Reacher can reach mail servers.
-ReachHunt's free people search must find exactly one member whose company website is the company's domain and whose
-first name matches. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
+ReachHunt's free people search (by the company's name, then its first word, then the person's name alone) must find
+exactly one member whose company website is the company's domain and whose first name matches; a first-name field
+holding only a title ("CA") passes, and the full name decides once the person is added. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
 ReachHunt searches for the email (20,000 credits if found). Only a valid address on the company's domain becomes the
 recipient, as a new draft version; an operator-entered recipient is never replaced. `dentrebair engine emails` moves
 each open lookup one step (`engine work` does too when its queue empties), at most `engine.buyers.reachhunt.max_lookups_per_day` new ones a day.
+
+**LinkedIn or email** (D-063, `linkedin.py`, migration 025; plan in `docs/plan-linkedin-outreach.md`). Choosing a buyer
+queues a check in `engine_linkedin_outreach`. The same free people search as above must find exactly one member on the
+company's domain; the same search again with ReachHunt's "posted on LinkedIn recently" filter says whether they are
+active. Active: they are added to the enrichment lead list (1,000 credits) and, once their full name matches, the
+buyer takes the LinkedIn route (`planned`). No single match, not active, a different full name, or never added: the
+email route, as today. `dentrebair engine linkedin [--queue-existing] [--send] [--loop]` moves each check one step (`engine work` does
+too), at most `engine.linkedin.max_checks_per_day` new ones a day; `--queue-existing` first queues buyers chosen before
+the check existed. The review page shows the route as "Channel".
+
+**LinkedIn texts** (D-063 L2, `linkedin_texts.py`, prompt `prompts/engine_linkedin.md`, migration 026). A buyer on the
+LinkedIn route gets a connection note and a first message (sent once they accept), written by one model call from the
+same brief and approved claims as the email. The task (`linkedin_texts`) is queued when both exist: the draft and the
+route, whichever comes last. Code checks both texts, the model's and the operator's alike, with the email's content
+rules (`content_problems`: approved claims only, numbers from them, no unevidenced urgency or return, no review
+sources) and their own: the note at most `engine.linkedin.note_max_chars` characters (300), the message at most
+`engine.linkedin.message_max_words` words in short paragraphs, a question at L1, and no link in either. They are part of
+the draft: an edit of any of the three texts is a new version. The LinkedIn DM and the email are approved separately
+(operator, 2026-12-11; migration 028 adds `engine_draft_approvals.part`): the LinkedIn approval binds `linkedin_hash`
+(note and message), the email approval binds `email_hash` (recipient when bound, subject, body, image and link when
+ticked; equal to the old hash for drafts without LinkedIn texts, so earlier approvals stay valid). An edit voids only
+the changed part's approval. Rejecting a part (`reject_part`) voids its approval and records the reason, which the
+model receives when that part is regenerated; the part cannot be approved again until a new version. Rejecting the
+prospect (`reject`) rejects the draft and withdraws its LinkedIn outreach. `dentrebair engine linkedin --texts` queues
+texts for LinkedIn-route drafts that have none. The review page has a LinkedIn DM section and an Email section, each
+with a tick (approve), a cross (reject with a reason), a regenerate icon and a send icon, then "Reject this prospect".
+Regenerate runs at once on the page (no worker needed) and asks the model for clearly different wording; the note and
+the first message each have their own regenerate icon, which keeps the other text exactly. A finished request can be
+asked again; a second click while one runs reuses it. The LinkedIn send icon runs this prospect's next LinkedIn step
+now (`run_outreach(opportunity_id=...)`: the connection request, or the first message once accepted) with every rule
+in force, and says why when nothing went (working hours, limits, live sending off). The note and the first message also have their own send icon beside their regenerate icon: the note's sends the
+connection request, the message's only once they have accepted. The email send icon is the normal
+send (a dry run while live sending is off). Both are greyed out, with the reason as their tooltip, until that part is
+approved.
+
+**LinkedIn sending** (D-063 L3, `linkedin_send.py`, migration 027). A LinkedIn-route draft may be approved before its
+address is known: the email approval then binds the email but not the recipient (`engine_drafts.recipient_bound`
+false). An address found later is attached to the approved version without a new one, only when rated valid, on the
+company's own domain and not suppressed; an address the operator types always needs a new approval. `run_outreach`
+moves each approved prospect one step per run, and only while live sending is permitted (LIVE_SENDING_ENABLED, the
+controls attestation, no emergency stop):
+- the connection request: a one-person ReachHunt campaign in the `workflow` format: a connect step with the note,
+  then an `invite_accepted` condition whose yes branch holds the approved first message (ReachHunt refuses to start a
+  campaign without a message step, verified live 2026-12-11). It is read back before it starts (the note and the
+  message word for word; the audience exactly this lead of the enrichment list) and its targets checked right after (a
+  draft campaign's audience is not counted until it starts); otherwise it is deleted and the email path starts. Texts
+  containing `{` or `}` wait (ReachHunt spin syntax). Once the request has gone, the note and message are locked (an
+  edit or regenerate is refused); rejecting the LinkedIn DM before the message goes deletes the campaign and starts
+  the email path.
+  At most `engine.linkedin.send.max_requests_per_day` (10) a day, inside the prospect's working hours (09:00-18:00 in
+  their country, `engine.linkedin.send.timezones`);
+- accepted at any time before `accept_wait_hours` (4) from the request: ReachHunt sends the approved first message on
+  acceptance, at any hour (operator, 2026-12-11); the app only watches the conversation for that message and never
+  sends it itself, so it cannot go twice. A late acceptance still gets the message from ReachHunt;
+- a reply on LinkedIn ends the email path; ReachHunt's paid email search waits while LinkedIn still has its chance
+  (`holds_email_search`) and never runs after a reply;
+- no acceptance, or no reply within `reply_wait_hours` (4) of the first message: the address (the draft's own, or a
+  ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, inside
+  working hours. No address found: `no_address`.
+`dentrebair engine linkedin --send` runs one step; `--loop` repeats the checks, lookups and sends every
+`engine.linkedin.send.poll_minutes` (60, operator 2026-12-11) so the 4-hour waits move (`engine work` runs one step when
+its queue empties). Hourly runs mean an acceptance is acted on up to an hour after ReachHunt reports it, and an email
+can go up to an hour after its wait ends. Webhooks and replies are L4.
 
 **Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
 absent or unknown. Readiness follows the evidence gates:
@@ -256,7 +323,10 @@ The email is rendered at most 600px wide with spaced paragraphs, and bare URLs b
 
 **Redraft** (D-057): `dentrebair engine redraft <draft_id>…` (or the Redraft button) queues a fresh model version; `dentrebair engine work` runs it. It becomes the next version of the same draft, keeps the recipient, voids any approval and runs every check again; a redraft that fails the checks leaves the draft as it was. Rejected and sent drafts cannot be redrafted.
 
-**Workflow image** (D-058, D-059): once a draft exists, the `image` task plans a Before -> Turn -> After story (a heading of
+**Workflow image** (D-058, D-059, D-064): the operator decides per email with the tick box "Send the workflow image with
+this email" under the draft. New drafts start unticked and get no image (`outreach.images.default_included: false`);
+ticking makes one if there is none. Unticked, the email is text only and the image and its link are not part of the
+approved content. When an image is made, the `image` task plans a Before -> Turn -> After story (a heading of
 at most 4 words, a before scene from one approved claim, 3 icon steps, an after scene, 2-3 benefit tiles, at most 28
 words). Code checks the plan: a claim's number only on the before scene as today's state, a benefit figure only if the
 proposed process states it, no review sources, a human step, the automated style only for software solutions. It fills
@@ -265,9 +335,9 @@ proposed process states it, no review sources, a human step, the automated style
 generation starts only when the company has room for it and its review). Code also fails any transcribed text that is
 not an approved string; out of OpenRouter credits stops the task at once. The plan also picks the dentrebair.com page the
 image opens (D-060: a page, case study or guide from `capabilities.yaml` about the same problem or the prospect's
-industry; no match, no link; the operator can change or remove it). A passed image becomes the
-draft's next version and is part of the approved hash; a new image voids an approval. Approval needs a reviewed image or
-the operator's "Send without an image". The worker only makes images when the CLI gives it the generator
+industry; no match, no link; the operator can change or remove it). While the box is ticked, a passed image becomes the
+draft's next version and is part of the approved hash; a new image voids an approval, and approval waits for a reviewed
+image. Ticking or unticking is a new version and voids an approval. The worker only makes images when the CLI gives it the generator
 (`dentrebair engine work` does); `dentrebair engine image <draft_id>…` queues one for existing drafts.
 
 A model draft that fails is retried, then the task fails with nothing stored. An edit that fails leaves the draft
@@ -275,8 +345,9 @@ blocked: it can be edited again but not approved.
 
 **Review** at `/engine` (ranked companies, metrics, CSV export) and `/engine/opportunities/{id}` (the draft as it
 would be sent, its checks, the review form, the assessment, the people found, and claims with their sources).
-- Approval binds the SHA-256 of recipient, subject and body.
-- An edit or a recipient change makes a new version, voids the approval and returns the opportunity to ready for
+- The email approval binds the SHA-256 of recipient, subject and body (and the image when ticked); the LinkedIn DM has
+  its own approval.
+- An edit or a recipient change makes a new version, voids the changed part's approval and returns the opportunity to ready for
   review (AT-44).
 - The operator may enter an address they know. It is stored and shown as operator-supplied, never as verified.
 - Suppression, claim validity and the verdict are rechecked at approval and at export.
@@ -540,3 +611,10 @@ and duplicates shared with the legacy pipeline, typed addresses, replies, bounce
 step on the page. The mailbox is a simulated one (`tests/helpers.py` `FakeTransport`); nothing is sent.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).
+
+## Operator pages
+
+Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_title`, `pb_objective`, `scenarios`,
+`words`, `qty`) and `api/readable.py` (`readable`: operator text as headings, points and short paragraphs). Dates are
+shown in the server's local time ("Today, 15:22", "9 Dec, 13:45"). The stylesheet link carries the file's modification
+time (`asset_v`), so a changed stylesheet is always reloaded.

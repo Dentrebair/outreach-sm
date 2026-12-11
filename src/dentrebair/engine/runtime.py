@@ -20,6 +20,8 @@ from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.gateway import ProviderGateway
 from dentrebair.engine.images import ImageDeps, queue_image
 from dentrebair.engine.images import make_handlers as image_handlers
+from dentrebair.engine.linkedin_texts import LinkedInTextDeps
+from dentrebair.engine.linkedin_texts import make_handlers as linkedin_text_handlers
 from dentrebair.engine.providers.base import Provider
 from dentrebair.engine.playbooks import PlaybookDeps, route
 from dentrebair.engine.playbooks import make_handlers as playbook_handlers
@@ -118,7 +120,8 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
     """`email`: the buyer email verifier (Reacher). Not built from Settings here: the CLI passes it explicitly
     (`email_verifier`), so tests and scripts never make SMTP checks by accident. `image`: the image generator
     (`image_generator`), passed the same way; without it no image task is queued. `reachhunt`: the ReachHunt
-    provider (`reachhunt_provider`), passed the same way; without it no ReachHunt lookup is queued (D-062)."""
+    provider (`reachhunt_provider`), passed the same way; without it no ReachHunt lookup or LinkedIn check is
+    queued (D-062, D-063)."""
     s = settings or get_settings()
     p = policy or get_policy()
     cfg = EngineConfig.load(p)
@@ -171,6 +174,7 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                              on_verified=lambda campaign, company, opp: queue_solution(db, campaign, company, opp))
     bdeps = BuyerDeps(llm=llm, budget=budget, cfg=cfg, search=search, fetcher=fetcher, email=email, today=sdeps.today,
                       reachhunt=reachhunt is not None and cfg.buyers.reachhunt.enabled,
+                      linkedin=reachhunt is not None and cfg.linkedin.enabled,
                       on_found=lambda campaign, company, opp: queue_draft(db, campaign, company, opp))
     handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
                 **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),
@@ -178,7 +182,9 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                                                  on_solved=lambda campaign, company, opp: queue_buyer(db, campaign, company, opp))),
                 **buyer_handlers(bdeps),
                 **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today,
-                                           on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True)) if image else None)),
+                                           on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True))
+                                           if image and cfg.outreach.images.default_included else None)),
+                **linkedin_text_handlers(LinkedInTextDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today)),
                 **image_handlers(ImageDeps(llm=llm, budget=budget, cfg=cfg, generate=image, logo=logo_config(p), usage=usage))}
     names = {"model": [type(llm).__name__] if llm else [], "email": [type(email).__name__] if email else [],
              "image": ["openrouter_image"] if image else [],

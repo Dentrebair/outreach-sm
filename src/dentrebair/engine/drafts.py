@@ -39,7 +39,7 @@ from dentrebair.engine.economics import numbers_in
 from dentrebair.engine.enums import DraftStatus, OpportunityReason, OpportunityState, Readiness, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.research import _company_lines, retry_note
 from dentrebair.engine.states import audit, transition_opportunity
-from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
+from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue, repeat_key
 from dentrebair.execution.suppression import is_suppressed
 from dentrebair.persistence.db import Database, J
 
@@ -102,20 +102,35 @@ def check_text(subject: str, body: str, cited: list[str], ctx: CheckContext) -> 
     n = words(body)
     if n > ctx.max_words:
         problems.append(f"body has {n} words; the limit is {ctx.max_words}")
+    problems += content_problems(f"{subject} {body}", cited, ctx, allowed_urls=ctx.proof_urls)
+    long = [words(p) for p in paragraphs(body) if words(p) > ctx.max_paragraph_words]
+    if long:
+        problems.append(f"a paragraph has {max(long)} words; write short paragraphs of at most {ctx.max_paragraph_words} "
+                        "words separated by blank lines")
+    if ctx.readiness == Readiness.L1 and "?" not in body:
+        problems.append("an L1 (validation-first) draft must put the opportunity as a question")
+    return problems
+
+
+def content_problems(text: str, cited: list[str], ctx: CheckContext, *, allowed_urls: set[str],
+                     links_allowed: bool = True) -> list[str]:
+    """The rules on what a text may say, shared by the email and the LinkedIn texts (D-063): approved claims only,
+    numbers from them, links only to `allowed_urls`, no unevidenced urgency or return, no review sources."""
+    problems = []
     unknown = [k for k in cited if k not in ctx.claims]
     if unknown:
         problems.append(f"cites {', '.join(unknown)}, which {'is' if len(unknown) == 1 else 'are'} not approved claims")
     if not [k for k in cited if k in ctx.claims]:
         problems.append("cites no approved company-specific claim")
     allowed = numbers_in(" ".join([ctx.claims[k] for k in cited if k in ctx.claims] + [ctx.proof_text]))
-    stray = sorted({format(x, "f") for x in numbers_in(f"{subject} {body}") - allowed}, key=float)
+    stray = sorted({format(x, "f") for x in numbers_in(text) - allowed}, key=float)
     if stray:
         problems.append(f"numbers not found in the cited claims or proof: {', '.join(stray)}")
-    links = [u.rstrip(".,;:!?\"'") for u in URL_RE.findall(f"{subject} {body}")]
-    bad = [u for u in links if u not in ctx.proof_urls]
+    links = [u.rstrip(".,;:!?\"'") for u in URL_RE.findall(text)]
+    bad = [u for u in links if u not in allowed_urls]
     if bad:
-        problems.append(f"links to {', '.join(bad)}, which is not the cited proof")
-    text = f"{subject} {body}"
+        problems.append(f"links to {', '.join(bad)}, which is not the cited proof" if links_allowed else
+                        f"links to {', '.join(bad)}; no links are allowed here")
     if not ctx.urgency_evidenced:
         hits = [t for t in ctx.urgency_terms if _has_term(text, t)]
         if hits:
@@ -128,26 +143,50 @@ def check_text(subject: str, body: str, cited: list[str], ctx: CheckContext) -> 
     hits = [t for t in ctx.source_terms if _has_term(text, t) and not _has_term(own, t)]
     if hits:
         problems.append(f"names a review source, rating or review count ({', '.join(hits)}); say what customers mention instead")
-    long = [words(p) for p in paragraphs(body) if words(p) > ctx.max_paragraph_words]
-    if long:
-        problems.append(f"a paragraph has {max(long)} words; write short paragraphs of at most {ctx.max_paragraph_words} "
-                        "words separated by blank lines")
-    if ctx.readiness == Readiness.L1 and "?" not in body:
-        problems.append("an L1 (validation-first) draft must put the opportunity as a question")
     return problems
 
 
 def content_hash(recipient: str | None, subject: str, body: str, image_sha256: str | None = None,
-                 image_link: str | None = None) -> str:
+                 image_link: str | None = None, linkedin: tuple[str | None, str | None] | None = None) -> str:
     """What an approval binds. Without an image the hash is the one drafts had before images existed (D-058); without a
-    link, the one images had before links (D-060)."""
+    link, the one images had before links (D-060); without LinkedIn texts, the one drafts had before them (D-063)."""
     parts = [(recipient or "").lower(), subject, body] + ([image_sha256] if image_sha256 else []) + \
         ([image_link] if image_sha256 and image_link else [])
+    if linkedin and any(linkedin):
+        parts += ["linkedin", linkedin[0] or "", linkedin[1] or ""]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
+def linkedin_texts(row: dict) -> tuple[str | None, str | None] | None:
+    note, message = row.get("linkedin_note"), row.get("linkedin_message")
+    return (note, message) if note or message else None
+
+
 def draft_hash(row: dict) -> str:
-    return content_hash(row["recipient"], row["subject"], row["body"], row.get("image_sha256"), row.get("image_link"))
+    """The whole version (email and LinkedIn texts): the draft's stored `content_hash`, checked for integrity. A
+    LinkedIn-route draft approved before its address was known binds no recipient (D-063, `recipient_bound`)."""
+    inc = bool(row.get("include_image"))
+    recipient = row["recipient"] if row.get("recipient_bound", True) else None
+    return content_hash(recipient, row["subject"], row["body"], row.get("image_sha256") if inc else None,
+                        row.get("image_link") if inc else None, linkedin_texts(row))
+
+
+def email_hash(row: dict) -> str:
+    """What an email approval binds (D-063, operator 2026-12-11: the email and the LinkedIn DM are approved separately):
+    the recipient when bound, subject, body, and the image and its link when ticked. For a draft without LinkedIn texts
+    it equals `draft_hash`, so approvals made before the split stay valid."""
+    inc = bool(row.get("include_image"))
+    recipient = row["recipient"] if row.get("recipient_bound", True) else None
+    return content_hash(recipient, row["subject"], row["body"], row.get("image_sha256") if inc else None,
+                        row.get("image_link") if inc else None)
+
+
+def linkedin_hash(row: dict) -> str | None:
+    """What a LinkedIn approval binds: the connection note and the first message."""
+    texts = linkedin_texts(row)
+    if texts is None:
+        return None
+    return hashlib.sha256(json.dumps(["linkedin", texts[0] or "", texts[1] or ""], ensure_ascii=False).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------- context shared by the task and review
@@ -234,15 +273,46 @@ FRAMING = {
 }
 
 
+def brief_lines(d: DraftInputs, today: dt.date, level: Readiness, *, head: list[str], limits: list[str]) -> list[str]:
+    """What the model is told about the company, the opportunity and the approved claims; shared by the email and the
+    LinkedIn texts (D-063). `head` comes first after the company lines (the id to echo); `limits` before the claims."""
+    item = d.assessment["trust"]["item"]
+    trust_line = ("none" if item is None else
+                  f"real proof: {d.proof['title'] or d.proof['key']} ({d.proof['url']}); figures, verbatim only: "
+                  + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
+                  f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
+    b = d.buyer
+    return _company_lines(d.company, today) + head + [
+        f"Readiness: {FRAMING[level]}",
+        f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
+        f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",
+        f"Proposed change: {d.solution['proposed_process']} | outcome: {d.solution['outcome']}",
+        f"Urgency: {d.assessment['urgency']['status']} ({d.assessment['urgency']['note'][:200]})",
+        f"Economics: {d.solution['economics']['roi']}",
+        # D-056: the qualitative (E1) value only; scenario figures (E2) are operator-only and never reach a draft
+        f"Value in plain terms (no figures): {_value_line(d.solution['economics'])}",
+        f"Trust item: {trust_line}",
+        *limits,
+        "Approved claims (cite by K label; nothing else may be stated as fact):",
+        *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]]
+
+
 def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
     def draft(ctx: TaskContext) -> dict[str, Any]:
         oid = ctx.task["scope"]["opportunity_id"]
         redraft_of = ctx.task["scope"].get("redraft_of")       # D-057: a new version of an existing draft, not a new draft
+        feedback: list[str] = []
         if redraft_of:
-            row = ctx.db.one("SELECT status FROM engine_drafts WHERE id=%s AND opportunity_id=%s", (redraft_of, oid))
+            row = ctx.db.one("SELECT status, subject, body, email_rejected_reason FROM engine_drafts WHERE id=%s AND opportunity_id=%s",
+                             (redraft_of, oid))
             if row is None or row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
                 raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS,
                                "the draft to redraft is gone, rejected or sent")
+            if row["email_rejected_reason"]:          # the operator rejected the last version: their reason guides this one
+                feedback = [f"The operator rejected the previous version for this reason: {row['email_rejected_reason']}. "
+                            f"Write a different version that addresses it."]
+            feedback.append("The operator asked for a new version: write clearly different wording (another opening and "
+                            f"angle), not a light rewording. Previous subject: {row['subject']} | previous body: {row['body']}")
         else:
             if ctx.db.one("SELECT 1 AS x FROM engine_drafts WHERE opportunity_id=%s", (oid,)):
                 return {"skipped": "the opportunity already has a draft"}
@@ -264,27 +334,9 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
         if deps.llm is None:
             raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
         level = d.readiness.level
-        item = d.assessment["trust"]["item"]
-        trust_line = ("none" if item is None else
-                      f"real proof: {d.proof['title'] or d.proof['key']} ({d.proof['url']}); figures, verbatim only: "
-                      + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
-                      f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
-        b = d.buyer
-        payload = "\n".join(_company_lines(d.company, deps.today()) + [
-            f"opportunity_id: {oid}",
-            f"Readiness: {FRAMING[level]}",
-            f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
-            f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",
-            f"Proposed change: {d.solution['proposed_process']} | outcome: {d.solution['outcome']}",
-            f"Urgency: {d.assessment['urgency']['status']} ({d.assessment['urgency']['note'][:200]})",
-            f"Economics: {d.solution['economics']['roi']}",
-            # D-056: the qualitative (E1) value only; scenario figures (E2) are operator-only and never reach a draft
-            f"Value in plain terms (no figures): {_value_line(d.solution['economics'])}",
-            f"Trust item: {trust_line}",
+        payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"opportunity_id: {oid}", *feedback], limits=[
             f"Word limit for the body: {deps.cfg.outreach.max_words}; for each paragraph: "
-            f"{deps.cfg.outreach.max_paragraph_words}",
-            "Approved claims (cite by K label; nothing else may be stated as fact):",
-            *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]])
+            f"{deps.cfg.outreach.max_paragraph_words}"]))
 
         def semantic(out: DraftOutput) -> list[str]:
             errs = [] if out.opportunity_id == oid else [f"opportunity_id must be {oid}"]
@@ -301,16 +353,20 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
         if redraft_of:
             result = replace(ctx, deps.cfg, d, out, level, res.model, res.prompt_version, notes, redraft_of)
         else:
-            result = store(ctx, d, out, level, res.model, res.prompt_version, notes)
+            result = store(ctx, d, out, level, res.model, res.prompt_version, notes,
+                           include_image=deps.cfg.outreach.images.default_included)
         if deps.on_drafted is not None:
             result["image"] = deps.on_drafted(result["draft_id"])
+        if not redraft_of:                  # D-063: a buyer already on the LinkedIn route gets the note and first message
+            from dentrebair.engine.linkedin_texts import queue_if_planned
+            result["linkedin_texts"] = queue_if_planned(ctx.db, oid)
         return result
 
     return {"draft": draft}
 
 
 def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, model: str | None, version: str | None,
-          notes: list[str]) -> dict[str, Any]:
+          notes: list[str], include_image: bool = False) -> dict[str, Any]:
     oid = str(d.opp["id"])
     recipient = d.buyer["email"] if deliverable(d.buyer) else None
     cited = _cited(d, out)
@@ -318,12 +374,12 @@ def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, 
     with ctx.db.tx() as c:
         did = str(c.execute(
             "INSERT INTO engine_drafts(opportunity_id, company_id, campaign_id, task_id, contact_id, contact_email_id, recipient, "
-            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version, include_image) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
             (oid, d.company["id"], ctx.task["campaign_id"], ctx.task["id"], d.buyer["id"] if d.buyer else None,
              d.buyer["email_id"] if recipient else None, recipient, level.value, out.subject, out.body, J(cited),
              J([d.proof] if out.proof and d.proof else []), J(out.arguments.to_json()), h, DraftStatus.READY.value, model,
-             version)).fetchone()["id"])
+             version, include_image)).fetchone()["id"])
         c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by) "
                   "VALUES (%s,1,%s,%s,%s,%s,%s)", (did, out.subject, out.body, recipient, h, "engine:draft"))
         c.execute("UPDATE engine_opportunities SET contact_pending=%s WHERE id=%s", (recipient is None, oid))
@@ -367,8 +423,8 @@ def replace(ctx: TaskContext, cfg: EngineConfig, d: DraftInputs, out: DraftOutpu
 
 
 def queue_redraft(db: Database, draft_id: str, *, actor: str) -> dict[str, Any]:
-    """Queue a fresh model draft as the next version of this draft (D-057). Once per version: asking again before the
-    worker has run returns the same task."""
+    """Queue a fresh model draft as the next version of this draft (D-057). A second click while it is queued
+    or running returns the same task; once it has finished, each click asks again."""
     with db.tx() as c:
         row = _draft(c, draft_id)
         if row["status"] == DraftStatus.REJECTED:
@@ -377,7 +433,7 @@ def queue_redraft(db: Database, draft_id: str, *, actor: str) -> dict[str, Any]:
         audit(c, actor, "engine:redraft_requested", "engine_draft", draft_id, {"version": row["version"]})
     spec = TaskSpec(campaign_id=str(row["campaign_id"]), company_id=str(row["company_id"]), stage=Stage.BUYER, kind="draft",
                     objective="Redraft the outreach email as a new version for human review",
-                    idempotency_key=f"redraft:{draft_id}:v{row['version']}",
+                    idempotency_key=repeat_key(db, f"redraft:{draft_id}:v{row['version']}"),
                     scope={"opportunity_id": str(row["opportunity_id"]), "redraft_of": draft_id})
     tid, created = enqueue(db, spec)
     return {"queued": created, "task_id": tid}
@@ -400,9 +456,13 @@ def _frozen(c, row: dict) -> None:
         raise DraftError("a send of this draft is still being confirmed; wait for the Sent-folder check")
 
 
-def problems(db: Database, cfg: EngineConfig, draft: dict) -> list[str]:
-    """Every check on the draft as it stands now: the text, its claims (still approved?), the opportunity, the recipient."""
+def problems(db: Database, cfg: EngineConfig, draft: dict, part: str | None = None) -> list[str]:
+    """Every check on the draft as it stands now: the text, its claims (still approved?), the opportunity, the recipient.
+    `part`: 'email' or 'linkedin' for one part's checks only (they are approved separately); None for both."""
     d = gather(db, cfg, str(draft["opportunity_id"]))
+    from dentrebair.engine.linkedin_texts import problems as linkedin_problems     # D-063: the note and first message
+    if part == "linkedin":
+        return linkedin_problems(db, cfg, draft, d)
     labels = [c["label"] for c in draft["claims"]]
     out = check_text(draft["subject"], draft["body"], labels,
                      check_context(d, cfg, Readiness(draft["readiness"]), bool(draft["proof"])))
@@ -411,44 +471,82 @@ def problems(db: Database, cfg: EngineConfig, draft: dict) -> list[str]:
         out.append(f"claims no longer approved: {', '.join(gone)}")
     if d.opp["verdict"] not in sales.VERIFIED:
         out.append(f"the opportunity's verdict is now {d.opp['verdict']}")
-    return out
+    return out if part == "email" else out + linkedin_problems(db, cfg, draft, d)
 
 
 def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[str]]:
+    """The draft's status is the email's (the LinkedIn texts have their own approval and checks): blocked by a failing
+    check, approved while its email approval still matches, otherwise ready."""
     row = _draft(c, did)
-    found = problems(db, cfg, row)
+    found = problems(db, cfg, row, part="email")
     if row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):      # final: the checks are reported, the status kept
         return row["status"], found
-    status = DraftStatus.BLOCKED if found else DraftStatus.READY
+    ap = c.execute("SELECT content_hash FROM engine_draft_approvals WHERE draft_id=%s AND part='email' AND status='active'",
+                   (did,)).fetchone()
+    still = row["status"] == DraftStatus.APPROVED and ap is not None and ap["content_hash"] == email_hash(row)
+    status = DraftStatus.BLOCKED if found else DraftStatus.APPROVED if still else DraftStatus.READY
     c.execute("UPDATE engine_drafts SET status=%s, problems=%s, updated_at=now() WHERE id=%s", (status.value, J(found), did))
     return status.value, found
 
 
+def linkedin_locked(c, row: dict) -> bool:
+    """Once the connection request's campaign has started, ReachHunt holds the note and first message as approved."""
+    r = c.execute("SELECT inviting_at FROM engine_linkedin_outreach WHERE opportunity_id=%s", (row["opportunity_id"],)).fetchone()
+    return bool(r and r["inviting_at"])
+
+
 def _new_version(c, row: dict, *, subject: str, body: str, recipient: str | None, email_id: str | None, actor: str, why: str,
-                 image: tuple[str, str, str | None] | None = None) -> int:
-    """`image`: (image id, sha256, link) to attach; by default the draft keeps its current image and link."""
+                 image: tuple[str, str, str | None] | None = None,
+                 linkedin: tuple[str | None, str | None] | None = None, include_image: bool | None = None) -> int:
+    """`image`: (image id, sha256, link) to attach; by default the draft keeps its current image and link. The image and
+    its link are part of the email (and the hash) only while the image box is ticked (`include_image`, by default the
+    draft's own). `linkedin`: (note, first message) to set (D-063); by default the draft keeps its own.
+    Only the part that changed loses its approval: a new email voids the email approval, new LinkedIn texts the
+    LinkedIn one (operator, 2026-12-11), and a part's rejection is cleared by a new version of that part."""
     image_id, image_sha, link = image if image else (row.get("image_id"), row.get("image_sha256"), row.get("image_link"))
-    h = content_hash(recipient, subject, body, image_sha, link)
-    if h == row["content_hash"]:
+    note, message = linkedin if linkedin is not None else (row.get("linkedin_note"), row.get("linkedin_message"))
+    inc = bool(row.get("include_image")) if include_image is None else include_image
+    new = {**row, "subject": subject, "body": body, "recipient": recipient, "image_sha256": image_sha, "image_link": link,
+           "include_image": inc, "linkedin_note": note, "linkedin_message": message}
+    email_changed = email_hash(new) != email_hash(row)
+    li_changed = (note, message) != (row.get("linkedin_note"), row.get("linkedin_message"))
+    if li_changed and linkedin_locked(c, row):
+        raise DraftError("the connection request has gone and ReachHunt's campaign holds this note and first message, "
+                         "so they cannot change now; reject the LinkedIn DM to stop the campaign")
+    if not email_changed and not li_changed:
+        if image and (str(image_id), image_sha, link) != (str(row.get("image_id")), row.get("image_sha256"), row.get("image_link")):
+            c.execute("UPDATE engine_drafts SET image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
+                      (image_id, image_sha, link, row["id"]))      # not in the email while unticked: no new version
         return row["version"]
+    bound = True if email_changed else row.get("recipient_bound", True)
+    new["recipient_bound"] = bound
+    h = draft_hash(new)
     v = row["version"] + 1
-    c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND status='active'",
-              (f"{why}: version {v} by {actor}", row["id"]))
+    parts = (["email"] if email_changed else []) + (["linkedin"] if li_changed else [])
+    c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s "
+              "AND status='active' AND part = ANY(%s)", (f"{why}: version {v} by {actor}", row["id"], parts))
     c.execute("UPDATE engine_drafts SET subject=%s, body=%s, recipient=%s, contact_email_id=%s, content_hash=%s, version=%s, "
-              "image_id=%s, image_sha256=%s, image_link=%s, updated_at=now() WHERE id=%s",
-              (subject, body, recipient, email_id, h, v, image_id, image_sha, link, row["id"]))
+              "image_id=%s, image_sha256=%s, image_link=%s, include_image=%s, linkedin_note=%s, linkedin_message=%s, "
+              "recipient_bound=%s, email_rejected_reason=CASE WHEN %s THEN NULL ELSE email_rejected_reason END, "
+              "linkedin_rejected_reason=CASE WHEN %s THEN NULL ELSE linkedin_rejected_reason END, updated_at=now() WHERE id=%s",
+              (subject, body, recipient, email_id, h, v, image_id, image_sha, link, inc, note, message, bound,
+               email_changed, li_changed, row["id"]))
     c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by, "
-              "image_sha256, image_link) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-              (row["id"], v, subject, body, recipient, h, actor, image_sha, link))
-    opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
-    if opp["state"] == OpportunityState.APPROVED:
-        transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
-    audit(c, actor, f"engine:draft_{why}", "engine_draft", str(row["id"]), {"version": v, "hash": h})
+              "image_sha256, image_link, include_image, linkedin_note, linkedin_message) "
+              "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+              (row["id"], v, subject, body, recipient, h, actor, image_sha, link, inc, note, message))
+    if email_changed:
+        opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
+        if opp["state"] == OpportunityState.APPROVED:
+            transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
+    audit(c, actor, f"engine:draft_{why}", "engine_draft", str(row["id"]), {"version": v, "hash": h, "parts": parts})
     return v
 
 
-def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: str, actor: str) -> dict:
-    """AT-44: a new version; any approval is void; the checks run again on the new text."""
+def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: str, actor: str,
+         linkedin_note: str | None = None, linkedin_message: str | None = None) -> dict:
+    """AT-44: a new version; any approval is void; the checks run again on the new text. The LinkedIn note and first
+    message (D-063) are edited with the email when given; None keeps them as they are."""
     subject, body = subject.strip(), body.strip()
     if not subject or not body:
         raise DraftError("subject and body are required")
@@ -457,8 +555,13 @@ def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: 
         if row["status"] == DraftStatus.REJECTED:
             raise DraftError("a rejected draft cannot be edited")
         _frozen(c, row)
+        linkedin = None
+        if linkedin_note is not None or linkedin_message is not None:
+            note = (linkedin_note if linkedin_note is not None else row["linkedin_note"] or "").strip() or None
+            message = (linkedin_message if linkedin_message is not None else row["linkedin_message"] or "").strip() or None
+            linkedin = (note, message)
         v = _new_version(c, row, subject=subject, body=body, recipient=row["recipient"], email_id=row["contact_email_id"],
-                         actor=actor, why="edited")
+                         actor=actor, why="edited", linkedin=linkedin)
     with db.tx() as c:
         status, found = _recheck(c, db, cfg, draft_id)
     return {"version": v, "status": status, "problems": found}
@@ -482,6 +585,9 @@ def set_recipient(db: Database, cfg: EngineConfig, draft_id: str, *, email: str,
         em = c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, note) VALUES (%s,%s,'NOT_VERIFIED','operator',%s) "
                        "ON CONFLICT (contact_id, email) DO UPDATE SET source='operator' RETURNING id",
                        (row["contact_id"], email, f"entered by {actor}")).fetchone()
+        if not row["recipient_bound"]:       # D-063: a typed address is always approved again
+            c.execute("UPDATE engine_drafts SET recipient_bound=true WHERE id=%s", (draft_id,))
+            row = {**row, "recipient_bound": True}
         v = _new_version(c, row, subject=row["subject"], body=row["body"], recipient=email, email_id=str(em["id"]), actor=actor,
                          why="recipient")
         c.execute("UPDATE engine_opportunities SET contact_pending=false WHERE id=%s", (row["opportunity_id"],))
@@ -494,13 +600,17 @@ def use_found_email(db: Database, cfg: EngineConfig, opportunity_id: str, contac
                     actor: str) -> bool:
     """D-062: an address found later (ReachHunt) and rated valid becomes the draft's recipient as a new version. Nothing
     changes when the draft was sent or rejected, is for another person, or already has a recipient (the operator's
-    choice stays). Without a draft yet, the draft task picks the address up itself."""
+    choice stays). Without a draft yet, the draft task picks the address up itself.
+    D-063: a LinkedIn-route draft approved without an address keeps its approval: the address is attached to the
+    approved version, and only when it is rated valid, on the company's domain and not suppressed."""
     with db.tx() as c:
         c.execute("UPDATE engine_opportunities SET contact_pending=false, updated_at=now() WHERE id=%s", (opportunity_id,))
         row = c.execute("SELECT * FROM engine_drafts WHERE opportunity_id=%s FOR UPDATE", (opportunity_id,)).fetchone()
         if row is None or row["recipient"] or str(row["contact_id"]) != contact_id or \
                 row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
             return False
+        if row["status"] == DraftStatus.APPROVED and not row["recipient_bound"]:
+            return _attach_after_approval(c, db, row, email_id, email, actor=actor)
         _new_version(c, row, subject=row["subject"], body=row["body"], recipient=email, email_id=email_id, actor=actor,
                      why="recipient_found")
     with db.tx() as c:
@@ -508,12 +618,49 @@ def use_found_email(db: Database, cfg: EngineConfig, opportunity_id: str, contac
     return True
 
 
+def _attach_after_approval(c, db: Database, row: dict, email_id: str, email: str, *, actor: str) -> bool:
+    """D-063 step 6: the address joins the approved version without a new one. The approval bound the texts, not the
+    recipient, so only an address that is rated valid, on the company's own domain and not suppressed is used."""
+    em = c.execute("SELECT * FROM engine_contact_emails WHERE id=%s", (email_id,)).fetchone()
+    co = c.execute("SELECT canonical_domain FROM engine_companies WHERE id=%s", (row["company_id"],)).fetchone()
+    domain = (co or {}).get("canonical_domain")
+    if em is None or em["email"] != email or em["status"] != "VALID" or not domain or email.split("@")[-1] != domain \
+            or is_suppressed(db, email=email):
+        audit(c, actor, "engine:recipient_not_attached", "engine_draft", str(row["id"]),
+              {"email": email, "reason": "not rated valid, not on the company's domain, or suppressed"})
+        return False
+    c.execute("UPDATE engine_drafts SET recipient=%s, contact_email_id=%s, updated_at=now() WHERE id=%s",
+              (email, email_id, row["id"]))
+    audit(c, actor, "engine:recipient_attached_after_approval", "engine_draft", str(row["id"]),
+          {"email": email, "version": row["version"], "hash": row["content_hash"]})
+    return True
+
+
 def image_problem(cfg: EngineConfig, draft: dict) -> str | None:
-    """D-058: with images required, an email is approved with a reviewed image or the operator's choice to send without."""
-    im = cfg.outreach.images
-    if im.enabled and im.required and not draft.get("image_sha256") and not draft.get("image_waived"):
-        return "no reviewed image yet: wait for it, regenerate it, or choose to send without an image"
+    """An email goes with its image only when the operator ticked the box (2026-12-10); a ticked box needs a reviewed image."""
+    if draft.get("include_image") and not draft.get("image_sha256"):
+        return "the image box is ticked but no reviewed image is ready: wait for it, regenerate it, or untick the box"
     return None
+
+
+def set_include_image(db: Database, cfg: EngineConfig, draft_id: str, include: bool, *, actor: str) -> dict:
+    """The operator's tick box: send the workflow image with this email or not. It changes the email, so it is a new
+    version and voids an approval, like an edit (when an image is attached)."""
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("the draft was rejected")
+        _frozen(c, row)
+        if bool(row["include_image"]) == include:
+            return {"version": row["version"], "changed": False, "needs_image": include and not row["image_sha256"]}
+        c.execute("UPDATE engine_drafts SET include_image=%s WHERE id=%s", (include, draft_id))
+        v = _new_version(c, row, subject=row["subject"], body=row["body"], recipient=row["recipient"],
+                         email_id=row["contact_email_id"], actor=actor, why="image_ticked" if include else "image_unticked",
+                         include_image=include)
+        audit(c, actor, "engine:image_included" if include else "engine:image_excluded", "engine_draft", draft_id, {"version": v})
+    with db.tx() as c:
+        status, found = _recheck(c, db, cfg, draft_id)
+    return {"version": v, "changed": True, "status": status, "needs_image": include and not row["image_sha256"]}
 
 
 def recipient_problem(db: Database, draft: dict) -> str | None:
@@ -527,8 +674,15 @@ def recipient_problem(db: Database, draft: dict) -> str | None:
     return None
 
 
-def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> str:
-    """Binds this exact version (recipient, subject, body). Everything is rechecked first."""
+def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part: str = "email") -> str:
+    """Binds this exact version of one part. `email` (the default): recipient, subject, body, and the image when ticked;
+    everything is rechecked first. D-063: a draft whose buyer is on the LinkedIn route may be approved before an
+    address is known; the approval then binds the email text, and an address found later is attached under
+    `_attach_after_approval`'s rule. `linkedin`: the connection note and first message (`approve_linkedin`)."""
+    if part == "linkedin":
+        return approve_linkedin(db, cfg, draft_id, actor=actor)
+    if part != "email":
+        raise DraftError("unknown part to approve")
     with db.tx() as c:
         status, found = _recheck(c, db, cfg, draft_id)
     with db.tx() as c:
@@ -536,9 +690,13 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> st
         if row["status"] == DraftStatus.REJECTED:
             raise DraftError("the draft was rejected")
         _frozen(c, row)
+        if row["email_rejected_reason"]:
+            raise DraftError(f"you rejected this email ({row['email_rejected_reason']}); edit or regenerate it first")
         if found:
             raise DraftError("blocked: " + "; ".join(found))
-        why = recipient_problem(db, row)
+        from dentrebair.engine.linkedin_texts import route
+        unbound = not row["recipient"] and route(db, row) is not None
+        why = None if unbound else recipient_problem(db, row)
         if why:
             raise DraftError(why)
         if draft_hash(row) != row["content_hash"]:
@@ -549,15 +707,72 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> st
         opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
         if opp["state"] != OpportunityState.READY_FOR_REVIEW:
             raise DraftError(f"the opportunity is {opp['state']}, not ready for review")
+        h = email_hash({**row, "recipient_bound": not unbound})
         c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason='superseded' WHERE draft_id=%s "
-                  "AND status='active'", (draft_id,))
-        aid = str(c.execute("INSERT INTO engine_draft_approvals(draft_id, content_hash, approved_by) VALUES (%s,%s,%s) RETURNING id",
-                            (draft_id, row["content_hash"], actor)).fetchone()["id"])
-        c.execute("UPDATE engine_drafts SET status='approved', updated_at=now() WHERE id=%s", (draft_id,))
+                  "AND part='email' AND status='active'", (draft_id,))
+        aid = str(c.execute("INSERT INTO engine_draft_approvals(draft_id, part, content_hash, approved_by) "
+                            "VALUES (%s,'email',%s,%s) RETURNING id", (draft_id, h, actor)).fetchone()["id"])
+        c.execute("UPDATE engine_drafts SET status='approved', recipient_bound=%s, updated_at=now() WHERE id=%s",
+                  (not unbound, draft_id))
         transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.APPROVED, actor=actor)
-        audit(c, actor, "engine:draft_approved", "engine_draft", draft_id, {"hash": row["content_hash"], "version": row["version"],
-                                                                           "recipient": row["recipient"]})
+        audit(c, actor, "engine:draft_approved", "engine_draft", draft_id, {"hash": h, "version": row["version"],
+                                                                           "recipient": row["recipient"],
+                                                                           "recipient_found_later": unbound})
     return aid
+
+
+def approve_linkedin(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> str:
+    """D-063 (operator, 2026-12-11): the connection note and first message, approved on their own. The connection
+    request and the first message need this approval; the email needs its own."""
+    from dentrebair.engine.linkedin_texts import problems as linkedin_problems, route
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("the draft was rejected")
+        if route(db, row) is None:
+            raise DraftError("the buyer is not on the LinkedIn route")
+        if not (row["linkedin_note"] and row["linkedin_message"]):
+            raise DraftError("the connection note and first message are not written yet")
+        if row["linkedin_rejected_reason"]:
+            raise DraftError(f"you rejected these LinkedIn texts ({row['linkedin_rejected_reason']}); edit or regenerate them first")
+        if draft_hash(row) != row["content_hash"]:
+            raise DraftError("stored content does not match its hash; reload and review again")
+        found = linkedin_problems(db, cfg, row, gather(db, cfg, str(row["opportunity_id"])))
+        if found:
+            raise DraftError("blocked: " + "; ".join(found))
+        h = linkedin_hash(row)
+        c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason='superseded' WHERE draft_id=%s "
+                  "AND part='linkedin' AND status='active'", (draft_id,))
+        aid = str(c.execute("INSERT INTO engine_draft_approvals(draft_id, part, content_hash, approved_by) "
+                            "VALUES (%s,'linkedin',%s,%s) RETURNING id", (draft_id, h, actor)).fetchone()["id"])
+        audit(c, actor, "engine:linkedin_approved", "engine_draft", draft_id, {"hash": h, "version": row["version"]})
+    return aid
+
+
+def reject_part(db: Database, cfg: EngineConfig, draft_id: str, part: str, *, actor: str, reason: str) -> None:
+    """Reject one part's text with a reason (operator, 2026-12-11): its approval is void, nothing goes on that channel,
+    and it cannot be approved again until a new version of it (edited, or regenerated with the reason given to the
+    model). The prospect and the other part stay as they are."""
+    if part not in ("email", "linkedin"):
+        raise DraftError("unknown part to reject")
+    reason = (reason or "").strip()[:500] or "rejected by the operator"
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] == DraftStatus.REJECTED:
+            raise DraftError("the draft was rejected")
+        if part == "email":
+            _frozen(c, row)
+        c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason=%s WHERE draft_id=%s AND part=%s "
+                  "AND status='active'", (f"{part} rejected by {actor}", draft_id, part))
+        c.execute(f"UPDATE engine_drafts SET {part}_rejected_reason=%s, updated_at=now() WHERE id=%s", (reason, draft_id))
+        if part == "email":
+            c.execute("UPDATE engine_drafts SET status='ready' WHERE id=%s AND status='approved'", (draft_id,))
+            opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
+            if opp["state"] == OpportunityState.APPROVED:
+                transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.READY_FOR_REVIEW, actor=actor)
+        audit(c, actor, f"engine:{part}_rejected", "engine_draft", draft_id, {"reason": reason, "version": row["version"]})
+    with db.tx() as c:
+        _recheck(c, db, cfg, draft_id)
 
 
 def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
@@ -571,11 +786,14 @@ def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
         if opp["state"] in (OpportunityState.READY_FOR_REVIEW, OpportunityState.APPROVED):
             transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.REJECTED, actor=actor,
                                    reason=OpportunityReason.OPERATOR_REJECTED)
+        c.execute("UPDATE engine_linkedin_outreach SET state='withdrawn', waiting_for=NULL, updated_at=now() "
+                  "WHERE opportunity_id=%s AND state IN ('queued','adding','planned','inviting','invited','accepted','messaged','emailing')",
+                  (row["opportunity_id"],))     # D-063: nothing more on LinkedIn either; the contact stays on record
         audit(c, actor, "engine:draft_rejected", "engine_draft", draft_id, {"reason": reason[:500]})
 
 
-def active_approval(db: Database, draft_id: str) -> dict | None:
-    return db.one("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND status='active'", (draft_id,))
+def active_approval(db: Database, draft_id: str, part: str = "email") -> dict | None:
+    return db.one("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND part=%s AND status='active'", (draft_id, part))
 
 
 def cell(value: Any) -> str:
@@ -599,11 +817,11 @@ def export(db: Database, cfg: EngineConfig, campaign_id: str, *, actor: str) -> 
                      "WHERE d.campaign_id=%s AND d.status='approved' ORDER BY co.name", (campaign_id,)):
         ap = active_approval(db, str(dr["id"]))
         why = None
-        if ap is None or ap["content_hash"] != dr["content_hash"] or \
+        if ap is None or ap["content_hash"] != email_hash(dr) or \
                 draft_hash(dr) != dr["content_hash"]:
             why = "no approval for the current content"
         else:
-            why = recipient_problem(db, dr) or ("; ".join(problems(db, cfg, dr)) or None)
+            why = recipient_problem(db, dr) or ("; ".join(problems(db, cfg, dr, part="email")) or None)
         if why:
             excluded.append({"company": dr["company"], "draft_id": str(dr["id"]), "reason": why})
             continue

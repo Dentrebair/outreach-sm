@@ -147,6 +147,29 @@ class ReachHuntLookupConfig(StrictModel):
     credits_per_email: int = Field(ge=0)             # ReachHunt docs: 20,000 per email found
 
 
+class LinkedInSendConfig(StrictModel):
+    """D-063 (L3): the connection request, the first message and the email when LinkedIn gets no answer."""
+    enabled: bool
+    accept_wait_hours: float = Field(gt=0, le=72)       # from the request being sent; accepted before: first message at once
+    reply_wait_hours: float = Field(gt=0, le=72)        # from the first message
+    max_requests_per_day: int = Field(ge=0, le=25)      # connection requests started per day
+    withdraw_after_days: int = Field(ge=7, le=60)       # ReachHunt withdraws a request nobody accepted
+    invite_timeout_hours: float = Field(gt=0, le=168)   # ReachHunt never sent the request: email instead
+    work_start_hour: int = Field(ge=0, le=23)           # requests and emails only in the prospect's working hours
+    work_end_hour: int = Field(ge=1, le=24)
+    timezones: dict[str, str]                           # country code -> IANA zone; others use SENDING_TIMEZONE
+    poll_minutes: int = Field(ge=5, le=240)             # `engine linkedin --loop`: how often the steps run
+
+
+class LinkedInConfig(StrictModel):
+    """D-063: LinkedIn first for buyers who are active there; email only when LinkedIn gets no answer."""
+    enabled: bool
+    max_checks_per_day: int = Field(ge=0, le=100)    # buyers checked per day (adding a lead costs credits)
+    note_max_chars: int = Field(ge=50, le=300)       # LinkedIn's limit for a connection note with Premium is 300
+    message_max_words: int = Field(ge=20, le=200)    # the first LinkedIn message, sent once the request is accepted
+    send: LinkedInSendConfig
+
+
 class BuyersConfig(StrictModel):
     model_tier: str
     max_tokens: int = Field(ge=500)
@@ -169,7 +192,7 @@ class RankingConfig(StrictModel):
 class ImagesConfig(StrictModel):
     """D-058: the workflow image generated for each draft (D-016 stage 1: vision review plus operator approval)."""
     enabled: bool
-    required: bool                                 # approval needs a passed image, or the operator's choice to send without
+    default_included: bool                         # a new draft's image box starts ticked (and its image is made at once)
     max_attempts: int = Field(ge=1, le=4)          # generations per image task
     max_per_draft: int = Field(ge=1, le=20)        # all generations for one draft, regenerations included
     cost_estimate_usd: float = Field(gt=0, le=1)   # reserved per generation; settled at the provider's reported cost
@@ -216,6 +239,7 @@ class EngineConfig(StrictModel):
     verification: VerificationConfig
     solutions: SolutionsConfig
     buyers: BuyersConfig
+    linkedin: LinkedInConfig
     outreach: OutreachConfig
     sending: SendingConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative

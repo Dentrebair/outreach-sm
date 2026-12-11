@@ -100,17 +100,17 @@ class FakeVerifier:
 def outreach(db, make):
     """Research -> verify -> solution -> buyer -> draft, every model scripted. Returns the runtime and ids."""
     def _go(*, sol=None, verify=None, people=None, draft=None, pages=None, email=None, scores=ELIGIBLE, until=None,
-            implementation_cost=None, reachhunt=False):
+            implementation_cost=None, reachhunt=False, linkedin=False):
         fetcher = FakeFetcher({TEAM_URL: TEAM} if pages is None else pages)
         rt, cid, co, llm = make(research=research_with((scores, [])), fetcher=fetcher)
         llm.responses.update({"engine_verification": verify or verifier(), "engine_solution": sol or solution(),
                               "engine_buyers": people or buyers(OMAR, SARA), "engine_draft": draft or drafter()})
         if implementation_cost:
             rt.cfg.solutions.implementation_cost_usd = implementation_cost
-        if email is not None or reachhunt:
+        if email is not None or reachhunt or linkedin:
             rt.handlers.update(buyer_handlers(BuyerDeps(
                 llm=llm, budget=rt.budget, cfg=rt.cfg, search=[], fetcher=fetcher, email=email, today=lambda: TODAY,
-                reachhunt=reachhunt, on_found=lambda c, k, o: queue_draft(db, c, k, o))))
+                reachhunt=reachhunt, linkedin=linkedin, on_found=lambda c, k, o: queue_draft(db, c, k, o))))
         run_research(db, rt, cid, co)
         tasks = {}
         while (t := work(db, rt)) is not None:
@@ -625,7 +625,7 @@ def test_web_pages_render_and_bad_ids_are_404(web):
     r = client.get(f"/engine?campaign={x.cid}")
     assert r.status_code == 200 and "Opportunity 1" in r.text and "Sara Haddad" in r.text
     r = client.get(f"/engine/opportunities/{x.oid}")
-    assert r.status_code == 200 and "Approve exact version" in r.text and f"s.haddad@{DOMAIN}" in r.text
+    assert r.status_code == 200 and 'aria-label="Approve the email"' in r.text and f"s.haddad@{DOMAIN}" in r.text
     assert "Verified by the mail server" in r.text
     assert client.get("/engine/opportunities/not-a-uuid").status_code == 404
     assert client.get("/engine/opportunities/00000000-0000-0000-0000-000000000000").status_code == 404

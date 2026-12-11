@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Dentrebair</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600&display=swap">
+<link rel="icon" href="/static/favicon.ico" sizes="any"><link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css?v={{ asset_v() }}"></head>
+<body>
+<main class="login" id="main">
+  <form method="post" action="/login" class="login-card">
+    <h1>dentrebair</h1>
+    <p class="muted">Sign in to the operator console.</p>
+    {% if error %}<p class="callout bad" role="alert">{{ error }}</p>{% endif %}
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ next }}">
+    <label for="password">Password</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" required autofocus>
+    <p><button type="submit">Sign in</button></p>
+  </form>
+</main>
+</body></html>

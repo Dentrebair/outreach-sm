@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block title %}{{ pb.name }}{% endblock %}
 {% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
-{% macro section(title, text) %}<h3>{{ title }}</h3>{% if text %}<pre>{{ text }}</pre>{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}{% endmacro %}
+{% macro section(title, text) %}<section class="pb-section"><h3>{{ title }}</h3>{% if text %}{{ text|readable }}{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}</section>{% endmacro %}
 {% block content %}
 <header class="page-head"><div><p class="crumb"><a href="/playbooks">Playbooks</a></p><h1>{{ pb.name }}</h1>
 <p class="page-sub"><span class="badge {{ 'b-ok' if pb.status == 'ACTIVE' else 'b-warn' }}">{{ pb.status|capitalize }}</span><span>v{{ v.version }}</span></p></div></header>
@@ -9,14 +9,15 @@
 {% if pending %}<div class="banner warn">A new version is waiting for your review. <a href="/playbooks/drafts/{{ pending.id }}">Review it</a></div>{% endif %}
 
 <h2>Current version (v{{ v.version }})</h2>
-<div class="card">
-{% if v.operator_instructions %}<b>Your instruction</b><pre>{{ v.operator_instructions }}</pre>{% endif %}
-<h3>When to use</h3><pre>{{ v.when_to_use }}</pre>
-{{ section('Automation scope', v.scope_instructions) }}
-{{ section('Email', v.email_instructions) }}
-{{ section('Image', v.image_instructions) }}
-{{ section('Research focus', v.research_focus) }}
-<h3>Email length</h3><p>{{ (v.email_min_words ~ ' to ' ~ v.email_max_words ~ ' words') if v.email_min_words else 'Default (' ~ words ~ ' words)' }}</p>
+<nav class="toc" aria-label="On this page"><a href="#pb-instruction">Your instruction</a><a href="#pb-when">When to use</a><a href="#pb-scope">Automation scope</a><a href="#pb-email">Email</a><a href="#pb-image">Image</a><a href="#pb-research">Research focus</a></nav>
+<div class="card pb-sections">
+{% if v.operator_instructions %}<section class="pb-section" id="pb-instruction"><h3>Your instruction</h3>{{ v.operator_instructions|readable }}</section>{% endif %}
+<section class="pb-section" id="pb-when"><h3>When to use</h3>{{ v.when_to_use|readable }}</section>
+<div id="pb-scope">{{ section('Automation scope', v.scope_instructions) }}</div>
+<div id="pb-email">{{ section('Email', v.email_instructions) }}</div>
+<div id="pb-image">{{ section('Image', v.image_instructions) }}</div>
+<div id="pb-research">{{ section('Research focus', v.research_focus) }}</div>
+<section class="pb-section"><h3>Email length</h3><p>{{ (v.email_min_words ~ ' to ' ~ v.email_max_words ~ ' words') if v.email_min_words else 'Default (' ~ words ~ ' words)' }}</p></section>
 </div>
 
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -40,7 +41,7 @@ $0.03 to $0.10; capped per preview.</p>
 <p><button>Run preview</button></p>{% else %}<p class="warn">No researched companies yet. Run a campaign first; any company that got as far as a process model can be used.</p>{% endif %}</form>
 
 {% for pv in previews %}{% set res = pv.result or {} %}
-<div class="card"><p class="section-head"><b>{{ pv.company }}</b> <span class="muted">v{{ pv.version }}, {{ pv.created_at.strftime('%m-%d %H:%M') }}</span>
+<div class="card"><p class="section-head"><b>{{ pv.company }}</b> <span class="muted">v{{ pv.version }}, {{ (pv.created_at|when) }}</span>
 {% if pv.status == 'RUNNING' %}<span class="badge b-warn">Running…</span> <span class="muted">this page refreshes every 10 s</span>
 {% elif pv.status == 'FAILED' %}<span class="badge b-bad">Failed</span>
 {% else %}<span class="badge b-ok">Done</span> <span class="muted">${{ "%.3f"|format(pv.cost_usd|float) }}</span>{% endif %}</p>
@@ -61,8 +62,8 @@ $0.03 to $0.10; capped per preview.</p>
 </div>{% endfor %}
 
 <h2>Version history</h2>
-{% for ver in versions %}<details class="card"><summary><b>v{{ ver.version }}</b> <span class="muted">{{ ver.created_at.strftime('%Y-%m-%d %H:%M') }} by {{ ver.created_by }}</span></summary>
-{% if ver.operator_instructions %}<p><b>Your instruction</b></p><pre>{{ ver.operator_instructions }}</pre>{% endif %}
-<p><b>When to use</b></p><pre>{{ ver.when_to_use }}</pre>
+{% for ver in versions %}<details class="card"><summary><b>v{{ ver.version }}</b> <span class="muted">{{ (ver.created_at|when) }} by {{ ver.created_by }}</span></summary>
+{% if ver.operator_instructions %}<p><b>Your instruction</b></p>{{ ver.operator_instructions|readable }}{% endif %}
+<p><b>When to use</b></p>{{ ver.when_to_use|readable }}
 {{ section('Automation scope', ver.scope_instructions) }}{{ section('Email', ver.email_instructions) }}{{ section('Image', ver.image_instructions) }}{{ section('Research focus', ver.research_focus) }}</details>{% endfor %}
 {% endblock %}

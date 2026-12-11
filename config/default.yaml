@@ -179,7 +179,7 @@ outreach:
   signature: |
     Deepak
     AI Consultant | Business Automations
-    [http://dentrebair.com/](http://dentrebair.com/)
+    [dentrebair.com](https://dentrebair.com/)
     [[logo]]
   signature_logo:
     path: assets/brand/dentrebair-logo.png
@@ -337,6 +337,26 @@ engine:
       requirement_fulfilment: {who: "compliance owner", query: "compliance manager OR quality manager"}
       decision_acceleration: {who: "finance head or general manager", query: "finance manager OR general manager"}
       investment_optimization: {who: "finance head or owner", query: "finance manager OR chief financial officer"}
+
+  linkedin:                    # D-063: LinkedIn first for buyers active there (ReachHunt's free people search, then the
+                               # "posted recently" filter); email only when LinkedIn gets no answer. Needs ReachHunt.
+    enabled: true
+    max_checks_per_day: 10     # buyers checked per day; a confirmed active buyer is added as a lead (1,000 credits)
+    note_max_chars: 300        # connection note; Premium allows 300 (checked by hand 2026-12-10)
+    message_max_words: 80      # first LinkedIn message after they accept; text only, no link, no image
+    send:                      # L3: nothing goes to LinkedIn unless live sending is on (LIVE_SENDING_ENABLED)
+      enabled: true
+      accept_wait_hours: 4     # accepted within this: the first message goes at once; otherwise the email
+      reply_wait_hours: 4      # no reply to the first message within this: the email
+      max_requests_per_day: 10 # stay well under LinkedIn's weekly invitation limit
+      withdraw_after_days: 21  # ReachHunt withdraws a request nobody accepted
+      invite_timeout_hours: 48 # ReachHunt never sent the request (limits, account problem): email instead
+      work_start_hour: 9       # requests and emails go 09:00-18:00 in the prospect's country; the first
+      work_end_hour: 18        # message goes whenever they accept
+      poll_minutes: 60         # `dentrebair engine linkedin --loop` runs the steps this often (operator, 2026-12-11)
+      timezones: {AE: Asia/Dubai, SA: Asia/Riyadh, QA: Asia/Qatar, KW: Asia/Kuwait, BH: Asia/Bahrain, OM: Asia/Muscat,
+                  IN: Asia/Kolkata, GB: Europe/London}
+
   outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
     model_tier: light
     max_tokens: 6000
@@ -353,7 +373,7 @@ engine:
     max_paragraph_words: 40    # the body is short paragraphs separated by blank lines; a longer paragraph is blocked
     images:                    # D-058: a workflow image per draft (D-016 stage 1), approved with the email
       enabled: true
-      required: true           # no approval without a passed image, unless the operator chooses to send without one
+      default_included: false  # the operator ticks "Send the workflow image" per email; the image is made only then
       max_attempts: 2          # generations per image task; the review's notes feed the next attempt
       max_per_draft: 6         # regenerations included
       cost_estimate_usd: 0.08  # reserved per generation (measured 2026-12-09: $0.044-0.059); settled at the reported cost

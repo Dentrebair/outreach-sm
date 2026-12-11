@@ -33,6 +33,7 @@ from dentrebair.engine.base import StrictModel
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.email_lookup import escalation, queue as queue_lookup
+from dentrebair.engine.linkedin import queue as queue_linkedin
 from dentrebair.engine.enums import OpportunityState, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.identity import canonical_domain, mentions_name, search_name
 from dentrebair.engine.opportunities import normalise, quote_found
@@ -169,6 +170,7 @@ class BuyerDeps:
     today: Callable[[], dt.date] = dt.date.today
     on_found: Callable[[str, str, str], dict] | None = None     # (campaign, company, opportunity) -> draft queueing
     reachhunt: bool = False                    # D-062: ReachHunt configured and switched on (the third way to find an email)
+    linkedin: bool = False                     # D-063: ReachHunt configured and the LinkedIn check switched on
 
 
 def _pages(ctx: TaskContext, deps: BuyerDeps, co: dict) -> list[str]:
@@ -314,7 +316,8 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
         buyer_p, why = buyer_choice(people)
         email, answer = _verify_email(deps, ctx.db, buyer_p, co, notes) if buyer_p else (None, None)
         lookup = third_step(deps, buyer_p, co, email, answer, notes) if buyer_p else None
-        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why, lookup=lookup)
+        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why, lookup=lookup,
+                        linkedin=deps.linkedin)
         if deps.on_found:
             result["draft"] = deps.on_found(str(ctx.task["campaign_id"]), str(co["id"]), oid)
         return result
@@ -324,7 +327,7 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
 
 def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p: Person | None, email: dict | None,
            notes: list[str], model: str | None, version: str | None, why: str | None = None, *,
-           lookup: str | None = None) -> dict[str, Any]:
+           lookup: str | None = None, linkedin: bool = False) -> dict[str, Any]:
     oid = str(opp["id"])
     pending = not (email and email["status"] == "VALID")
     with ctx.db.tx() as c:
@@ -354,12 +357,15 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
                            dt.datetime.now(dt.timezone.utc) if email["provider"] else None, email["note"]))
             if lookup and pending:
                 queue_lookup(c, bid, oid, lookup)
+            if linkedin:
+                queue_linkedin(c, oid, bid)
         c.execute("UPDATE engine_opportunities SET contact_pending=%s, updated_at=now() WHERE id=%s", (pending, oid))
         audit(c, "engine:buyers", "engine:buyer_found" if buyer_p else "engine:buyer_not_found", "engine_opportunity", oid,
               {"people": len(people), "buyer": buyer_p.name if buyer_p else None, "why": why,
                "email_status": email["status"] if email else None, "reachhunt_queued": bool(lookup and pending),
+               "linkedin_check_queued": bool(buyer_p and linkedin),
                "notes": notes[-10:], "model": model, "prompt_version": version})
     ctx.save_partial(recorded=True)
     return {"people": len(people), "buyer": f"{buyer_p.name} ({buyer_p.role})" if buyer_p else None,
             "email": email["status"] if email else None, "contact_pending": pending,
-            "reachhunt": bool(lookup and pending), "notes": notes}
+            "reachhunt": bool(lookup and pending), "linkedin_check": bool(buyer_p and linkedin), "notes": notes}

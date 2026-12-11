@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     max_campaign_cost: float = 40.0
 
     operator_username: str = "operator"
+    operator_password_hash: str = ""   # D-065: set (from `dentrebair hash-password`) to serve the UI beyond this machine
+    session_secret: str = ""           # optional; without it sessions end when the app restarts
+    public_hostname: str = ""          # the address the UI is served at; RAILWAY_PUBLIC_DOMAIN is used when empty
     sender_postal_address: str = ""
     sender_company_name: str = "Dentrebair"
 

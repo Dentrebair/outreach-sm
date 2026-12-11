@@ -14,6 +14,8 @@ ReachHunt is asynchronous, so a lookup is a row (`engine_email_lookups`) moved o
   adding   -> the lead appears with its full name; a name that is not the buyer's is `not_found`. An email LinkedIn
               already shows is used (free); otherwise ReachHunt's email search starts (20,000 credits if found) -> finding
   finding  -> the lead's email, once the search ends -> found or not_found
+D-063: for a buyer on the LinkedIn route the lookup waits ("held") until LinkedIn got no answer in time, and never runs
+after they replied there.
 Only an address ReachHunt (or Reacher) rates valid and that is on the company's domain becomes the recipient (AT-41,
 AT-42); anything else is stored with its status and not used. The draft then gets a new version with that recipient,
 unless it was sent, rejected, or already has a recipient (the operator's choice stays).
@@ -67,8 +69,12 @@ def _key(text: str) -> list[str]:
 
 
 def first_name_matches(shown: str | None, full_name: str) -> bool:
-    """The search shows only a first name, sometimes with a title ("CA Ravi")."""
+    """The search shows only a first name, sometimes with a title ("CA Ravi"). Some profiles put only a title in the
+    first-name field ("CA"; seen live 2026-12-11): that says nothing against the buyer, so it passes here and the full
+    name is checked once the person is added, before anything is used."""
     first, _ = name_parts(full_name)
+    if bool(first) and (shown or "").strip() and not name_parts(shown or "")[0]:
+        return True
     return bool(first) and first.lower() in _key(shown or "")
 
 
@@ -83,6 +89,36 @@ def _domain_of(url: str | None) -> str | None:
     if not url:
         return None
     return canonical_domain(url if "://" in url else f"https://{url}")
+
+
+def match_member(client: Any, full_name: str, company_name: str, domain: str | None) -> tuple[list[dict], list[str]]:
+    """Free people search for the buyer: by name and the company's name, then its first word alone ("KGRN" finds
+    what "KGRN Chartered Accountants" does not; seen live 2026-12-11), then by name alone. Returns the LinkedIn members
+    whose company website is the company's domain and whose first name matches, and the company words of the search
+    that found them (D-062; reused by the LinkedIn check, D-063). Exactly one match is the only usable answer."""
+    matches: list[dict] = []
+    words: list[str] = []
+    name = search_name(company_name)
+    first_word = name.split()[0] if name.split() else ""
+    passes = [[name]] + ([[first_word]] if len(first_word) >= 3 and first_word != name else []) + [[]]
+    for words in passes:
+        people = client.search_people(full_name, words, limit=10)
+        matches = [p for p in people if domain and _domain_of(p.get("website")) == domain
+                   and first_name_matches(p.get("firstName"), full_name)]
+        if matches:
+            break
+    return matches, words
+
+
+def no_single_match(matches: list[dict], domain: str | None) -> str:
+    return (f"no LinkedIn profile with this first name at {domain}" if not matches else
+            f"{len(matches)} LinkedIn profiles match; not guessing which one")
+
+
+def find_added_lead(client: Any, list_id: str, member_id: str, full_name: str) -> dict | None:
+    """The lead ReachHunt made from an added member, once it appears in the list (searched by surname)."""
+    _, last = name_parts(full_name)
+    return next((ld for ld in client.leads(list_id, search=last or full_name) if ld.get("platformId") == member_id), None)
 
 
 # ---------------------------------------------------------------- the lookup steps
@@ -100,8 +136,12 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                   "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) ORDER BY l.created_at", (list(OPEN),))
     started_today = int(db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= date_trunc('day', %s::timestamptz)",
                                (now,))["n"])
+    from dentrebair.engine.linkedin_send import holds_email_search
     for row in rows:
         try:
+            if holds_email_search(db, str(row["contact_id"])):      # D-063: LinkedIn first; the paid search waits
+                stats["held"] = stats.get("held", 0) + 1
+                continue
             if row["status"] == "queued":
                 if started_today >= conf.max_lookups_per_day:
                     stats["waiting"] += 1
@@ -139,16 +179,9 @@ def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
     _set(db, lid, started_at=now)
     stats["searched"] += 1
     domain = row["canonical_domain"]
-    matches: list[dict] = []
-    for company in ([search_name(row["company_name"])], []):     # by company words, then by name alone (both free)
-        people = rh.client.search_people(row["full_name"], company, limit=10)
-        matches = [p for p in people if _domain_of(p.get("website")) == domain and first_name_matches(p.get("firstName"), row["full_name"])]
-        if matches:
-            break
+    matches, _ = match_member(rh.client, row["full_name"], row["company_name"], domain)
     if len(matches) != 1:
-        why = ("no LinkedIn profile with this first name at " + domain) if not matches else \
-              f"{len(matches)} LinkedIn profiles match; not guessing which one"
-        _end(db, row, "not_found", why, stats, actor)
+        _end(db, row, "not_found", no_single_match(matches, domain), stats, actor)
         return
     m = matches[0]
     rh.client.import_people([m["id"]], rh.lists.get("enrich"), rh.account_id())
@@ -160,9 +193,7 @@ def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
 
 
 def _adding(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, verifier: Any, actor: str) -> None:
-    _, last = name_parts(row["full_name"])
-    leads = rh.client.leads(rh.lists.get("enrich"), search=last or row["full_name"])
-    lead = next((ld for ld in leads if ld.get("platformId") == row["member_id"]), None)
+    lead = find_added_lead(rh.client, rh.lists.get("enrich"), row["member_id"], row["full_name"])
     if lead is None:
         if row["started_at"] and now - row["started_at"] > dt.timedelta(hours=cfg.buyers.reachhunt.import_wait_hours):
             _end(db, row, "failed", "ReachHunt never added the person to the lead list", stats, actor)

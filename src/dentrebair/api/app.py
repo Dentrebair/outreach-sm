@@ -1,11 +1,13 @@
 """Operator interface (server-rendered). Long-running work happens in `dentrebair worker`, never in a request.
 
-Security: no login; the UI is for the local machine only. `dentrebair serve` binds to loopback, requests whose Host
-is not localhost are refused (blocks DNS rebinding), and every POST needs a CSRF double-submit token (blocks other
-websites from triggering actions). Every action is audited under OPERATOR_USERNAME.
+Security: without OPERATOR_PASSWORD_HASH the UI is for the local machine only: `dentrebair serve` binds to loopback
+and requests whose Host is not localhost are refused (blocks DNS rebinding). With it (D-065, Railway) every page
+needs a password login (api/auth.py) and the public hostname is also accepted. Every POST needs a CSRF
+double-submit token (blocks other websites from triggering actions). Every action is audited under OPERATOR_USERNAME.
 """
 from __future__ import annotations
 
+import os
 import re
 import secrets
 import socket
@@ -37,6 +39,7 @@ from dentrebair.execution.render import render as render_email
 from dentrebair.agents import playbook_preview
 from dentrebair.agents.llm import WorkerFailed
 from dentrebair.agents import playbooks as pbk
+from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
@@ -75,13 +78,30 @@ def phoenix_up(url: str, ttl: float = 30.0) -> bool:
 def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
+    app.state.engine = None          # the engine runtime (model gateway and task handlers), built on first use
+    app.state.outreach_deps = None   # () -> (ReachHunt provider, EngineSender) for the LinkedIn send button
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
+    from dentrebair.api.readable import readable
+    templates.env.filters["readable"] = readable   # operator text laid out as headings, points and short paragraphs
+    from dentrebair.api import presentable
+    for _name in ("when", "day", "pb_title", "pb_objective", "scenarios", "words", "qty"):
+        templates.env.filters[_name] = getattr(presentable, _name)
+    _css = FRONTEND / "static" / "app.css"
+    templates.env.globals["asset_v"] = lambda: str(int(_css.stat().st_mtime))   # a changed stylesheet is always reloaded
+    templates.env.filters["first_upper"] = lambda v: (str(v)[:1].upper() + str(v)[1:]) if v else ""   # keeps "LinkedIn"
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
         r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
         (" (USD)" if m.group(0).endswith("_usd") else ""), str(v or ""))
     templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "person found, being added",
                                              "finding": "searching for the email", "found": "found an address",
                                              "not_found": "no address found", "failed": "gave up"}
+    templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
+        "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
+        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 4 hours",
+        "inviting": "LinkedIn: connection request handed to ReachHunt", "invited": "LinkedIn: connection request sent",
+        "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
+        "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
+        "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "stopped (suppressed)"}
     app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
 
     def runtime() -> Runtime:
@@ -106,10 +126,40 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             r.repo.set_campaign_status(cid, "RUNNING", user)
         runner.start(cid)
 
+    limiter = login.LoginLimiter()
+
+    def login_conf() -> dict:
+        """D-065: login is on when OPERATOR_PASSWORD_HASH is set; the public hostname is then accepted too."""
+        if getattr(app.state, "login", None) is None:
+            st = runtime().settings
+            h = (st.operator_password_hash or "").strip()
+            names = st.public_hostname or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+            app.state.login = {"on": bool(h), "hash": h,
+                               "secret": login.session_secret(st.session_secret, h) if h else b"",
+                               "hosts": {x.strip().lower() for x in names.split(",") if x.strip()} if h else set()}
+        return app.state.login
+
+    def host_of(request: Request) -> str:
+        return (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+
+    def host_ok(request: Request) -> bool:
+        h = host_of(request)
+        return h in LOCAL_HOSTS or h in login_conf()["hosts"]
+
+    def is_https(request: Request) -> bool:
+        return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+
+    def client_of(request: Request) -> str:
+        fwd = request.headers.get("x-forwarded-for", "")
+        return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
+
+    def safe_next(path: str | None) -> str:
+        p = (path or "/").strip()
+        return p if p.startswith("/") and not p.startswith("//") and "\\" not in p and "\n" not in p else "/"
+
     def operator(request: Request) -> str:
-        """No login. Only local requests are served; the name is used for the audit trail."""
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        if host not in LOCAL_HOSTS:
+        """Local requests, or the public hostname once login is on; the name is used for the audit trail."""
+        if not host_ok(request):
             raise HTTPException(403, HOST_REFUSED)
         return runtime().settings.operator_username
 
@@ -126,9 +176,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ctx.update(request=request, csrf=token, now=datetime.now(timezone.utc),
                    phoenix=r.settings.phoenix_ui_url if phoenix_up(r.settings.phoenix_ui_url) else None,
                    emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
-                   usage_alerts=open_alerts(r.db))
+                   usage_alerts=open_alerts(r.db), login_on=login_conf()["on"])
         resp = templates.TemplateResponse(request, name, ctx)
-        resp.set_cookie("csrf", token, httponly=True, samesite="strict")
+        resp.set_cookie("csrf", token, httponly=True, samesite="strict", secure=is_https(request))
         return resp
 
     def back(url: str) -> RedirectResponse:
@@ -137,8 +187,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def error_page(request: Request, status: int, message: str) -> Response:
         """Refusals and missing pages, shown inside the app with a way back (antislop R-27). A request from a host
         that is not this machine gets plain text: the UI is never rendered for it."""
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        if message == HOST_REFUSED or host not in LOCAL_HOSTS:
+        if message == HOST_REFUSED or not host_ok(request):
             return PlainTextResponse(message, status_code=status)
         ref = request.headers.get("referer") or ""
         m = re.match(r"https?://[^/]+(/[^\s]*)$", ref)
@@ -150,6 +199,64 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except Exception:                                   # the database itself is down: say so without the shell
             return PlainTextResponse(f"{status}: {text}", status_code=status)
         resp.status_code = status
+        return resp
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        """D-065: with login on, every page but the sign-in page, static files and the health check needs a session."""
+        path = request.url.path
+        if path == "/healthz":
+            return PlainTextResponse("ok")
+        if path.startswith("/static/") or path == "/login":
+            return await call_next(request)
+        conf = login_conf()
+        if conf["on"] and not login.session_valid(conf["secret"], request.cookies.get(login.SESSION_COOKIE)):
+            if not host_ok(request):
+                return PlainTextResponse(HOST_REFUSED, status_code=403)
+            from urllib.parse import quote
+            return RedirectResponse("/login?next=" + quote(path if request.method == "GET" else "/"), status_code=303)
+        return await call_next(request)
+
+    def login_form(request: Request, nxt: str, error: str = "", status: int = 200) -> HTMLResponse:
+        token = request.cookies.get("csrf") or secrets.token_urlsafe(24)
+        resp = templates.TemplateResponse(request, "login.html", {"csrf": token, "next": safe_next(nxt), "error": error},
+                                          status_code=status)
+        resp.set_cookie("csrf", token, httponly=True, samesite="strict", secure=is_https(request))
+        return resp
+
+    @app.get("/login")
+    def login_page(request: Request, next: str = "/"):
+        if not login_conf()["on"]:
+            return back("/")
+        if not host_ok(request):
+            raise HTTPException(403, HOST_REFUSED)
+        return login_form(request, next)
+
+    @app.post("/login")
+    async def login_submit(request: Request, password: str = Form(""), next: str = Form("/"), _=Depends(csrf)):
+        conf = login_conf()
+        if not conf["on"]:
+            return back("/")
+        if not host_ok(request):
+            raise HTTPException(403, HOST_REFUSED)
+        who = client_of(request)
+        if limiter.blocked(who):
+            return login_form(request, next, "Too many wrong passwords. Wait 15 minutes and try again.", 429)
+        if not login.verify_password(password, conf["hash"]):
+            limiter.failed(who)
+            runtime().repo.audit("anonymous", "login:failed", "operator_ui", None, {"client": who[:64]})
+            return login_form(request, next, "That password is not right.", 401)
+        limiter.succeeded(who)
+        runtime().repo.audit(runtime().settings.operator_username, "login:ok", "operator_ui", None, {"client": who[:64]})
+        resp = back(safe_next(next))
+        resp.set_cookie(login.SESSION_COOKIE, login.make_session(conf["secret"]), max_age=login.SESSION_SECONDS,
+                        httponly=True, samesite="lax", secure=is_https(request))
+        return resp
+
+    @app.post("/logout")
+    async def logout(request: Request, _=Depends(csrf)):
+        resp = back("/login")
+        resp.delete_cookie(login.SESSION_COOKIE)
         return resp
 
     @app.exception_handler(StarletteHTTPException)
@@ -425,6 +532,33 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         from dentrebair.engine.config import EngineConfig
         return EngineConfig.load(runtime().policy)
 
+    def engine_rt():
+        if app.state.engine is None:
+            from dentrebair.engine.cli import _runtime
+            app.state.engine = _runtime(runtime().db)
+        return app.state.engine
+
+    def run_now(tid: str) -> None:
+        """Run the operator's regenerate at once instead of leaving it for a worker; a failure is shown on the page."""
+        from dentrebair.engine.tasks import run_one
+        ert = engine_rt()
+        run_one(runtime().db, ert.gateway, ert.handlers, owner="review-page", lease_seconds=ert.cfg.lease_seconds,
+                task_id=tid)
+        t = runtime().db.one("SELECT status, last_error FROM engine_research_tasks WHERE id=%s", (tid,))
+        if t and t["status"] not in ("completed", "queued"):
+            raise HTTPException(409, f"regenerating did not finish ({t['status']}): {(t['last_error'] or '')[:300]}")
+
+    def outreach_deps():
+        if app.state.outreach_deps is not None:
+            return app.state.outreach_deps()
+        from dentrebair.engine.runtime import email_verifier, reachhunt_provider
+        from dentrebair.engine.sending import EngineSender
+        r = runtime()
+        rh = reachhunt_provider(db=r.db)
+        if rh is None:
+            raise HTTPException(409, "ReachHunt is not configured, so nothing can go on LinkedIn")
+        return rh, EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy))
+
     def uid(value: str | None) -> str | None:
         """Engine ids are UUIDs; anything else is a 404, not a database error."""
         if value is None:
@@ -456,6 +590,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.email_lookup import lookups_for
+        from dentrebair.engine.linkedin import check_for
         from dentrebair.engine.sales import usable_claims
         oid = uid(oid)
         db = runtime().db
@@ -478,12 +613,16 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         usable = {c.id for c in usable_claims(db, oid).values()}
         ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
                    approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words,
-                   lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)})  # D-062
+                   lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)},  # D-062
+                   linkedin=check_for(db, oid))                                      # D-063
         ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
+            live = draft["status"] not in ("rejected", "sent")
             ctx.update(approval=dr.active_approval(db, str(draft["id"])), words=dr.words(draft["body"]),
+                       linkedin_approval=dr.active_approval(db, str(draft["id"]), "linkedin"),
                        versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
-                       checks=dr.problems(db, engine_cfg(), draft) if draft["status"] not in ("rejected", "sent") else [],
+                       checks=dr.problems(db, engine_cfg(), draft, part="email") if live else [],
+                       linkedin_checks=dr.problems(db, engine_cfg(), draft, part="linkedin") if draft["status"] != "rejected" else [],
                        recipient_problem=dr.recipient_problem(db, draft))
             ctx.update(engine_send_context(db, draft, opp))
             ctx.update(engine_email_view(draft))
@@ -493,6 +632,15 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        link_options=load_capabilities().link_options(),
                        image_pending=db.one("SELECT 1 AS x FROM engine_research_tasks WHERE kind='image' AND scope->>'draft_id'=%s "
                                             "AND status IN ('queued','running') LIMIT 1", (str(draft["id"]),)) is not None)
+            from dentrebair.engine import linkedin_texts as lt        # D-063: the LinkedIn note and first message
+            on_linkedin = lt.route(db, draft) is not None
+            ctx.update(on_linkedin=on_linkedin, linkedin_missing=lt.missing_problem(db, draft),
+                       linkedin_cfg=engine_cfg().linkedin,
+                       linkedin_pending=on_linkedin and db.one(
+                           "SELECT 1 AS x FROM engine_research_tasks WHERE kind=%s AND scope->>'draft_id'=%s "
+                           "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
+            if on_linkedin and not draft["recipient"]:      # D-063 step 6: approved now, the address is found only if needed
+                ctx.update(recipient_problem=None, recipient_later=True)
         return render(request, "engine_opportunity.html", **ctx)
 
     @app.get("/engine/drafts/{did}/image/{iid}")
@@ -619,7 +767,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
-                            note: str = Form(""), page: str = Form(""), user: str = Depends(operator)):
+                            note: str = Form(""), page: str = Form(""), include: str = Form(""),
+                            li_note: str | None = Form(None), li_message: str | None = Form(None), part: str = Form("email"),
+                            user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
@@ -627,7 +777,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         row = db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
         try:
             if action == "edit":
-                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user)
+                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user,
+                        linkedin_note=li_note, linkedin_message=li_message)
+            elif action == "linkedin_texts":     # D-063: ask the model for (fresh) LinkedIn texts
+                from dentrebair.engine.linkedin_texts import queue_texts
+                queue_texts(db, did, actor=user, again=True)
             elif action == "recipient":
                 dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
             elif action == "redraft":
@@ -638,12 +792,45 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             elif action == "image_link":
                 from dentrebair.engine.images import set_image_link
                 set_image_link(db, did, page, actor=user)
-            elif action == "waive_image":
-                from dentrebair.engine.images import waive_image
-                waive_image(db, did, actor=user)
-            elif action == "approve":
-                dr.approve(db, engine_cfg(), did, actor=user)
-            elif action == "reject":
+            elif action == "include_image":       # the tick box: send the workflow image with this email or not
+                res = dr.set_include_image(db, engine_cfg(), did, include == "1", actor=user)
+                if res["needs_image"]:
+                    from dentrebair.engine.images import queue_image
+                    queue_image(db, engine_cfg(), did, actor=user)
+            elif action == "approve":              # the email or the LinkedIn DM, each on its own (2026-12-11)
+                dr.approve(db, engine_cfg(), did, actor=user, part=part)
+            elif action == "reject":               # one part's text, with the operator's reason
+                dr.reject_part(db, engine_cfg(), did, part, actor=user, reason=note)
+            elif action == "regenerate":           # the model writes that part again, now (a rejection reason guides it)
+                if part in ("linkedin", "linkedin_note", "linkedin_message"):
+                    from dentrebair.engine.linkedin_texts import queue_texts
+                    only = {"linkedin_note": "note", "linkedin_message": "message"}.get(part)
+                    q = queue_texts(db, did, actor=user, again=True, only=only)
+                else:
+                    q = dr.queue_redraft(db, did, actor=user)
+                if q.get("task_id"):
+                    run_now(q["task_id"])
+                elif q.get("reason"):
+                    raise HTTPException(409, q["reason"])
+            elif action == "send_linkedin":        # the next LinkedIn step for this prospect, now; every check applies
+                from dentrebair.engine.linkedin_send import run_outreach
+                before = db.one("SELECT state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (row["opportunity_id"],))
+                if before is None:
+                    raise HTTPException(409, "this prospect is not on the LinkedIn route")
+                if part == "linkedin_message":
+                    raise HTTPException(409, "the first message goes with the connection request: ReachHunt sends it "
+                                             "as soon as they accept")
+                if before["state"] != "planned":
+                    raise HTTPException(409, "not sent: the connection request has already gone")
+                rh, sender = outreach_deps()
+                stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=str(row["opportunity_id"]))
+                after = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE opportunity_id=%s",
+                               (row["opportunity_id"],))
+                if stats.get("skipped"):
+                    raise HTTPException(409, f"not sent: {stats['skipped']}")
+                if after["state"] == before["state"]:
+                    raise HTTPException(409, "not sent yet: waiting for " + (after["waiting_for"] or "the next step"))
+            elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
             elif action == "sent_elsewhere":
                 mark_sent_elsewhere(db, engine_cfg(), did, actor=user)

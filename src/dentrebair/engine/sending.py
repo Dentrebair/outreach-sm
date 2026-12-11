@@ -188,19 +188,19 @@ class EngineSender:
         # 1 approved, and the approval still matches the stored content
         ap = dr.active_approval(db, did)
         recomputed = dr.draft_hash(draft)
-        ok = draft["status"] == DraftStatus.APPROVED and ap is not None and ap["content_hash"] == draft["content_hash"] == recomputed
+        ok = draft["status"] == DraftStatus.APPROVED and ap is not None and ap["content_hash"] == dr.email_hash(draft) and \
+            recomputed == draft["content_hash"]
         out.append(Check("draft_approved", ok, f"approved by {ap['approved_by']}, version {draft['version']}" if ok else
                          f"draft is {draft['status']}" + ("" if ap else "; no active approval") +
                          ("" if recomputed == draft["content_hash"] else "; stored content does not match its hash")))
 
-        # 1b the image rule (D-058): a reviewed image, or the operator chose to send without one
+        # 1b the image: sent only when the operator ticked the box, and then it must be a reviewed image
         why = dr.image_problem(self.cfg, draft) if draft["status"] != DraftStatus.SENT else None
-        out.append(Check("image_ready", why is None, why or ("reviewed image attached" if draft.get("image_sha256")
-                                                             else "no image" + (" (operator chose to send without)"
-                                                                                if draft.get("image_waived") else ""))))
+        out.append(Check("image_ready", why is None, why or ("reviewed image attached" if draft.get("include_image")
+                                                             else "no image (the box is unticked)")))
 
         # 2 the draft still passes every check (text, claims still approved, verdict)
-        found = dr.problems(db, self.cfg, draft) if draft["status"] != DraftStatus.SENT else []
+        found = dr.problems(db, self.cfg, draft, part="email") if draft["status"] != DraftStatus.SENT else []
         out.append(Check("draft_still_passes", not found, "; ".join(found) or "text, claims and verdict checks pass"))
 
         # 3 the opportunity is approved
@@ -401,8 +401,8 @@ class EngineSender:
         return self._finalise(outbox_id, draft_id, status, detail, retryable, actor, checks)
 
     def _image(self, draft: dict) -> dict | None:
-        """The draft's approved-content image (D-058), or None."""
-        if not draft.get("image_sha256"):
+        """The draft's image when its box is ticked (part of the approved content), or None."""
+        if not draft.get("image_sha256") or not draft.get("include_image"):
             return None
         row = self.db.one("SELECT sha256, media_type, alt_text FROM engine_draft_images WHERE id=%s AND draft_id=%s",
                           (draft["image_id"], draft["id"]))
@@ -449,7 +449,7 @@ class EngineSender:
                 result = "FAILED"
             else:
                 c.execute("UPDATE outbox SET status='UNCERTAIN', last_error=%s, updated_at=now() WHERE id=%s", (detail[:900], outbox_id))
-                c.execute("UPDATE engine_draft_approvals SET status='consumed' WHERE draft_id=%s AND status='active'", (draft_id,))
+                c.execute("UPDATE engine_draft_approvals SET status='consumed' WHERE draft_id=%s AND part='email' AND status='active'", (draft_id,))
                 result = "UNCERTAIN"
             audit(c, actor, f"engine:send_{result.lower()}", "engine_draft", draft_id, {"outbox_id": outbox_id, "detail": detail[:300]})
         self.legacy._update_failure_health(outbox_id)
@@ -486,8 +486,9 @@ class EngineSender:
                     c.execute("UPDATE outbox SET status='FAILED', last_error=%s, updated_at=now() WHERE id=%s",
                               (f"retryable: not found in the Sent folder {grace} min after the attempt", outbox_id))
                     release(c, ob)
-                    c.execute("UPDATE engine_draft_approvals SET status='active' WHERE draft_id=%s AND status='consumed' AND content_hash="
-                              "(SELECT content_hash FROM engine_drafts WHERE id=%s)", (did, did))
+                    cur = c.execute("SELECT * FROM engine_drafts WHERE id=%s", (did,)).fetchone()
+                    c.execute("UPDATE engine_draft_approvals SET status='active' WHERE draft_id=%s AND part='email' "
+                              "AND status='consumed' AND content_hash=%s", (did, dr.email_hash(cur)))
                     audit(c, actor, "engine:reconcile_not_found", "outbox", outbox_id, {})
                 return "FAILED"
         return ob["status"]
@@ -504,7 +505,7 @@ def mark_sent(c, draft_id: str, *, via: str, actor: str) -> None:
     if row["status"] == DraftStatus.SENT:
         return
     c.execute("UPDATE engine_drafts SET status='sent', sent_at=now(), sent_via=%s, updated_at=now() WHERE id=%s", (via, draft_id))
-    c.execute("UPDATE engine_draft_approvals SET status='consumed' WHERE draft_id=%s AND status='active'", (draft_id,))
+    c.execute("UPDATE engine_draft_approvals SET status='consumed' WHERE draft_id=%s AND part='email' AND status='active'", (draft_id,))
     opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (row["opportunity_id"],)).fetchone()
     if opp["state"] == OpportunityState.APPROVED:
         transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.SENT, actor=actor)
@@ -516,8 +517,9 @@ def mark_sent_elsewhere(db, cfg: EngineConfig, draft_id: str, *, actor: str) -> 
         row = c.execute("SELECT * FROM engine_drafts WHERE id=%s FOR UPDATE", (draft_id,)).fetchone()
         if row is None:
             raise SendError("draft not found")
-        ap = c.execute("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND status='active'", (draft_id,)).fetchone()
-        if row["status"] != DraftStatus.APPROVED or ap is None or ap["content_hash"] != row["content_hash"] or \
+        ap = c.execute("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND part='email' AND status='active'",
+                       (draft_id,)).fetchone()
+        if row["status"] != DraftStatus.APPROVED or ap is None or ap["content_hash"] != dr.email_hash(row) or \
                 dr.draft_hash(row) != row["content_hash"]:
             raise SendError("only the approved version can be recorded as sent")
         live = c.execute("SELECT status FROM outbox WHERE engine_draft_id=%s AND NOT dry_run AND status = ANY(%s) LIMIT 1",

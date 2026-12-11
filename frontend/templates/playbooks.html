@@ -1,9 +1,13 @@
 {% extends "base.html" %}{% block title %}Playbooks{% endblock %}
 {% block content %}<header class="page-head"><div><h1>Playbooks</h1></div><div class="actions"><a class="btn" href="/playbooks/new">New playbook</a></div></header>
-<p class="note">Write an instruction in plain words; the agent turns it into a playbook (the scenarios it fits, and
-instructions for the automation scope, the email and the image) and you confirm it. After researching a company, the
-agent picks the active playbook whose scenarios fit it best, designs two different automation scopes and emails the
-stronger one. Qualification (&gt; 50%), evidence checks, length limits and your approval still apply to every email.</p>
+<section class="intro-points" aria-label="How playbooks work">
+<ul class="points">
+  <li><strong>You write</strong> an instruction in plain words.</li>
+  <li><strong>The agent turns it into a playbook:</strong> the situations it fits, and how to shape the automation scope, the email and the image. You confirm it.</li>
+  <li><strong>For each researched company</strong> the agent picks the active playbook that fits best, designs two automation scopes and uses the stronger one.</li>
+  <li><strong>Every email still needs</strong> qualification above 50%, evidence checks, length limits and your approval.</li>
+</ul>
+</section>
 
 <details class="card" id="config"><summary><b>Master configuration</b> <span class="muted">{{ cfg.target_countries }}; {{ cfg.industries }}; {{ cfg.company_size }};
 {{ cfg.timeframe() }}; {{ cfg.companies_per_campaign }} companies per campaign</span></summary>
@@ -22,16 +26,26 @@ step so proposals stay within what Dentrebair sells. Countries are still subject
 are handled first; older or undated evidence still qualifies.</p>
 <p><button class="secondary">Save configuration</button></p></form></details>
 
-{% if pending %}<div class="well"><b>Waiting for your review</b><ul>{% for d in pending %}
-<li><a href="/playbooks/drafts/{{ d.id }}">{{ d.instructions[:140] }}{% if d.instructions|length > 140 %}…{% endif %}</a> <span class="muted">{{ d.created_at.strftime('%m-%d %H:%M') }}</span></li>{% endfor %}</ul></div>{% endif %}
+{% if pending %}<section aria-labelledby="pending-head">
+<h2 id="pending-head">Waiting for your review <span class="count">{{ pending|length }}</span></h2>
+<div class="pb-grid">{% for d in pending %}
+<article class="pb-card">
+  <h3>{{ d.instructions|pb_title }}</h3>
+  {% set obj = d.instructions|pb_objective %}{% if obj %}<p>{{ obj }}</p>{% endif %}
+  <p class="pb-meta"><span class="muted">Written {{ d.created_at|when }}</span><a class="btn secondary" href="/playbooks/drafts/{{ d.id }}">Review</a></p>
+</article>{% endfor %}</div>
+</section>{% endif %}
 
-<div class="table-scroll"><table><tr><th>Playbook</th><th>Status</th><th>When to use</th><th class="num">Companies chosen for</th><th class="num">Qualified</th>
-<th class="num">Emails drafted</th><th class="num">Sent</th><th class="num">Replies</th></tr>
-{% for p in playbooks %}<tr><td class="wide"><a href="/playbooks/{{ p.id }}"><b>{{ p.name }}</b></a><span class="sub">v{{ p.version }}, updated {{ p.updated_at.strftime('%Y-%m-%d') }}</span></td>
-<td><span class="badge {{ 'b-ok' if p.status == 'ACTIVE' else 'b-warn' if p.status == 'PAUSED' else '' }}">{{ p.status }}</span></td>
-<td class="prose-pre reason">{{ p.when_to_use[:400] }}{% if p.when_to_use|length > 400 %}…{% endif %}</td>
+<section aria-labelledby="pb-list-head">
+<h2 id="pb-list-head">Your playbooks</h2>
+<div class="table-scroll"><table class="pb-table"><tr><th>Playbook</th><th>Status</th><th>When to use</th><th class="num">Chosen</th><th class="num">Qualified</th>
+<th class="num">Drafted</th><th class="num">Sent</th><th class="num">Replies</th></tr>
+{% for p in playbooks %}<tr><td class="wide"><a href="/playbooks/{{ p.id }}"><b>{{ p.name }}</b></a><span class="sub">v{{ p.version }}, updated {{ (p.updated_at|day) }}</span></td>
+<td><span class="badge {{ 'b-ok' if p.status == 'ACTIVE' else 'b-warn' if p.status == 'PAUSED' else '' }}">{{ p.status|capitalize }}</span></td>
+<td class="reason">{% set sc = p.when_to_use|scenarios %}<ul class="points tight">{% for x in sc[:3] %}<li>{{ x }}</li>{% endfor %}</ul>{% if sc|length > 3 %}<a class="more" href="/playbooks/{{ p.id }}#pb-when">and {{ sc|length - 3 }} more</a>{% endif %}</td>
 <td class="num">{{ p.companies }}</td><td class="num">{{ p.qualified }}</td><td class="num">{{ p.drafted }}</td><td class="num">{{ p.sent }}</td><td class="num">{{ p.replies }}</td></tr>
 {% else %}<tr><td colspan="8" class="empty">No playbooks yet. Until you add one, every company uses the base prompts.</td></tr>{% endfor %}
 <tr><td class="muted">Base prompts (no playbook)</td><td></td><td class="muted">Used when no playbook is active, none fits, or a campaign allows none.</td>
 <td class="num">{{ base.companies }}</td><td colspan="4"></td></tr></table></div>
+</section>
 {% endblock %}

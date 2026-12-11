@@ -88,13 +88,28 @@ def enqueue(db: Database, spec: TaskSpec) -> tuple[str, bool]:
     return str(existing["id"]), False
 
 
-def claim(db: Database, owner: str, lease_seconds: int, kinds: list[str], campaign_id: str | None = None) -> dict | None:
-    """Only kinds this worker has handlers for; tasks of other kinds stay queued for a worker that knows them."""
+def repeat_key(db: Database, base: str) -> str:
+    """An idempotency key for an operator's repeated request: the waiting task's key while one is queued or running
+    (a double click runs nothing twice), a new key once the earlier ones have finished (each click asks again)."""
+    rows = db.all("SELECT idempotency_key, status FROM engine_research_tasks WHERE idempotency_key = %s "
+                  "OR idempotency_key LIKE %s", (base, base.replace("%", r"\%").replace("_", r"\_") + ":r%"))
+    waiting = [r["idempotency_key"] for r in rows if r["status"] in ("queued", "running")]
+    if waiting:
+        return waiting[0]
+    return base if not rows else f"{base}:r{len(rows)}"
+
+
+def claim(db: Database, owner: str, lease_seconds: int, kinds: list[str], campaign_id: str | None = None,
+          task_id: str | None = None) -> dict | None:
+    """Only kinds this worker has handlers for; tasks of other kinds stay queued for a worker that knows them.
+    `task_id`: claim only that task (the review page runs the operator's regenerate at once)."""
     with db.tx() as c:
         row = c.execute(
             "SELECT t.* FROM engine_research_tasks t JOIN engine_research_campaigns k ON k.id=t.campaign_id "
             "WHERE t.status='queued' AND k.status='running' AND t.kind = ANY(%s) AND (%s::uuid IS NULL OR t.campaign_id=%s::uuid) "
-            "ORDER BY t.created_at, t.id FOR UPDATE OF t SKIP LOCKED LIMIT 1", (kinds, campaign_id, campaign_id)).fetchone()
+            "AND (%s::uuid IS NULL OR t.id=%s::uuid) "
+            "ORDER BY t.created_at, t.id FOR UPDATE OF t SKIP LOCKED LIMIT 1",
+            (kinds, campaign_id, campaign_id, task_id, task_id)).fetchone()
         if row is None:
             return None
         check_task(TaskStatus.QUEUED, TaskStatus.RUNNING, None)
@@ -139,10 +154,10 @@ def _retry_or_dead(db: Database, task: dict, error: str, actor: str) -> TaskStat
 
 
 def run_one(db: Database, gateway: ProviderGateway, handlers: dict[str, Handler], *, owner: str | None = None,
-            lease_seconds: int = 600, campaign_id: str | None = None) -> tuple[str, TaskStatus] | None:
+            lease_seconds: int = 600, campaign_id: str | None = None, task_id: str | None = None) -> tuple[str, TaskStatus] | None:
     """Claim and run one task. Returns (task id, status it ended in), or None when nothing is queued."""
     owner = owner or default_owner()
-    task = claim(db, owner, lease_seconds, sorted(handlers), campaign_id)
+    task = claim(db, owner, lease_seconds, sorted(handlers), campaign_id, task_id)
     if task is None:
         return None
     actor = f"engine:{owner}"

@@ -71,7 +71,7 @@
 
 <h2>Messages</h2><ul>{% for m in messages %}<li><a href="/messages/{{ m.id }}">{{ m.subject }}</a> to {{ m.recipient }} <span class="badge">{{ state(m.status) }}</span></li>{% else %}<li class="muted">None yet.</li>{% endfor %}</ul>
 <h2>Workflow history</h2><div class="table-scroll"><table><tr><th>When</th><th>From</th><th>To</th><th>Actor</th><th>Reason</th></tr>
-{% for e in events %}<tr><td>{{ e.at.strftime('%m-%d %H:%M:%S') }}</td><td>{{ e.from_state }}</td><td>{{ e.to_state }}</td><td>{{ e.actor }}</td><td>{{ (e.reason or '')[:300] }}</td></tr>{% endfor %}</table></div>
+{% for e in events %}<tr><td>{{ (e.at|when) }}</td><td>{{ e.from_state }}</td><td>{{ e.to_state }}</td><td>{{ e.actor }}</td><td>{{ (e.reason or '')[:300] }}</td></tr>{% endfor %}</table></div>
 <div class="table-scroll"><table><tr><th>Stage run</th><th>Status</th><th>Attempt</th><th>Trace</th><th>Error</th></tr>
 {% for r in runs %}<tr><td>{{ r.stage }}</td><td>{{ r.status }}</td><td>{{ r.attempt }}</td><td class="muted">{{ r.trace_id or '' }}</td><td>{{ (r.error or '')[:200] }}</td></tr>{% endfor %}</table></div>
 {% endblock %}

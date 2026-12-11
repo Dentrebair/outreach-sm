@@ -19,12 +19,12 @@
 <th>Readiness</th><th>Buyer</th><th>Draft</th></tr></thead><tbody>
 {% for r in rows %}{% set d = drafts.get(r.opportunity_id) %}{% set b = buyers.get(r.opportunity_id) %}
 <tr><td class="num">{{ r.rank }}</td>
-<td>{{ r.company }}<span class="sub">{{ 'Recent evidence (30 days)' if r.tier == 1 else 'No recent evidence' }}{% if r.other_opportunities %}, {{ r.other_opportunities }} other opportunit{{ 'y' if r.other_opportunities == 1 else 'ies' }}{% endif %}</span></td>
-<td><a href="/engine/opportunities/{{ r.opportunity_id }}">{{ r.opportunity }}</a><span class="sub">{{ state(r.verdict) }}, {{ state(r.state) }}</span></td>
+<td class="co">{% set cn = r.company.split("|")[0].strip() %}<span title="{{ r.company }}">{{ cn }}</span><span class="sub">{{ 'Recent evidence (30 days)' if r.tier == 1 else 'No recent evidence' }}{% if r.other_opportunities %}, {{ r.other_opportunities }} other opportunit{{ 'y' if r.other_opportunities == 1 else 'ies' }}{% endif %}</span></td>
+<td class="opp"><a href="/engine/opportunities/{{ r.opportunity_id }}">{{ r.opportunity }}</a><span class="sub">{{ state(r.verdict) }}, {{ state(r.state) }}</span></td>
 <td class="num">{{ r.score if r.score is not none else '?' }}<span class="sub">coverage {{ (r.coverage * 100)|round|int }}%</span></td>
-<td>{{ r.readiness or 'Not set' }}</td>
-<td>{% if b %}{{ b.full_name }}<span class="sub">{{ b.role }}</span>{% else %}<span class="muted">{{ 'None found' if r.buyer_access == 0 else 'Not searched yet' }}</span>{% endif %}
-{% if r.contact_pending %}<span class="sub warn">Contact-pending</span>{% endif %}</td>
+<td class="nobreak">{{ r.readiness or 'Not set' }}</td>
+<td class="buyer">{% if b %}{{ b.full_name }}<span class="sub">{{ b.role }}</span>{% else %}<span class="muted">{{ 'None found' if r.buyer_access == 0 else 'Not searched yet' }}</span>{% endif %}
+{% if r.contact_pending %}<span class="sub warn">Email address pending</span>{% endif %}</td>
 <td>{% if d %}{{ state(d.status) }}{% else %}<span class="muted">None</span>{% endif %}</td></tr>
 {% else %}<tr><td colspan="7" class="empty">{{ 'No verified opportunities in this campaign yet.' if cid else 'No research campaigns yet. Start one with dentrebair engine source.' }}</td></tr>{% endfor %}
 </tbody></table></div>

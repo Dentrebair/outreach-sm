@@ -297,17 +297,6 @@ def queue_image(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str = 
     return {"queued": created, "task_id": tid}
 
 
-def waive_image(db: Database, draft_id: str, *, actor: str) -> None:
-    """The operator chooses to send this email without an image (recorded). A later image still attaches if requested."""
-    with db.tx() as c:
-        row = _draft(c, draft_id)
-        if row["status"] == DraftStatus.REJECTED:
-            raise DraftError("the draft was rejected")
-        _frozen(c, row)
-        c.execute("UPDATE engine_drafts SET image_waived=true, updated_at=now() WHERE id=%s", (draft_id,))
-        audit(c, actor, "engine:image_waived", "engine_draft", draft_id, {"version": row["version"]})
-
-
 def set_image_link(db: Database, draft_id: str, key: str, *, actor: str,
                    registry: Callable[[], CapabilityRegistry] = load_capabilities) -> int:
     """The operator picks the page the image opens, or "none" for no link (D-060). Part of the approved content: a change

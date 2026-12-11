@@ -1,0 +1,472 @@
+"""D-063 (L3): LinkedIn first, then the email only when LinkedIn gets no answer.
+
+For a buyer on the LinkedIn route (linkedin.py) whose note, first message and email the operator approved together
+(linkedin_texts.py, drafts.approve), `run_outreach` moves the row on, one step per run:
+
+  planned   -> LinkedIn texts approved, live sending permitted, inside the prospect's working hours, under the daily request limit:
+               a one-person ReachHunt campaign is created with the approved note, read back (the note word for word,
+               exactly one person), then started -> inviting. Anything ReachHunt did not keep: the campaign is deleted
+               and the email path starts.
+  inviting  -> ReachHunt reports the request sent (invitedAt) -> invited, due accept_wait_hours later.
+               ReachHunt failed, or never sent it within invite_timeout_hours: the email path.
+  invited   -> accepted at any time before the wait ends: the approved first message goes at once (any hour)
+               -> messaged, due reply_wait_hours later. Not accepted by then: the email path.
+  messaged  -> any message from them: replied (the conversation stays on LinkedIn; no email). None by then: the email
+               path.
+  emailing  -> a LinkedIn reply still cancels the email. Otherwise the address: the draft's own, or ReachHunt's email
+               search (now released for this buyer, D-062's lookup), attached to the approved draft only when rated
+               valid and on the company's domain. The approved email then goes through the normal sender (every send
+               check runs again) inside working hours -> emailed. No address found -> no_address.
+
+Nothing goes to LinkedIn or the mailbox unless live sending is permitted (LIVE_SENDING_ENABLED, the controls
+attestation, no emergency stop). Every send is bound to the operator's approval of the exact text. The LinkedIn DM
+(note and first message) and the email are approved separately (operator, 2026-12-11): the request and the first
+message need the LinkedIn approval, the email its own; each must still be active and match the stored text.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from dentrebair.engine import drafts as dr
+from dentrebair.engine.config import EngineConfig
+from dentrebair.engine.enums import DraftStatus
+from dentrebair.engine.states import audit
+from dentrebair.execution.suppression import is_suppressed
+from dentrebair.orchestrator.tools import RetryableToolError
+from dentrebair.persistence.db import Database
+
+ACTOR = "engine:linkedin_send"
+ACTIVE = ("planned", "inviting", "invited", "accepted", "messaged", "emailing")
+BEFORE_EMAIL = ("planned", "inviting", "invited", "accepted", "messaged", "replied")   # ReachHunt's paid email search waits
+ACCEPTED_STATES = ("accepted", "connected")       # ReachHunt's inviteState once the request is accepted
+FRIDAY_SATURDAY = ("SA", "QA", "KW", "BH", "OM")
+
+
+# ---------------------------------------------------------------- working hours
+def prospect_zone(cfg: EngineConfig, country: str | None, default_tz: str) -> ZoneInfo:
+    return ZoneInfo(cfg.linkedin.send.timezones.get((country or "").upper(), default_tz))
+
+
+def in_working_hours(cfg: EngineConfig, country: str | None, default_tz: str, now: dt.datetime) -> bool:
+    """Weekdays, work_start_hour to work_end_hour in the prospect's country. The weekend is Saturday and Sunday, or Friday
+    and Saturday where that is the working week (the UAE moved to Saturday and Sunday in 2022)."""
+    s = cfg.linkedin.send
+    local = now.astimezone(prospect_zone(cfg, country, default_tz))
+    weekend = (4, 5) if (country or "").upper() in FRIDAY_SATURDAY else (5, 6)
+    return local.weekday() not in weekend and s.work_start_hour <= local.hour < s.work_end_hour
+
+
+# ---------------------------------------------------------------- the run
+def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: dt.datetime | None = None,
+                 actor: str = ACTOR, opportunity_id: str | None = None) -> dict[str, Any]:
+    """Move every active LinkedIn-route row on by one step. `rh` is ReachHuntEnrichment; `sender` the EngineSender.
+    `opportunity_id`: only that prospect (the send button on the review page); every rule and check still applies."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    stats: dict[str, Any] = {"requests": 0, "invited": 0, "messaged": 0, "replied": 0, "emailing": 0, "emailed": 0,
+                             "no_address": 0, "waiting": 0}
+    if not (cfg.linkedin.enabled and cfg.linkedin.send.enabled):
+        return {**stats, "skipped": "engine.linkedin.send.enabled is false"}
+    live, why_not = live_permitted(sender)
+    rows = db.all("SELECT l.*, ct.full_name, co.name AS company_name, co.country, co.canonical_domain, o.campaign_id "
+                  "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
+                  "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
+                  "WHERE l.route='linkedin' AND l.state = ANY(%s) AND (%s::uuid IS NULL OR l.opportunity_id=%s::uuid) "
+                  "ORDER BY l.created_at", (list(ACTIVE), opportunity_id, opportunity_id))
+    for w in db.all("SELECT id, rh_campaign_id FROM engine_linkedin_outreach WHERE state='withdrawn' "
+                    "AND rh_campaign_id IS NOT NULL"):
+        try:                       # the prospect was rejected or suppressed: stop the campaign so its first message never goes
+            rh.client.delete_campaigns([w["rh_campaign_id"]])
+            _set(db, str(w["id"]), rh_campaign_id=None)
+        except Exception as exc:
+            stats["error"] = f"deleting a withdrawn campaign: {str(exc)[:200]}"
+    for row in rows:
+        try:
+            step = {"planned": _planned, "inviting": _inviting, "invited": _invited, "accepted": _accepted,
+                    "messaged": _messaged, "emailing": _emailing}[row["state"]]
+            step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
+        except Exception as exc:                     # one prospect's failure never stops the others
+            stats["error"] = f"{row['full_name']}: {str(exc)[:300]}"
+            _set(db, str(row["id"]), waiting_for=f"error, retried next run: {str(exc)[:200]}")
+    return stats
+
+
+class Ctx:
+    def __init__(self, db, cfg, rh, sender, now, stats, actor, live, why_not):
+        self.db, self.cfg, self.rh, self.sender, self.now, self.stats, self.actor = db, cfg, rh, sender, now, stats, actor
+        self.live, self.why_not = live, why_not
+
+    def hours(self, row: dict) -> bool:
+        return in_working_hours(self.cfg, row["country"], self.sender.rt.settings.sending_timezone, self.now)
+
+
+def live_permitted(sender: Any) -> tuple[bool, str]:
+    """The same gate as a live email: live sending on, controls attested, no emergency stop."""
+    if sender.rt.repo.emergency_stopped():
+        return False, "the emergency stop is on"
+    if sender.is_dry_run():
+        return False, "live sending is off (LIVE_SENDING_ENABLED), so nothing goes to LinkedIn or the mailbox"
+    ok, why = sender.legacy.live_permitted()
+    return ok, why or ""
+
+
+# ---------------------------------------------------------------- helpers
+def _set(db: Database, lid: str, **cols: Any) -> None:
+    sets = ", ".join(f"{k}=%s" for k in cols)
+    db.run(f"UPDATE engine_linkedin_outreach SET {sets}, updated_at=now() WHERE id=%s", (*cols.values(), lid))
+
+
+def _move(x: Ctx, row: dict, state: str, reason: str, **cols: Any) -> None:
+    _set(x.db, str(row["id"]), state=state, waiting_for=cols.pop("waiting_for", None), **cols)
+    with x.db.tx() as c:
+        audit(c, x.actor, f"engine:linkedin_{state}", "engine_opportunity", str(row["opportunity_id"]),
+              {"contact_id": str(row["contact_id"]), "reason": reason, "campaign": row.get("rh_campaign_id")})
+    row.update(state=state, **cols)
+
+
+def _wait(x: Ctx, row: dict, why: str) -> None:
+    if row.get("waiting_for") != why:
+        _set(x.db, str(row["id"]), waiting_for=why)
+    x.stats["waiting"] += 1
+
+
+def _draft(x: Ctx, row: dict) -> dict | None:
+    return x.db.one("SELECT * FROM engine_drafts WHERE opportunity_id=%s AND contact_id=%s AND status <> 'rejected' "
+                    "ORDER BY created_at DESC LIMIT 1", (row["opportunity_id"], row["contact_id"]))
+
+
+def linkedin_approved_problem(db: Database, draft: dict | None) -> str | None:
+    """Why the note or first message may not go now: their own approval must be active and match them exactly (the
+    LinkedIn DM and the email are approved separately, operator 2026-12-11)."""
+    if draft is None or draft["status"] == DraftStatus.REJECTED:
+        return "no draft (the prospect was rejected)"
+    if not (draft["linkedin_note"] and draft["linkedin_message"]):
+        return "the LinkedIn note and first message to be written"
+    if draft["linkedin_rejected_reason"]:
+        return "new LinkedIn texts: you rejected these (regenerate or edit them, then approve)"
+    ap = dr.active_approval(db, str(draft["id"]), "linkedin")
+    if ap is None:
+        return "your approval of the LinkedIn note and first message"
+    if ap["content_hash"] != dr.linkedin_hash(draft) or dr.draft_hash(draft) != draft["content_hash"]:
+        return "your approval again: the LinkedIn texts changed"
+    return None
+
+
+def email_approved_problem(db: Database, draft: dict | None) -> str | None:
+    """Why the email may not go now: the email approval must be active and match it exactly."""
+    if draft is None or draft["status"] == DraftStatus.REJECTED:
+        return "no draft (the prospect was rejected)"
+    if draft["email_rejected_reason"]:
+        return "a new email: you rejected this one (regenerate or edit it, then approve)"
+    ap = dr.active_approval(db, str(draft["id"]))
+    if draft["status"] != DraftStatus.APPROVED or ap is None:
+        return "your approval of the email"
+    if ap["content_hash"] != dr.email_hash(draft) or dr.draft_hash(draft) != draft["content_hash"]:
+        return "your approval again: the email changed"
+    return None
+
+
+def _suppressed(x: Ctx, row: dict, draft: dict | None) -> dict | None:
+    """Their LinkedIn profile, their address, or the company's domain on the suppression list (suppressions.contact_id
+    points at the legacy pipeline's contacts, so engine contacts are matched by profile, address and domain)."""
+    return (is_suppressed(x.db, linkedin_url=row["profile_url"]) if row.get("profile_url") else None) or \
+        (is_suppressed(x.db, email=draft["recipient"]) if draft and draft["recipient"] else None) or \
+        (x.db.one("SELECT * FROM suppressions WHERE lower(domain)=%s LIMIT 1", (row["canonical_domain"].lower(),))
+         if row.get("canonical_domain") else None)
+
+
+def _target(x: Ctx, row: dict) -> dict | None:
+    return next((t for t in x.rh.client.campaign_targets(row["rh_campaign_id"])
+                 if str(t.get("prospectId")) == str(row["lead_id"])), None)
+
+
+def _accepted_target(t: dict | None) -> bool:
+    return bool(t) and str(t.get("inviteState") or "").lower() in ACCEPTED_STATES
+
+
+def _when(value: Any) -> dt.datetime | None:
+    if not value:
+        return None
+    return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _their_reply(x: Ctx, row: dict) -> dict | None:
+    """A message from them in the conversation after our first message (or after acceptance)."""
+    if not row.get("conversation_id"):
+        return None
+    since = row.get("messaged_at") or row.get("accepted_at") or row.get("invited_at")
+    for m in x.rh.client.messages(row["conversation_id"], x.rh.account_id()):
+        when = _when(m.get("createdAt"))
+        if not m.get("fromMe") and (since is None or (when and when > since)):
+            return m
+    return None
+
+
+def _to_email(x: Ctx, row: dict, reason: str) -> None:
+    _move(x, row, "emailing", reason, emailing_at=x.now, waiting_for="finding the address and sending the approved email")
+    x.stats["emailing"] += 1
+    _emailing(x, row)
+
+
+# ---------------------------------------------------------------- the steps
+def _planned(x: Ctx, row: dict) -> None:
+    draft = _draft(x, row)
+    why = linkedin_approved_problem(x.db, draft)
+    if why:
+        return _wait(x, row, why)
+    if _suppressed(x, row, draft):
+        return _move(x, row, "withdrawn", "the person or their domain is on the suppression list")
+    if not x.live:
+        return _wait(x, row, x.why_not)
+    if not x.hours(row):
+        return _wait(x, row, "outside the prospect's working hours; the request goes in the next window")
+    today = x.db.one("SELECT count(*) AS n FROM engine_linkedin_outreach WHERE inviting_at >= date_trunc('day', %s::timestamptz)",
+                     (x.now,))["n"]
+    if today >= x.cfg.linkedin.send.max_requests_per_day:
+        return _wait(x, row, f"today's {x.cfg.linkedin.send.max_requests_per_day} connection requests are used; tomorrow")
+    if not row["lead_id"]:
+        return _to_email(x, row, "no ReachHunt lead to send the request to")
+    client, account = x.rh.client, x.rh.account_id()
+    if not account:
+        return _wait(x, row, "no connected LinkedIn account in ReachHunt")
+    if row.get("rh_campaign_id"):                    # created on an earlier run that stopped before starting it
+        client.delete_campaigns([row["rh_campaign_id"]])
+    note, message = draft["linkedin_note"], draft["linkedin_message"]
+    if "{" in message or "}" in message or "{" in note or "}" in note:
+        return _wait(x, row, "the texts contain { or }, which ReachHunt reads as fill-in markers: edit them out first")
+    name = f"Dentrebair {row['company_name']}"[:49] + f" {x.now:%Y-%m-%d}"
+    camp = client.create_connect_campaign(name, account, x.rh.lists.get("enrich"), str(row["lead_id"]), note,
+                                          x.cfg.linkedin.send.withdraw_after_days, message=message)
+    cid = str(camp.get("id") or "")
+    if not cid:
+        return _to_email(x, row, "ReachHunt did not create the campaign")
+    _set(x.db, str(row["id"]), rh_campaign_id=cid)
+    row["rh_campaign_id"] = cid
+    list_id = x.rh.lists.get("enrich")
+    problem = campaign_problem(client.campaign(cid), note, list_id, str(row["lead_id"]), message)
+    if problem:
+        client.delete_campaigns([cid])
+        _set(x.db, str(row["id"]), rh_campaign_id=None)
+        return _to_email(x, row, f"ReachHunt did not keep the request as approved ({problem}); the campaign was deleted")
+    client.start_campaign(cid)
+    problem = targets_problem(client.campaign_targets(cid), str(row["lead_id"]))
+    if problem:                                      # targets are worked out at start: anyone else, and it is deleted
+        client.delete_campaigns([cid])
+        return _to_email(x, row, f"the started campaign {problem}; it was deleted")
+    _move(x, row, "inviting", "campaign started with the approved note and first message", inviting_at=x.now,
+          waiting_for="ReachHunt to send the connection request")
+    x.stats["requests"] += 1
+
+
+def _message_text(step: dict) -> list:
+    inner = step.get("step") if isinstance(step.get("step"), dict) else step
+    return list(inner.get("variants") or [])
+
+
+def campaign_problem(camp: dict, note: str, list_id: str, lead_id: str, message: str | None = None) -> str | None:
+    """The draft campaign as read back: one connection request carrying the approved note word for word, then (with
+    `message`) one condition that waits until the request is accepted and sends the approved first message word for
+    word, and nothing else; an audience of exactly this one lead of this list. A draft's audience is not counted yet
+    (ReachHunt reports 0 even for a whole list, seen 2026-12-11), so the selection itself is checked here and the
+    people after the start."""
+    steps = camp.get("workflow") or []
+    connect = [s for s in steps if s.get("type") == "connect"]
+    want = 1 if message is None else 2
+    if len(steps) != want or len(connect) != 1 or steps[0].get("type") != "connect":
+        return f"{len(steps)} steps instead of the connection request" + ("" if message is None else " and the first message")
+    if connect[0].get("note") != note:
+        return "the note is not the approved text"
+    if message is not None:
+        cond = steps[1]
+        if (cond.get("type"), cond.get("condition"), cond.get("delayType")) != ("condition", "invite_accepted", "wait_until"):
+            return "the first message is not held until the request is accepted"
+        yes, no = cond.get("yes") or [], cond.get("no") or []
+        if no or len(yes) != 1 or yes[0].get("type") != "message" or _message_text(yes[0]) != [message]:
+            return "the first message is not the approved text"
+    aud = camp.get("audience") or []
+    if len(aud) != 1 or aud[0].get("mode", "include") != "include" or str(aud[0].get("leadListId")) != str(list_id):
+        return "the audience is not the one lead list"
+    sel = aud[0].get("selection") or {}
+    if sel.get("mode") != "include" or [str(i) for i in sel.get("ids") or []] != [lead_id]:
+        return "the audience is not this one person"
+    return None
+
+
+def targets_problem(targets: list[dict], lead_id: str) -> str | None:
+    """Once started, the campaign may hold this one person and nobody else (none yet is fine: still being worked out)."""
+    others = [t for t in targets if str(t.get("prospectId")) != lead_id]
+    if others or len(targets) > 1:
+        return f"targets {len(targets)} people, not only this one"
+    return None
+
+
+def _inviting(x: Ctx, row: dict) -> None:
+    if _stopped_by_operator(x, row):
+        return
+    targets = x.rh.client.campaign_targets(row["rh_campaign_id"])
+    problem = targets_problem(targets, str(row["lead_id"]))
+    if problem:
+        x.rh.client.delete_campaigns([row["rh_campaign_id"]])
+        return _to_email(x, row, f"the campaign {problem}; it was deleted")
+    t = next(iter(targets), None)
+    if t and (t.get("error") or t.get("failedAt")):
+        return _to_email(x, row, f"ReachHunt could not send the request: {t.get('error') or 'failed'}")
+    invited = _when(t.get("invitedAt")) if t else None
+    if invited:
+        due = invited + dt.timedelta(hours=x.cfg.linkedin.send.accept_wait_hours)
+        _move(x, row, "invited", "ReachHunt sent the connection request", invited_at=invited, accept_due_at=due,
+              invite_state=t.get("inviteState"), conversation_id=t.get("conversationId") or None,
+              waiting_for=f"acceptance until {due:%Y-%m-%d %H:%M} UTC; then the email")
+        x.stats["invited"] += 1
+        return _invited(x, row, target=t)
+    if x.now - row["inviting_at"] > dt.timedelta(hours=x.cfg.linkedin.send.invite_timeout_hours):
+        x.rh.client.delete_campaigns([row["rh_campaign_id"]])
+        return _to_email(x, row, f"ReachHunt did not send the request within {x.cfg.linkedin.send.invite_timeout_hours:g} hours")
+    _wait(x, row, "ReachHunt to send the connection request")
+
+
+def _stopped_by_operator(x: Ctx, row: dict) -> bool:
+    """The LinkedIn DM was rejected (or its approval voided) after the campaign started: the campaign holds the old
+    first message, so it is stopped before ReachHunt can send it, and the email path starts."""
+    why = linkedin_approved_problem(x.db, _draft(x, row))
+    if not why or not row.get("rh_campaign_id") or row.get("messaged_at"):
+        return False
+    x.rh.client.delete_campaigns([row["rh_campaign_id"]])
+    _set(x.db, str(row["id"]), rh_campaign_id=None)
+    row["rh_campaign_id"] = None
+    _to_email(x, row, f"the LinkedIn DM is no longer approved ({why}); ReachHunt's campaign was stopped so its first "
+                      "message does not go")
+    return True
+
+
+def _invited(x: Ctx, row: dict, *, target: dict | None = None) -> None:
+    if _stopped_by_operator(x, row):
+        return
+    t = target if target is not None else _target(x, row)
+    if t and t.get("inviteState") != row.get("invite_state"):
+        _set(x.db, str(row["id"]), invite_state=t.get("inviteState"))
+    if _accepted_target(t):
+        _move(x, row, "accepted", "the connection request was accepted", accepted_at=x.now,
+              conversation_id=t.get("conversationId") or row.get("conversation_id"),
+              waiting_for="sending the approved first message")
+        return _accepted(x, row)
+    if x.now >= row["accept_due_at"]:
+        return _to_email(x, row, f"not accepted within {x.cfg.linkedin.send.accept_wait_hours:g} hours")
+    _wait(x, row, f"acceptance until {row['accept_due_at']:%Y-%m-%d %H:%M} UTC; then the email")
+
+
+def _accepted(x: Ctx, row: dict) -> None:
+    """The first message goes as soon as the request is accepted, at any hour (operator, 2026-12-11). The campaign
+    carries it and ReachHunt sends it on acceptance; the app watches the conversation for it. Only for a campaign
+    without the message (none since 2026-12-11) does the app send it itself."""
+    if _stopped_by_operator(x, row):
+        return
+    draft = _draft(x, row)
+    if row.get("rh_campaign_id"):
+        client, account = x.rh.client, x.rh.account_id()
+        conv = row.get("conversation_id") or str(client.conversation_for(str(row["lead_id"]), account).get("conversationId") or "")
+        if conv:
+            text = (draft or {}).get("linkedin_message") or ""
+            mine = next((m for m in client.messages(conv, account)
+                         if m.get("fromMe") and (m.get("text") or "").strip() == text.strip()), None)
+            if mine:
+                return _messaged_now(x, row, conv, str(mine.get("messageId") or ""), _when(mine.get("createdAt")) or x.now)
+            _set(x.db, str(row["id"]), conversation_id=conv)
+        return _wait(x, row, "ReachHunt to send the approved first message (it goes as soon as ReachHunt sees the acceptance)")
+    why = linkedin_approved_problem(x.db, draft)
+    if why:
+        return _wait(x, row, why)
+    if _suppressed(x, row, draft):
+        return _move(x, row, "withdrawn", "the person or their domain is on the suppression list")
+    if not x.live:
+        return _wait(x, row, x.why_not)
+    client, account = x.rh.client, x.rh.account_id()
+    text = draft["linkedin_message"]
+    conv = row.get("conversation_id") or str(client.conversation_for(str(row["lead_id"]), account).get("conversationId") or "")
+    if not conv:
+        return _wait(x, row, "ReachHunt has no conversation with the person yet")
+    if row.get("message_attempt_at"):                # handed over before: never twice; look for it first
+        mine = next((m for m in client.messages(conv, account) if m.get("fromMe") and (m.get("text") or "").strip() == text.strip()), None)
+        if mine:
+            return _messaged_now(x, row, conv, str(mine.get("messageId") or ""), _when(mine.get("createdAt")) or x.now)
+    _set(x.db, str(row["id"]), conversation_id=conv, message_attempt_at=x.now)
+    try:
+        sent = client.send_message(conv, account, text)
+    except RetryableToolError as exc:                # it may have gone: the next run looks for it before sending again
+        return _wait(x, row, f"ReachHunt did not confirm the message ({str(exc)[:120]}); checked next run")
+    except Exception:
+        _set(x.db, str(row["id"]), message_attempt_at=None)       # refused: it did not go
+        raise
+    _messaged_now(x, row, conv, str(sent.get("messageId") or (sent.get("message") or {}).get("messageId") or ""), x.now)
+
+
+def _messaged_now(x: Ctx, row: dict, conv: str, message_id: str, when: dt.datetime) -> None:
+    due = when + dt.timedelta(hours=x.cfg.linkedin.send.reply_wait_hours)
+    _move(x, row, "messaged", "the approved first message was sent", conversation_id=conv, message_id=message_id or None,
+          messaged_at=when, reply_due_at=due, waiting_for=f"a reply until {due:%Y-%m-%d %H:%M} UTC; then the email")
+    x.stats["messaged"] += 1
+
+
+def _messaged(x: Ctx, row: dict) -> None:
+    reply = _their_reply(x, row)
+    if reply:
+        _move(x, row, "replied", "they replied on LinkedIn; the conversation continues there and no email goes",
+              replied_at=_when(reply.get("createdAt")) or x.now)
+        x.stats["replied"] += 1
+        return
+    if x.now >= row["reply_due_at"]:
+        return _to_email(x, row, f"no reply within {x.cfg.linkedin.send.reply_wait_hours:g} hours of the first message")
+    _wait(x, row, f"a reply until {row['reply_due_at']:%Y-%m-%d %H:%M} UTC; then the email")
+
+
+def _emailing(x: Ctx, row: dict) -> None:
+    from dentrebair.engine.email_lookup import queue as queue_lookup
+    if row.get("conversation_id") and _their_reply(x, row):
+        _move(x, row, "replied", "they replied on LinkedIn before the email went; no email", replied_at=x.now)
+        x.stats["replied"] += 1
+        return
+    draft = _draft(x, row)
+    if draft is None:
+        return _wait(x, row, "no draft")
+    if draft["status"] == DraftStatus.SENT:
+        _move(x, row, "emailed", "the email was sent", emailed_at=draft.get("sent_at") or x.now)
+        x.stats["emailed"] += 1
+        return
+    if not draft["recipient"]:
+        lk = x.db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s ORDER BY created_at DESC LIMIT 1",
+                      (row["contact_id"],))
+        if lk is None:
+            with x.db.tx() as c:
+                queue_lookup(c, str(row["contact_id"]), str(row["opportunity_id"]),
+                             "LinkedIn got no answer in time (D-063); ReachHunt's email search")
+            return _wait(x, row, "ReachHunt is looking for the email address")
+        if lk["status"] in ("not_found", "failed", "found"):      # found but not attached: not valid, off-domain or suppressed
+            _move(x, row, "no_address", f"no usable email address: {lk['detail'] or lk['status']}")
+            x.stats["no_address"] += 1
+            return
+        return _wait(x, row, "ReachHunt is looking for the email address")
+    why = email_approved_problem(x.db, draft)
+    if why:
+        return _wait(x, row, why)
+    if not x.live:
+        return _wait(x, row, x.why_not)
+    if not x.hours(row):
+        return _wait(x, row, "outside the prospect's working hours; the email goes in the next window")
+    s = x.sender
+    p = s.preview(str(draft["id"]))
+    rep = s.send(str(draft["id"]), mailbox_id=str(p.mailbox["id"]), send_hash=p.send_hash, actor=x.actor)
+    if rep.status == "SENT":
+        _move(x, row, "emailed", f"the approved email was sent to {draft['recipient']}", emailed_at=x.now)
+        x.stats["emailed"] += 1
+    elif rep.status == "UNCERTAIN":
+        _wait(x, row, "the mail service did not confirm the email; the Sent-folder check decides")
+    else:
+        _wait(x, row, f"email not sent: {rep.detail or rep.status.lower()}"[:300])
+
+
+# ---------------------------------------------------------------- for the email lookup and the page
+def holds_email_search(db: Database, contact_id: str) -> bool:
+    """ReachHunt's paid email search waits while LinkedIn still has its chance, and never runs after a LinkedIn reply."""
+    return db.one("SELECT 1 AS x FROM engine_linkedin_outreach WHERE contact_id=%s AND route='linkedin' AND state = ANY(%s) LIMIT 1",
+                  (contact_id, list(BEFORE_EMAIL))) is not None

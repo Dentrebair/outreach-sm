@@ -286,7 +286,7 @@ def test_playbook_pages_generate_review_confirm_and_preview(db, settings, policy
     page = client.get(page_url).text
     assert "used in email" in page and "passed review" in page
     assert client.post(page_url + "/status", data={"csrf": token, "status": "PAUSED"}, follow_redirects=False).status_code == 303
-    assert "PAUSED" in client.get("/playbooks").text
+    assert '<span class="badge b-warn">Paused</span>' in client.get("/playbooks").text
     prospect_page = client.get(f"/prospects/{pid}").text
     assert "alternative design" in prospect_page and "Playbook" in prospect_page
 

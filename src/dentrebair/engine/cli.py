@@ -1,4 +1,6 @@
-"""`dentrebair engine ...`: source, import, research, exception, work and status for the new pipeline. Nothing here sends."""
+"""`dentrebair engine ...`: source, import, research, exception, work and status for the new pipeline. Nothing here sends,
+except D-063's LinkedIn route (`engine linkedin --send`, and `engine work`): the connection request, first message and
+email the operator approved, only while live sending is permitted."""
 from __future__ import annotations
 
 import argparse
@@ -139,9 +141,17 @@ def cmd_work(a) -> None:
         out = run_one(db, rt.gateway, rt.handlers, lease_seconds=rt.cfg.lease_seconds, campaign_id=a.campaign)
         if out is None:
             print("queue empty")
+            checked = _linkedin_checks(db)
+            if checked is not None:
+                print("linkedin checks:", json.dumps(checked, default=str))
             looked = _lookups(db)
             if looked is not None:
                 print("reachhunt email lookups:", json.dumps(looked, default=str))
+            sent = _outreach(db)
+            if sent is not None:
+                print("linkedin outreach:", json.dumps(sent, default=str))
+            if (checked or {}).get("texts_queued"):      # a buyer just confirmed for LinkedIn: write their texts now
+                continue
             return
         tid, status = out
         t = db.one("SELECT kind, termination_reason, result, last_error FROM engine_research_tasks WHERE id=%s", (tid,))
@@ -159,6 +169,63 @@ def _lookups(db) -> dict | None:
     from dentrebair.engine.runtime import email_verifier, reachhunt_provider
     rh = reachhunt_provider(db=db)
     return None if rh is None else run_lookups(db, EngineConfig.load(get_policy()), rh, verifier=email_verifier())
+
+
+def _linkedin_checks(db) -> dict | None:
+    """D-063: move LinkedIn checks on by one step (None when ReachHunt is not configured)."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.linkedin import run_checks
+    from dentrebair.engine.runtime import reachhunt_provider
+    rh = reachhunt_provider(db=db)
+    return None if rh is None else run_checks(db, EngineConfig.load(get_policy()), rh)
+
+
+def _outreach(db) -> dict | None:
+    """D-063 (L3): move approved LinkedIn-route prospects on by one step (None when ReachHunt is not configured)."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.linkedin_send import run_outreach
+    from dentrebair.engine.runtime import email_verifier, reachhunt_provider
+    from dentrebair.engine.sending import EngineSender
+    from dentrebair.orchestrator.runtime import build_runtime
+    rh = reachhunt_provider(db=db)
+    if rh is None:
+        return None
+    cfg = EngineConfig.load(get_policy())
+    return run_outreach(db, cfg, rh, EngineSender(build_runtime(db=db), cfg, verifier=email_verifier()))
+
+
+def cmd_linkedin(a) -> None:
+    """D-063: decide LinkedIn or email for each chosen buyer. --queue-existing first queues buyers chosen before the
+    check existed (open opportunities not yet sent). Then every open check moves on one step; run it again later
+    for people ReachHunt is still adding."""
+    from dentrebair.engine.linkedin import queue_existing
+    from dentrebair.persistence.db import get_db
+    db = get_db()
+    out: dict = {}
+    if a.queue_existing:
+        out["queued"] = queue_existing(db, campaign_id=a.campaign)
+    if a.loop:                                # L3: keep the 4-hour waits moving until stopped (Ctrl-C)
+        import time
+        from dentrebair.engine.config import EngineConfig
+        minutes = max(5, a.every) if a.every else EngineConfig.load(get_policy()).linkedin.send.poll_minutes
+        while True:
+            out = {"at": __import__("datetime").datetime.now().isoformat(timespec="seconds"), "checks": _linkedin_checks(db),
+                   "lookups": _lookups(db), "outreach": _outreach(db)}
+            print(json.dumps(out, default=str), flush=True)
+            time.sleep(minutes * 60)
+    out["checks"] = _linkedin_checks(db) or "not configured (ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY)"
+    if a.send:
+        out["outreach"] = _outreach(db)
+    if a.texts:                               # L2: note and first message for LinkedIn-route drafts that have none
+        from dentrebair.engine.linkedin_texts import queue_if_planned
+        out["texts_queued"] = [r["opportunity_id"] for r in db.all(
+            "SELECT DISTINCT opportunity_id FROM engine_linkedin_outreach WHERE route='linkedin'")
+            if (queue_if_planned(db, str(r["opportunity_id"])) or {}).get("queued")]
+    out["routes"] = db.all("SELECT co.name AS company, ct.full_name AS buyer, l.state, l.route, l.reason, l.waiting_for, l.credits "
+                           "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
+                           "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
+                           "WHERE (%s::uuid IS NULL OR o.campaign_id=%s::uuid) ORDER BY l.created_at", (a.campaign, a.campaign))
+    print(json.dumps(out, indent=2, default=str))
 
 
 def cmd_emails(a) -> None:
@@ -269,6 +336,17 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--campaign")
     s.add_argument("--retry", action="store_true", help="check the published address and Reacher's patterns again first")
     s.set_defaults(fn=cmd_emails)
+    s = es.add_parser("linkedin", help="decide LinkedIn or email for each chosen buyer (D-063): free search, activity filter, add lead")
+    s.add_argument("--campaign")
+    s.add_argument("--queue-existing", action="store_true", help="also check buyers chosen before the LinkedIn check existed")
+    s.add_argument("--texts", action="store_true",
+                   help="queue the LinkedIn note and first message for LinkedIn-route drafts without them; then run `engine work`")
+    s.add_argument("--send", action="store_true",
+                   help="L3: move approved prospects on one step (request, first message on acceptance, email when no answer)")
+    s.add_argument("--loop", action="store_true",
+                   help="repeat the checks, email lookups and --send until stopped, every engine.linkedin.send.poll_minutes (60)")
+    s.add_argument("--every", type=int, default=0, metavar="MINUTES", help="with --loop: another interval, at least 5 minutes")
+    s.set_defaults(fn=cmd_linkedin)
     s = es.add_parser("status", help="campaign spend, tasks and screened companies")
     s.add_argument("--campaign")
     s.set_defaults(fn=cmd_status)

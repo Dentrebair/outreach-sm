@@ -177,7 +177,7 @@ def test_no_match_or_several_matches_add_nobody(db, queued):
     run_lookups(db, x.rt.cfg, rh)
     assert lookup(db, x.oid)["status"] == "not_found" and "import" not in kinds(rh) and lookup(db, x.oid)["credits"] == 0
     searches = [c for c in rh.client.calls if c[0] == "search"]
-    assert len(searches) == 2 and searches[0][2] and searches[1][2] == ()      # company words, then the name alone
+    assert [c[2] for c in searches] == [("Synthetic Freight 1 LLC",), ("Synthetic",), ()]   # company, its first word, name alone
 
 
 def test_two_people_on_the_domain_are_not_guessed_between(db, queued):

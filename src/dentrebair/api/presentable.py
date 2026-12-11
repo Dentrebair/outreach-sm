@@ -1,0 +1,71 @@
+"""Small display helpers for the operator pages: friendly dates, playbook titles and scenario lists."""
+from __future__ import annotations
+
+import datetime as dt
+import re
+
+
+def when(value) -> str:
+    """'Today, 23:29', 'Yesterday, 08:05', '7 Dec, 23:29' or '7 Dec 2025, 23:29'."""
+    if not value:
+        return ""
+    if not isinstance(value, dt.datetime):
+        return day(value)
+    now = dt.datetime.now(value.tzinfo) if value.tzinfo else dt.datetime.now()
+    t = value.strftime("%H:%M")
+    d = value.date()
+    if d == now.date():
+        return f"Today, {t}"
+    if d == now.date() - dt.timedelta(days=1):
+        return f"Yesterday, {t}"
+    return f"{day(value)}, {t}"
+
+
+def day(value) -> str:
+    """'7 Dec' this year, '7 Dec 2025' otherwise."""
+    if not value:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = dt.date.fromisoformat(value[:10])
+        except ValueError:
+            return value
+    d = value.date() if isinstance(value, dt.datetime) else value
+    year = "" if d.year == dt.date.today().year else f" {d.year}"
+    return f"{d.day} {d.strftime('%b')}{year}"
+
+
+def pb_title(text: str | None) -> str:
+    """The playbook's name from the first line of an instruction ('Playbook 5 - Revenue leakage-based outreach')."""
+    first = (text or "").strip().split("\n", 1)[0]
+    first = re.split(r"\s+Objective:", first, maxsplit=1)[0]
+    first = re.sub(r"^\s*playbook\s*\d+\s*[-–—:]\s*", "", first, flags=re.I)
+    first = first[:90].strip(" -—")
+    return first[:1].upper() + first[1:] if first else "Untitled playbook"
+
+
+def pb_objective(text: str | None) -> str:
+    m = re.search(r"Objective:\s*(.+?)(?:(?<=[.!?])\s|\n|$)", text or "", re.S)
+    return m.group(1).strip() if m else ""
+
+
+def scenarios(text: str | None) -> list[str]:
+    """'- ' lines of a 'when to use' text as a list."""
+    return [re.sub(r"^\s*[-*•]\s*", "", ln).strip() for ln in (text or "").splitlines() if ln.strip()]
+
+
+def words(value) -> str:
+    """'HUMAN_VALIDATED' -> 'Human validated', '1 discovery' -> 'Discovery'."""
+    v = re.sub(r"^\d+\s+", "", str(value or "")).replace("_", " ").strip()
+    return v[:1].upper() + v[1:].lower() if v else ""
+
+
+def qty(value) -> str:
+    """2.0 -> '2', 0.705 -> '0.71', None -> 'no data yet'."""
+    if value is None:
+        return "No data yet"
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{f:,.0f}" if f == int(f) else f"{f:,.2f}".rstrip("0").rstrip(".") if abs(f) >= 0.01 else f"{f:.4f}"
