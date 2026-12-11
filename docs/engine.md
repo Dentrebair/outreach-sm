@@ -34,6 +34,7 @@ approved email at a time when the operator clicks, and only when live sending is
 | `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search). |
 | `linkedin.py` | D-063: LinkedIn or email for each chosen buyer (people search, recent-activity filter, add, full-name check). |
 | `linkedin_texts.py` | D-063: the LinkedIn connection note and first message: `linkedin_texts` task, checks, approval with the email. |
+| `linkedin_send.py` | D-063 L3: the connection request, the first message on acceptance, the email when LinkedIn gets no answer. |
 | `drafts.py` | `draft` task, the text checks (AT-43), and review: edit, recipient, approve, reject, CSV export. |
 | `capabilities.yaml`, `capabilities.py` | Services and proof registry from dentrebair.com: case studies, guides, capabilities. |
 | `runtime.py`, `cli.py` | Builds providers and handlers from settings; `dentrebair engine source / import / research / exception / verify / outreach / rank / work / emails / linkedin / status`. |
@@ -237,7 +238,7 @@ queues a check in `engine_linkedin_outreach`. The same free people search as abo
 company's domain; the same search again with ReachHunt's "posted on LinkedIn recently" filter says whether they are
 active. Active: they are added to the enrichment lead list (1,000 credits) and, once their full name matches, the
 buyer takes the LinkedIn route (`planned`). No single match, not active, a different full name, or never added: the
-email route, as today. `dentrebair engine linkedin [--queue-existing]` moves each check one step (`engine work` does
+email route, as today. `dentrebair engine linkedin [--queue-existing] [--send] [--every MINUTES]` moves each check one step (`engine work` does
 too), at most `engine.linkedin.max_checks_per_day` new ones a day; `--queue-existing` first queues buyers chosen before
 the check existed. The review page shows the route as "Channel".
 
@@ -252,8 +253,28 @@ the draft: an edit of any of the three texts is a new version, and one approval 
 join the hash only when present, so drafts without them keep their hash). A LinkedIn-route draft cannot be approved
 until both texts exist. `dentrebair engine linkedin --texts` queues them for LinkedIn-route drafts that have none; the
 review page shows them above the email, with their own fields in Edit draft and a "Write LinkedIn texts" button.
-Sending on LinkedIn, the 4-hour waits and the email after them are phases L3 and L4; until then every draft follows the
-email path.
+
+**LinkedIn sending** (D-063 L3, `linkedin_send.py`, migration 027). A LinkedIn-route draft may be approved before its
+address is known: the approval then binds the three texts but not the recipient (`engine_drafts.recipient_bound`
+false). An address found later is attached to the approved version without a new one, only when rated valid, on the
+company's own domain and not suppressed; an address the operator types always needs a new approval. `run_outreach`
+moves each approved prospect one step per run, and only while live sending is permitted (LIVE_SENDING_ENABLED, the
+controls attestation, no emergency stop):
+- the connection request: a one-person ReachHunt campaign in the `workflow` format, read back before it starts (the
+  note word for word; the audience exactly this lead of the enrichment list) and its targets checked right after (a
+  draft campaign's audience is not counted until it starts); otherwise it is deleted and the email path starts.
+  At most `engine.linkedin.send.max_requests_per_day` (10) a day, inside the prospect's working hours (09:00-18:00 in
+  their country, `engine.linkedin.send.timezones`);
+- accepted at any time before `accept_wait_hours` (4) from the request: the approved first message goes as soon as the
+  acceptance is seen, at any hour (operator, 2026-12-11), never twice (the conversation is searched for it before any
+  second hand-over);
+- a reply on LinkedIn ends the email path; ReachHunt's paid email search waits while LinkedIn still has its chance
+  (`holds_email_search`) and never runs after a reply;
+- no acceptance, or no reply within `reply_wait_hours` (4) of the first message: the address (the draft's own, or a
+  ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, inside
+  working hours. No address found: `no_address`.
+`dentrebair engine linkedin --send` runs one step; `--every 5` repeats the checks, lookups and sends every 5 minutes so
+the 4-hour waits move (`engine work` runs one step when its queue empties). Webhooks and replies are L4.
 
 **Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
 absent or unknown. Readiness follows the evidence gates:

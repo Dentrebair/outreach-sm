@@ -344,6 +344,17 @@ engine:
     max_checks_per_day: 10     # buyers checked per day; a confirmed active buyer is added as a lead (1,000 credits)
     note_max_chars: 300        # connection note; Premium allows 300 (checked by hand 2026-12-10)
     message_max_words: 80      # first LinkedIn message after they accept; text only, no link, no image
+    send:                      # L3: nothing goes to LinkedIn unless live sending is on (LIVE_SENDING_ENABLED)
+      enabled: true
+      accept_wait_hours: 4     # accepted within this: the first message goes at once; otherwise the email
+      reply_wait_hours: 4      # no reply to the first message within this: the email
+      max_requests_per_day: 10 # stay well under LinkedIn's weekly invitation limit
+      withdraw_after_days: 21  # ReachHunt withdraws a request nobody accepted
+      invite_timeout_hours: 48 # ReachHunt never sent the request (limits, account problem): email instead
+      work_start_hour: 9       # requests and emails go 09:00-18:00 in the prospect's country; the first
+      work_end_hour: 18        # message goes whenever they accept
+      timezones: {AE: Asia/Dubai, SA: Asia/Riyadh, QA: Asia/Qatar, KW: Asia/Kuwait, BH: Asia/Bahrain, OM: Asia/Muscat,
+                  IN: Asia/Kolkata, GB: Europe/London}
 
   outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
     model_tier: light

@@ -1,6 +1,6 @@
 # Plan: LinkedIn first, email only when LinkedIn gets no answer (D-063)
 
-Status: **approved** by the operator 2026-12-10. L1 (LinkedIn check and route) built 2026-12-10; L2 (note and first message) built 2026-12-11; L3 to L5 not yet.
+Status: **approved** by the operator 2026-12-10. L1 (LinkedIn check and route) built 2026-12-10; L2 (note and first message) built 2026-12-11; L3 (request, first message, email when no answer) built 2026-12-11; L4 and L5 not yet.
 
 The aim (operator, 2026-12-10): try LinkedIn first with prospects who are active there. Continue on LinkedIn while they
 answer. Find their email address and send the email only when LinkedIn gets no answer in time.
@@ -51,8 +51,9 @@ point, even after the email went, moves the conversation to LinkedIn and stops f
    "withdrawAfterDays"}`. In the older `sequence` format ReachHunt accepts the note and silently drops it (seen
    2026-12-10), so the app reads the campaign back and refuses to start it unless the note is there word for word.
    Campaign names are limited to 60 characters.
-5. **Accepted within 4 hours.** The app sends the approved first message through ReachHunt's conversation API and
-   starts a second 4-hour wait for a reply. Both waits are settings (`engine.linkedin.accept_wait_hours`,
+5. **Accepted within 4 hours.** The app sends the approved first message through ReachHunt's conversation API as soon
+   as it sees the acceptance, at any hour, not at the end of the wait (operator, 2026-12-11), and starts a second
+   4-hour wait for a reply. Both waits are settings (`engine.linkedin.accept_wait_hours`,
    `engine.linkedin.reply_wait_hours`, default 4).
 6. **No answer in time: find the address, then email.** Only now does the paid email search run:
    - the free steps (address on the website, Reacher patterns) already ran when the buyer was chosen, as today; if one
@@ -106,9 +107,18 @@ Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10)
 - Later migrations (L3, L4): ReachHunt campaign and conversation ids and the due times on the outreach row;
   `engine_conversation_messages` (every message in and out on either channel, with the operator's approval for each
   one sent); `engine_webhook_events` (event `id` unique, for skipping repeats).
-- **Still to settle in L3:** the approval requires a recipient today. A LinkedIn-route draft is to be approved before
-  its address is found (step 6), so L3 lets it be approved without one and attaches the address later under the
-  step-6 rule.
+- Migration 027 (L3, built): the campaign id, ReachHunt's invite state and every step's time on the outreach row
+  (`inviting_at`, `invited_at`, `accept_due_at`, `accepted_at`, `messaged_at`, `reply_due_at`, `replied_at`,
+  `emailing_at`, `emailed_at`, `waiting_for`); states `inviting`, `emailing` and `no_address` added; and
+  `engine_drafts.recipient_bound`: false when a LinkedIn-route draft was approved without an address, so an address
+  found later (valid, on the company's domain, not suppressed) joins the approved version without a new one.
+- **Campaign format checked live** (2026-12-11, two more unstarted campaigns, each deleted at once): ReachHunt keeps the
+  `workflow` note and echoes the one-lead selection (`{"mode": "include", "ids": [lead id]}`), but counts a draft
+  campaign's audience as 0, even a whole list; targets are worked out when it starts. So the app checks the echoed note
+  and selection before starting, and the campaign's targets right after (anyone but this one person: deleted). Its
+  default sending settings: 10 an hour, 20 a day per account, Monday to Friday 09:00-18:00 in each lead's time zone.
+- **Not yet seen live:** the value of `inviteState` once a request is accepted. The app treats `accepted` or `connected`
+  as accepted and stores the raw value it reads (`invite_state`); the first live request (L3's "done when") shows it.
 - **Activity filter** (checked live 2026-12-10): ReachHunt's `recentActivity` is a search filter, not a field on each
   result. A filtered search returns a subset of the plain one and the same answer on repeat; the `total` it reports is
   not narrowed, so the check compares member ids, never totals.
@@ -138,7 +148,7 @@ Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10)
 | L0 | check 2 | done 2026-12-10 |
 | L1 | LinkedIn check, channel choice, migration 025 | built 2026-12-10: `engine/linkedin.py`, `dentrebair engine linkedin`, 18 tests |
 | L2 | note and first message: drafts, checks, one approval for all three texts | built 2026-12-11: `engine/linkedin_texts.py`, migration 026, 12 tests |
-| L3 | per-person campaign, the two 4-hour waits, find-then-email, working hours | one live request to a friendly contact, through to the email |
+| L3 | per-person campaign, the two 4-hour waits, find-then-email, working hours | built 2026-12-11: `engine/linkedin_send.py`, migration 027, 21 tests; done when one live request to a friendly contact goes through to the email |
 | L4 | replies on both channels: drafted answer, approve, send, opt-out everywhere; webhook endpoint | one live reply answered |
 | L5 | pilot: 5 prospects | acceptance within 4 hours, reply rate, channel replied on, credits per prospect, recorded |
 

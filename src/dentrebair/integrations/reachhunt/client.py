@@ -22,12 +22,16 @@ Re-read 2026-12-10 for D-062 (one real people search made with the operator's ke
     has id (LinkedIn member ID, ACoA...), firstName only (the full name shows once added), jobTitle, company, website.
   * POST /search/people/import {memberIds, targetLeadListId, accountId?}  adds them as leads (an import job);
     1,000 credits per new lead, nothing for one already in the workspace (contact alreadyExists).
+Re-read 2026-12-11 for D-063 (L3): POST /campaigns (draft; `workflow` steps, `audience` [{leadListId, mode, selection}]),
+GET /campaigns/{id}, POST /campaigns/{id}/start, DELETE /campaigns {ids}, GET /campaigns/{id}/targets (status,
+inviteState, invitedAt, conversationId, replied, error), POST /conversations/get-or-create {prospectId, accountId},
+POST /conversations/{id}/messages {accountId, text}, GET /conversations/{id}/messages (newest first; fromMe, createdAt).
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Callable
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import httpx
 
@@ -153,6 +157,59 @@ class ReachHuntClient:
 
     def remove_leads(self, list_id: str, lead_ids: list[str]) -> int:
         return int(self._call("DELETE", f"/leads/{list_id}/prospects", json={"ids": lead_ids}).get("deleted", 0))
+
+    # ---- D-063 (L3): one-person campaigns for connection requests, and conversations for the first message
+    def create_connect_campaign(self, name: str, account_id: str, list_id: str, lead_id: str, note: str,
+                                withdraw_after_days: int) -> dict:
+        """A draft LinkedIn campaign whose audience is one lead of a list and whose only step is a connection request
+        with this note. Written in the `workflow` format: in the older `sequence` format ReachHunt accepts the note and
+        drops it (seen 2026-12-10). Names are limited to 60 characters."""
+        body = {"name": name[:60], "platform": "linkedin", "accountIds": [account_id],
+                "audience": [{"leadListId": list_id, "mode": "include", "selection": {"mode": "include", "ids": [lead_id]}}],
+                "workflow": [{"id": "connect", "type": "connect", "note": note, "withdrawAfterDays": withdraw_after_days}]}
+        data = self._call("POST", "/campaigns", json=body)
+        return data.get("campaign", data) if isinstance(data, dict) else {}
+
+    def campaign(self, campaign_id: str) -> dict:
+        data = self._call("GET", f"/campaigns/{campaign_id}")
+        return data.get("campaign", data) if isinstance(data, dict) else {}
+
+    def start_campaign(self, campaign_id: str) -> dict:
+        return self._call("POST", f"/campaigns/{campaign_id}/start") or {}
+
+    def delete_campaigns(self, campaign_ids: list[str]) -> int:
+        """A running campaign is stopped first (docs)."""
+        return int((self._call("DELETE", "/campaigns", json={"ids": campaign_ids}) or {}).get("deleted", 0))
+
+    def campaign_targets(self, campaign_id: str) -> list[dict]:
+        """Where each person in the campaign stands: status, inviteState, invitedAt, conversationId, replied, error."""
+        out, page = [], 1
+        while True:
+            data = self._call("GET", f"/campaigns/{campaign_id}/targets", params={"page": page, "limit": 100})
+            out += data.get("items", [])
+            if page >= int(data.get("totalPages") or 1):
+                return out
+            page += 1
+
+    def conversation_for(self, lead_id: str, account_id: str | None) -> dict:
+        """The conversation with a lead, or a draft one that becomes real with the first message."""
+        body: dict[str, Any] = {"prospectId": lead_id}
+        if account_id:
+            body["accountId"] = account_id
+        data = self._call("POST", "/conversations/get-or-create", json=body)
+        return data.get("conversation", data) if isinstance(data, dict) else {}
+
+    def send_message(self, conversation_id: str, account_id: str, text: str) -> dict:
+        return self._call("POST", f"/conversations/{quote(conversation_id, safe='')}/messages",
+                          json={"accountId": account_id, "text": text}) or {}
+
+    def messages(self, conversation_id: str, account_id: str | None, limit: int = 50) -> list[dict]:
+        """Newest first. ReachHunt's stored copy of the conversation (it refreshes from LinkedIn on its own schedule)."""
+        params: dict[str, Any] = {"limit": limit}
+        if account_id:
+            params["accountId"] = account_id
+        data = self._call("GET", f"/conversations/{quote(conversation_id, safe='')}/messages", params=params)
+        return (data or {}).get("items", [])
 
 
 class ReachHuntLists:

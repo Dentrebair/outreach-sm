@@ -86,9 +86,10 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
         "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
         "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 4 hours",
-        "invited": "LinkedIn: connection request sent", "accepted": "LinkedIn: request accepted",
-        "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied", "emailed": "email sent after LinkedIn",
-        "withdrawn": "LinkedIn request withdrawn"}
+        "inviting": "LinkedIn: connection request handed to ReachHunt", "invited": "LinkedIn: connection request sent",
+        "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
+        "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
+        "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "stopped (suppressed)"}
     app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
 
     def runtime() -> Runtime:
@@ -509,6 +510,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        linkedin_pending=on_linkedin and db.one(
                            "SELECT 1 AS x FROM engine_research_tasks WHERE kind=%s AND scope->>'draft_id'=%s "
                            "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
+            if on_linkedin and not draft["recipient"]:      # D-063 step 6: approved now, the address is found only if needed
+                ctx.update(recipient_problem=None, recipient_later=True)
         return render(request, "engine_opportunity.html", **ctx)
 
     @app.get("/engine/drafts/{did}/image/{iid}")

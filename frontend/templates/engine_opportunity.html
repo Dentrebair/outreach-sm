@@ -32,14 +32,16 @@
   {% if linkedin_missing and draft.status not in ('rejected', 'sent') %}<li class="warn">{{ linkedin_missing|first_upper }}.</li>{% endif %}
   {% if approval %}<li class="ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…</li>{% endif %}
   </ul>
-  <p class="note">Approval binds this exact recipient, subject and body, the image when it is ticked{% if on_linkedin %}, and the LinkedIn note and first message{% endif %}; any change makes a new version and voids it. Sending is a separate step after approval.</p>
+  {% if on_linkedin %}<p class="note">Approval binds the LinkedIn note, the first message, and the email's subject and body (and the image when it is ticked){% if recipient_later %}; the email has no address yet: one is looked for only if LinkedIn gets no answer, and it is used only when rated valid and on the company's own domain{% else %} and recipient{% endif %}. Any change makes a new version and voids it. With live sending on, the app then sends the request, the first message as soon as they accept, and the email when LinkedIn gets no answer.</p>
+  {% else %}<p class="note">Approval binds this exact recipient, subject and body, and the image when it is ticked; any change makes a new version and voids it. Sending is a separate step after approval.</p>{% endif %}
 </div>
 
 {% if on_linkedin %}
 <article class="sheet sheet-wide" aria-label="LinkedIn texts as they would be sent">
   <dl class="sheet-head">
     <dt>To</dt><dd>{{ linkedin.full_name }} on LinkedIn{% if linkedin.profile_url %} <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">Profile</a>{% endif %}</dd>
-    <dt>Order</dt><dd>Connection request with the note first. If they accept within 4 hours, the first message; if LinkedIn gets no answer, the email below.</dd>
+    <dt>Order</dt><dd>Connection request with the note first. Accepted within {{ linkedin_cfg.send.accept_wait_hours|round(1)|replace('.0','') }} hours: the first message goes as soon as they accept. Not accepted, or no reply to the message within {{ linkedin_cfg.send.reply_wait_hours|round(1)|replace('.0','') }} hours: the email below. A reply on LinkedIn stops the email.</dd>
+    <dt>Status</dt><dd>{{ linkedin_state[linkedin.state]|first_upper }}{% if linkedin.waiting_for %}<span class="sub">Waiting for {{ linkedin.waiting_for }}</span>{% endif %}{% if linkedin.invited_at %}<span class="sub">Request sent {{ linkedin.invited_at.strftime('%Y-%m-%d %H:%M') }} UTC{% if linkedin.accepted_at %}, accepted (seen) {{ linkedin.accepted_at.strftime('%Y-%m-%d %H:%M') }} UTC{% endif %}{% if linkedin.messaged_at %}, first message {{ linkedin.messaged_at.strftime('%Y-%m-%d %H:%M') }} UTC{% endif %}{% if linkedin.replied_at %}, reply {{ linkedin.replied_at.strftime('%Y-%m-%d %H:%M') }} UTC{% endif %}{% if linkedin.emailed_at %}, email {{ linkedin.emailed_at.strftime('%Y-%m-%d %H:%M') }} UTC{% endif %}</span>{% endif %}</dd>
   </dl>
   {% if draft.linkedin_note %}
   <h3 class="sheet-label">Connection note <span class="muted">({{ draft.linkedin_note|length }} of {{ linkedin_cfg.note_max_chars }} characters)</span></h3>
@@ -53,8 +55,8 @@
 
 <article class="sheet sheet-wide" aria-label="Draft as it would be sent">
   <dl class="sheet-head">
-    <dt>To</dt><dd>{% if draft.recipient %}{{ draft.recipient }}{% else %}<span class="warn">No recipient yet (contact-pending)</span>{% set lk = lookups.get(draft.contact_id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}{% endif %}</dd>
-    {% if linkedin %}<dt>Channel</dt><dd>{{ linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}{% if linkedin.state == 'planned' %}<span class="sub">LinkedIn sending is not built yet, so until it is this email follows the usual path.</span>{% endif %}</dd>{% endif %}
+    <dt>To</dt><dd>{% if draft.recipient %}{{ draft.recipient }}{% else %}{% if recipient_later %}<span class="muted">Found only if LinkedIn gets no answer</span>{% else %}<span class="warn">No recipient yet (contact-pending)</span>{% endif %}{% set lk = lookups.get(draft.contact_id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}{% endif %}</dd>
+    {% if linkedin %}<dt>Channel</dt><dd>{{ linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}{% if linkedin.route == 'linkedin' and linkedin.waiting_for %}<span class="sub">Waiting for {{ linkedin.waiting_for }}</span>{% endif %}</dd>{% endif %}
     <dt>Subject</dt><dd>{{ draft.subject }}</dd>
     {% if email_from %}<dt>From</dt><dd>{{ email_from }} <span class="muted">(next mailbox in rotation; fixed when it is sent)</span></dd>{% endif %}
   </dl>

@@ -14,6 +14,8 @@ ReachHunt is asynchronous, so a lookup is a row (`engine_email_lookups`) moved o
   adding   -> the lead appears with its full name; a name that is not the buyer's is `not_found`. An email LinkedIn
               already shows is used (free); otherwise ReachHunt's email search starts (20,000 credits if found) -> finding
   finding  -> the lead's email, once the search ends -> found or not_found
+D-063: for a buyer on the LinkedIn route the lookup waits ("held") until LinkedIn got no answer in time, and never runs
+after they replied there.
 Only an address ReachHunt (or Reacher) rates valid and that is on the company's domain becomes the recipient (AT-41,
 AT-42); anything else is stored with its status and not used. The draft then gets a new version with that recipient,
 unless it was sent, rejected, or already has a recipient (the operator's choice stays).
@@ -134,8 +136,12 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                   "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) ORDER BY l.created_at", (list(OPEN),))
     started_today = int(db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= date_trunc('day', %s::timestamptz)",
                                (now,))["n"])
+    from dentrebair.engine.linkedin_send import holds_email_search
     for row in rows:
         try:
+            if holds_email_search(db, str(row["contact_id"])):      # D-063: LinkedIn first; the paid search waits
+                stats["held"] = stats.get("held", 0) + 1
+                continue
             if row["status"] == "queued":
                 if started_today >= conf.max_lookups_per_day:
                     stats["waiting"] += 1

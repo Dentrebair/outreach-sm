@@ -192,7 +192,7 @@ def test_the_review_page_shows_and_edits_the_linkedin_texts(db, policy, planned)
     client = TestClient(create_app(w.rt))
     page = client.get(f"/engine/opportunities/{x.oid}").text
     assert f"Connection note <span class=\"muted\">({len(NOTE)} of 300 characters)</span>" in page
-    assert "First message, once they accept" in page and "and the LinkedIn note and first message;" in page
+    assert "First message, once they accept" in page and "Approval binds the LinkedIn note, the first message" in page
     assert 'name="li_note"' in page and 'name="li_message"' in page
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     d = draft_of(db, x.oid)
