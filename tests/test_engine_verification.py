@@ -334,6 +334,7 @@ def test_verifier_echoing_another_opportunity_is_rejected(db, flow):
     assert verification(db, co) is None
 
 
+@pytest.mark.usefixtures("threshold_70")          # its below-threshold fixture scores 45 (D-076 lowered the threshold to 40)
 def test_playbook_opportunity_is_verified_after_its_playbook(db, pipeline):
     below = dict(evidence_quality=(5, ["C1"]), commercial_value=(4, ["C1"]))
     rt, cid, co, llm, t = pipeline((ELIGIBLE, [gap("tools", "material", "existing_solutions")]),
@@ -354,6 +355,7 @@ def test_verification_is_not_queued_while_a_playbook_waits(db, pipeline):
     assert task_of(db, co, "verify") is None
 
 
+@pytest.mark.usefixtures("threshold_70")          # its below-threshold fixture scores 45 (D-076 lowered the threshold to 40)
 def test_no_eligible_or_exception_opportunity_means_no_verification(db, flow):
     below = dict(evidence_quality=(5, ["C1"]), commercial_value=(4, ["C1"]))
     rt, cid, co, llm, t = flow(research=research_with((below, [gap("tools", "material", "existing_solutions")])))

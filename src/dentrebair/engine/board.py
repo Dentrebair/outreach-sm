@@ -44,6 +44,7 @@ class Step:
     detail: str = ""
     action: str = ""                   # what the operator has to do; empty when nothing
     retry_task: str = ""               # a failed task the operator can run again (Try again)
+    verify_anyway: str = ""            # D-075: a below-threshold opportunity the operator can send to verification
 
 
 @dataclass
@@ -148,6 +149,27 @@ def _task_step(step: Step, task: dict | None, done_detail: str = "", q: Queue | 
     return False
 
 
+def _not_verified(step: Step, playbook: dict | None, opps: list[dict], threshold: int, q: Queue | None) -> None:
+    """D-075: why verification has not started. Only an enriched, enrichment-eligible or operator-exception opportunity
+    is verified (D-031), so a lower-scoring one waits for the operator instead of 'starting by itself'."""
+    if playbook is not None and playbook["status"] != "completed":
+        _task_step(step, playbook, "", q)
+        step.detail = "first testing a gap in the evidence (playbook): " + step.detail
+        return
+    candidates = [o for o in opps if o["state"] == "candidate"]
+    if not candidates or any(o["enrichment_eligible"] or o["exception_by"] == "operator" for o in candidates):
+        return
+    top = max(candidates, key=lambda o: (o["score"] is not None, o["score"] or 0))
+    step.status = "waiting"
+    step.detail = (f"its best opportunity, {top['title']}, scored {top['score']:.0f}, below the {threshold} that goes on by itself"
+                   if top["score"] is not None else
+                   f"its best opportunity, {top['title']}, could not be scored: evidence quality and commercial value both "
+                   "need a score")
+    step.action = ("Read the opportunity. If it is worth writing about, give a reason and press Verify it anyway; "
+                   "verification still checks the evidence.")
+    step.verify_anyway = str(top["id"])
+
+
 def _working(task: dict, q: Queue | None, now: dt.datetime | None = None) -> str:
     if q is None:
         return "in line" if task["status"] == "queued" else "running now"
@@ -215,6 +237,8 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None,
     costs = {str(r["engine_company_id"]): Decimal(r["usd"]) for r in db.all(
         "SELECT engine_company_id, COALESCE(sum(amount),0) AS usd FROM budget_ledger WHERE engine_campaign_id=%s "
         "AND kind='cost_usd' AND entry='actual' AND engine_company_id IS NOT NULL GROUP BY 1", (campaign_id,))}
+    from dentrebair.engine.config import EngineConfig
+    threshold = EngineConfig.load().research.enrichment_threshold
     q, out = queue_info(db), []
     for co in companies:
         cid = str(co["id"])
@@ -223,7 +247,8 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None,
             t.setdefault(task["kind"], task)                               # newest task of each kind
         opp = _pick_opportunity(opps.get(cid, []), drafts)
         out.append(_status(db, co, notes.get(cid), t, opps.get(cid, []), opp, drafts.get(str(opp["id"])) if opp else None,
-                           assess.get(cid), costs.get(cid, Decimal("0")), Decimal(camp["company_budget_usd"]), campaign_id, q))
+                           assess.get(cid), costs.get(cid, Decimal("0")), Decimal(camp["company_budget_usd"]), campaign_id, q,
+                           threshold))
     return out
 
 
@@ -236,7 +261,7 @@ def _group(rows: list[dict], key: str) -> dict[str, list[dict]]:
 
 def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps: list[dict], opp: dict | None,
             draft: dict | None, assessment: dict | None, cost: Decimal, budget: Decimal, campaign_id: str,
-            q: Queue | None = None) -> CompanyStatus:
+            q: Queue | None = None, threshold: int = 70) -> CompanyStatus:
     from dentrebair.engine.uploads import EVIDENCED, pain_points, uploaded_contacts
     contacts = uploaded_contacts(db, campaign_id, str(co["id"])) if note else []
     pains = pain_points(db, campaign_id, str(co["id"])) if note else []
@@ -284,6 +309,8 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
             verified.action = "Nothing: the evidence was not strong enough to write to them about it."
     elif opp is not None and verified.status == "todo" and opp["verdict"]:
         verified.status, verified.detail = "done", f"{opp['title']}: {opp['verdict'].replace('_', ' ')}"
+    if verified.status == "todo" and researched.status == "done" and t.get("verify") is None:
+        _not_verified(verified, t.get("playbook"), opps, threshold, q)
 
     if opp is not None:
         buyer = db.one("SELECT ct.*, oc.selection_reason, oc.fit FROM engine_opportunity_contacts oc "

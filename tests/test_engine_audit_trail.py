@@ -104,6 +104,7 @@ def test_research_prompt_defines_every_dimension_from_the_sellers_side():
 
 
 @pytest.mark.usefixtures("web_search_on")          # routes to a searching playbook (D-074 turned search off)
+@pytest.mark.usefixtures("threshold_70")          # its below-threshold fixture scores 45 (D-076 lowered the threshold to 40)
 def test_playbook_routing_records_every_opportunity_with_reasons(db, pipeline):
     rt, cid, co, llm, t = pipeline((dict(evidence_quality=(5, ["C1"]), commercial_value=(6, ["C1"]), urgency=(7, ["C1"])),
                                     [gap("Official deadline", "critical", "deadline")]),

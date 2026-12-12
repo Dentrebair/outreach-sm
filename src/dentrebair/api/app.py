@@ -743,6 +743,23 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                     retry(db, st.retry_task, user)
         return back(f"/engine/companies/{uid(company)}?campaign={cid}" if company else f"/engine?campaign={cid}")
 
+    @app.post("/engine/opportunities/{oid}/verify-anyway", dependencies=[Depends(csrf)])
+    def engine_verify_anyway(oid: str, campaign: str = Form(...), reason: str = Form(""), user: str = Depends(operator)):
+        """D-075: the operator sends a below-threshold opportunity on (the D-048 operator exception); verification
+        still checks its evidence. A playbook may test a gap first, as for any exception."""
+        from dentrebair.engine.playbooks import mark_exception
+        from dentrebair.engine.runtime import after_routing
+        db, ert = runtime().db, engine_rt()
+        opp = db.one("SELECT company_id, campaign_id FROM engine_opportunities WHERE id=%s", (uid(oid),))
+        if opp is None or str(opp["campaign_id"]) != uid(campaign):
+            raise HTTPException(404, "no such opportunity in this list")
+        try:
+            decision = mark_exception(db, ert.budget, ert.cfg, uid(oid), reason, actor=user)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        after_routing(db, decision, str(opp["campaign_id"]), str(opp["company_id"]))
+        return back(f"/engine/companies/{opp['company_id']}?campaign={opp['campaign_id']}")
+
     @app.post("/engine/companies/{company_id}/identity", dependencies=[Depends(csrf)])
     def engine_company_identity(company_id: str, campaign: str = Form(...), decision: str = Form(...),
                                 user: str = Depends(operator)):

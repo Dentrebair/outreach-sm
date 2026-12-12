@@ -274,7 +274,7 @@ engine:
     weights: {evidence_quality: 20, commercial_value: 20, awareness_intent: 15, technical_feasibility: 15, urgency: 10,
               trust_potential: 10, delivery_economics: 5, reusable_potential: 5}
     required: [evidence_quality, commercial_value]
-    enrichment_threshold: 70     # CR-001 §7: opportunity score for further enrichment
+    enrichment_threshold: 40     # CR-001 §7: score at which an opportunity goes on to enrichment and verification by itself (D-076: was 70)
     max_queries: 2               # used only if the research search ceiling is raised again (D-074 set it to 0)
     results_per_query: 5
     model_tier: light

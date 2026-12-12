@@ -689,6 +689,13 @@ a LinkedIn quote is stored as `operator_quote` evidence without opening the page
 payload, marked as evidence (cite its source) or as a lead (never a fact), plus the checked ones among its sources. The
 company page lists each pain point with its check result.
 
+**When verification does not start (D-075).** Only an enriched, enrichment-eligible or operator-exception opportunity is
+verified. The board's "Opportunity verified" step says which case holds: a playbook testing a gap first (running, or
+failed with Try again), or the best opportunity's score below `research.enrichment_threshold` (40 since D-076; it was
+70), with a **Verify it anyway**
+button (`/engine/opportunities/{id}/verify-anyway`, a reason required) that records the operator exception and routes the
+company again.
+
 ## Operator pages
 
 Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_title`, `pb_objective`, `scenarios`,

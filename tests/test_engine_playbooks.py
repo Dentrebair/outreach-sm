@@ -371,6 +371,7 @@ def test_official_source_heuristic():
 
 
 # ================================================================ D-048 exceptions
+@pytest.mark.usefixtures("threshold_70")          # its below-threshold fixture scores 45 (D-076 lowered the threshold to 40)
 def test_d048_operator_exception_lets_a_below_threshold_opportunity_get_a_playbook(db, pipeline):
     rt, cid, co, llm, t = pipeline((BELOW, [gap("pays back?", "material", "economic_justification")]))
     assert playbook_tasks(db, co) == []                         # material only: no automatic exception
@@ -381,6 +382,7 @@ def test_d048_operator_exception_lets_a_below_threshold_opportunity_get_a_playbo
     assert (o["exception_by"], o["exception_reason"]) == ("operator", "strong referral")
 
 
+@pytest.mark.usefixtures("threshold_70")          # its below-threshold fixture scores 45 (D-076 lowered the threshold to 40)
 def test_d048_best_below_threshold_with_a_critical_public_gap_is_tried_automatically(db, pipeline):
     low = dict(evidence_quality=(3, ["C1"]), commercial_value=(3, ["C1"]))
     rt, cid, co, llm, t = pipeline((low, [gap("root cause", "critical", "root_cause")]),
@@ -399,6 +401,7 @@ def test_d048_eligible_opportunity_goes_before_exceptions(db, pipeline):
     assert (act["tier"], act["opportunity"]) == ("eligible", "Opportunity 2")
 
 
+@pytest.mark.usefixtures("threshold_70")          # its below-threshold fixture scores 45 (D-076 lowered the threshold to 40)
 def test_auto_exception_can_be_switched_off(db, pipeline):
     def off(rt, cid, co):
         rt.cfg.playbooks.auto_exception = False

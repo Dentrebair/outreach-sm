@@ -28,6 +28,12 @@
 <input type="hidden" name="campaign" value="{{ cid }}">
 <button name="decision" value="different">A different business: research it</button>
 <button name="decision" value="same" class="secondary">The same business: leave it out</button></form>{% endif %}
+{% if s.current.verify_anyway %}<form method="post" action="/engine/opportunities/{{ s.current.verify_anyway }}/verify-anyway" class="form-stack">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="campaign" value="{{ cid }}">
+<p><a href="/engine/opportunities/{{ s.current.verify_anyway }}">Read the opportunity</a></p>
+<div class="field"><label for="va-reason">Why it is worth writing about</label>
+<input id="va-reason" type="text" name="reason" maxlength="300" required placeholder="e.g. their hiring post confirms the backlog"></div>
+<p class="actions"><button>Verify it anyway</button></p></form>{% endif %}
 {% if s.current.retry_task %}<form method="post" action="/engine/campaigns/{{ cid }}/retry" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="company" value="{{ s.company.id }}"><button>Try again</button></form>{% endif %}
 {% if s.draft and s.current.name == 'Sent' and s.current.status == 'waiting' %}<p><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></p>{% endif %}
