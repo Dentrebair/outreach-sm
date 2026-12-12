@@ -625,7 +625,7 @@ def test_web_pages_render_and_bad_ids_are_404(web):
     r = client.get(f"/engine?campaign={x.cid}")
     assert r.status_code == 200 and "Opportunity 1" in r.text and "Sara Haddad" in r.text
     r = client.get(f"/engine/opportunities/{x.oid}")
-    assert r.status_code == 200 and 'aria-label="Approve the email"' in r.text and f"s.haddad@{DOMAIN}" in r.text
+    assert r.status_code == 200 and 'class="icon-btn send"' in r.text and f"s.haddad@{DOMAIN}" in r.text
     assert "Verified by the mail server" in r.text
     assert client.get("/engine/opportunities/not-a-uuid").status_code == 404
     assert client.get("/engine/opportunities/00000000-0000-0000-0000-000000000000").status_code == 404
@@ -634,17 +634,17 @@ def test_web_pages_render_and_bad_ids_are_404(web):
 
 def test_web_actions_need_csrf_and_report_refusals(db, web):
     client, x = web
-    assert client.post(f"/engine/drafts/{x.did}/action", data={"action": "approve"}).status_code in (400, 403)
+    assert client.post(f"/engine/drafts/{x.did}/send", data={"seen": draft_of(db, x.oid)["content_hash"]}).status_code in (400, 403)
     assert draft_of(db, x.oid)["status"] == "ready"
     token = csrf_of(client, f"/engine/opportunities/{x.oid}")
     r = client.post(f"/engine/drafts/{x.did}/action", data={"action": "edit", "csrf": token, "subject": "Act now",
                                                             "body": "Urgent: " + BODY_L1}, follow_redirects=False)
     assert r.status_code == 303 and draft_of(db, x.oid)["status"] == "blocked"
-    r = client.post(f"/engine/drafts/{x.did}/action", data={"action": "approve", "csrf": token}, follow_redirects=False)
-    assert r.status_code == 409 and "urgency" in r.text
+    r = client.post(f"/engine/drafts/{x.did}/send", data={"csrf": token, "seen": draft_of(db, x.oid)["content_hash"]},
+                    follow_redirects=False)
+    assert r.status_code == 409 and "urgency" in r.text and draft_of(db, x.oid)["status"] == "blocked"
     client.post(f"/engine/drafts/{x.did}/action", data={"action": "edit", "csrf": token, "subject": SUBJECT, "body": BODY_L1})
-    r = client.post(f"/engine/drafts/{x.did}/action", data={"action": "approve", "csrf": token}, follow_redirects=False)
-    assert r.status_code == 303 and draft_of(db, x.oid)["status"] == "approved"
+    dr.approve(db, x.rt.cfg, x.did, actor="operator")
     r = client.get(f"/engine/export.csv?campaign={x.cid}")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv") and r.headers["x-excluded-drafts"] == "0"
     assert f"s.haddad@{DOMAIN}" in r.text

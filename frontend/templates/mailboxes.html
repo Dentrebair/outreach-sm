@@ -1,8 +1,7 @@
-{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Mailboxes{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, icon %}{% block title %}Mailboxes{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Mailboxes &amp; sending controls</h1></div></header>
 
-{% macro ico(name) %}<svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">{% if name == 'stop' %}<path d="M8.2 3h7.6L21 8.2v7.6L15.8 21H8.2L3 15.8V8.2z"/><path d="M9 9h6v6H9z"/>{% elif name == 'play' %}<path d="M8 5.5v13l10.5-6.5z"/>{% elif name == 'pulse' %}<path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>{% elif name == 'pause' %}<path d="M8 5v14M16 5v14"/>{% endif %}</svg>{% endmacro %}
 <section aria-labelledby="ctl-head">
 <h2 id="ctl-head" class="visually-hidden">Sending controls</h2>
 <div class="tiles">
@@ -14,8 +13,8 @@
     <span class="tile-label">Emergency stop</span>
     <span class="tile-row">{% if emergency %}<span class="badge b-bad">On</span>{% else %}<span class="badge b-ok">Off</span>{% endif %}
     <form method="post" action="/controls"><input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if emergency %}<button name="action" value="clear_emergency_stop" class="icon-btn" aria-label="Clear the emergency stop" title="Clear the emergency stop: sending may resume">{{ ico('play') }}</button>
-    {% else %}<button name="action" value="emergency_stop" class="icon-btn reject" aria-label="Stop all sending now" title="Stop all sending now: every email and LinkedIn step, until you clear it">{{ ico('stop') }}</button>{% endif %}</form></span>
+    {% if emergency %}<button name="action" value="clear_emergency_stop" class="icon-btn" aria-label="Clear the emergency stop" title="Clear the emergency stop: sending may resume">{{ icon('play') }}</button>
+    {% else %}<button name="action" value="emergency_stop" class="icon-btn reject" aria-label="Stop all sending now" title="Stop all sending now: every email and LinkedIn step, until you clear it">{{ icon('stop') }}</button>{% endif %}</form></span>
   </div>
   <div class="tile">
     <span class="tile-label">Auto send</span>
@@ -29,7 +28,7 @@
   <div class="tile">
     <span class="tile-label">Mailbox health</span>
     <form method="post" action="/controls" class="tile-row"><input type="hidden" name="csrf" value="{{ csrf }}">
-      <button name="action" value="health_check" class="icon-btn" aria-label="Run the mailbox health check" title="Log in to each mailbox and record whether it can send">{{ ico('pulse') }}</button>
+      <button name="action" value="health_check" class="icon-btn" aria-label="Run the mailbox health check" title="Log in to each mailbox and record whether it can send">{{ icon('pulse') }}</button>
       <span class="muted">Check now</span></form>
   </div>
 </div>

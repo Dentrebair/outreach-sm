@@ -22,40 +22,42 @@
 <a href="#intel-head">Intelligence mapping</a>{% if selections %}<a href="#sel-head">Why this opportunity</a>{% endif %}{% if others %}<a href="#others-head">Other opportunities</a>{% endif %}</nav>
 
 {% if draft %}
-{% macro icon(name) %}<svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">{% if name == 'approve' %}<path d="M5 12.5l4.5 4.5L19 7.5"/>{% elif name == 'reject' %}<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>{% elif name == 'send' %}<path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/>{% else %}<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>{% endif %}</svg>{% endmacro %}
-{% macro regen(part, label, small=false) %}<form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="part" value="{{ part }}">
-  <button name="action" value="regenerate" class="icon-btn{{ ' icon-btn-sm' if small }}" aria-label="Regenerate the {{ label }}" title="Regenerate the {{ label }} with the model">{{ icon('regenerate') }}</button></form>{% endmacro %}
-{% macro li_send(part, label, why_not) %}<form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="send_linkedin"><input type="hidden" name="part" value="{{ part }}">
-  <button type="{{ 'button' if why_not else 'submit' }}" class="icon-btn icon-btn-sm send"{% if why_not %} aria-disabled="true" disabled{% endif %} aria-label="{{ label }}" title="{{ why_not or label }}">{{ icon('send') }}</button></form>{% endmacro %}
-{% macro send_button(label, why_not) %}<button type="{{ 'button' if why_not else 'submit' }}" class="icon-btn send"{% if why_not %} aria-disabled="true" disabled{% endif %} aria-label="{{ label }}" title="{{ why_not or label }}">{{ icon('send') }}</button>{% endmacro %}
-{% macro part_actions(part, label, can_approve, can_reject, can_regenerate) %}
-<div class="part-actions">
-  {% if can_approve %}<form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="part" value="{{ part }}">
-  <button name="action" value="approve" class="icon-btn approve" aria-label="Approve the {{ label }}" title="Approve the {{ label }}">{{ icon('approve') }}</button></form>{% endif %}
-  {% if can_reject %}<details class="reject-pop"><summary class="icon-btn reject" aria-label="Reject the {{ label }}" title="Reject the {{ label }}">{{ icon('reject') }}</summary>
-  <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="reject-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="part" value="{{ part }}">
-  <div class="field"><label for="r-{{ part }}">Why reject this {{ label }}?</label><input id="r-{{ part }}" type="text" name="note" required aria-describedby="r-{{ part }}-help"></div>
-  <p class="note" id="r-{{ part }}-help">Nothing goes on this channel until a new version is approved. Your reason is given to the model when you regenerate.</p>
-  <button name="action" value="reject" class="danger">Reject {{ label }}</button></form></details>{% endif %}
+{% from "_ui.html" import icon %}
+{% set open = draft.status not in ('rejected', 'sent') %}
+{% macro hidden(action=none) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ draft.content_hash }}">{% if action %}<input type="hidden" name="action" value="{{ action }}">{% endif %}{% endmacro %}
+{% macro regen(part, label, small=false) %}<form method="post" action="/engine/drafts/{{ draft.id }}/action">{{ hidden('regenerate') }}<input type="hidden" name="part" value="{{ part }}">
+  <button class="icon-btn{{ ' icon-btn-sm' if small }}" aria-label="Regenerate the {{ label }}" title="Regenerate the {{ label }} with the model">{{ icon('regenerate') }}</button></form>{% endmacro %}
+{% macro send_icon(label, why_not) %}<button type="{{ 'button' if why_not else 'submit' }}" class="icon-btn send"{% if why_not %} aria-disabled="true" disabled{% endif %} aria-label="{{ label }}" title="{{ why_not or label }}">{{ icon('send') }}</button>{% endmacro %}
+{# D-066: one action rail per part, beside its text and following the scroll. Send is the approval of the version on
+   screen; edit opens the texts in place; reject asks for a reason. The caller supplies the send control. #}
+{% macro rail(part, anchor, label, can_edit, can_regenerate, can_reject) %}
+<div class="rail" role="group" aria-label="{{ label|first_upper }}: actions">
+{% if editing == part %}
+  <button form="edit-{{ part }}" name="action" value="edit" class="icon-btn approve" aria-label="Save the {{ label }}" title="Save the {{ label }}: a new version, checked again">{{ icon('approve') }}</button>
+  <a class="icon-btn" href="/engine/opportunities/{{ opp.id }}#{{ anchor }}" aria-label="Cancel editing" title="Cancel editing">{{ icon('reject') }}</a>
+{% else %}
+  {{ caller() }}
+  {% if can_edit %}<a class="icon-btn" href="/engine/opportunities/{{ opp.id }}?edit={{ part }}#{{ anchor }}" aria-label="Edit the {{ label }}" title="Edit the {{ label }}">{{ icon('edit') }}</a>{% endif %}
   {% if can_regenerate %}{{ regen(part, label) }}{% endif %}
-  {{ caller() if caller }}
+  {% if can_reject %}<details class="pop"><summary class="icon-btn reject" aria-label="Reject the {{ label }}" title="Reject the {{ label }}">{{ icon('reject') }}</summary>
+  <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="pop-form">{{ hidden('reject') }}<input type="hidden" name="part" value="{{ part }}">
+  <div class="field"><label for="r-{{ part }}">Why reject this {{ label }}?</label><input id="r-{{ part }}" type="text" name="note" required aria-describedby="r-{{ part }}-help"></div>
+  <p class="note" id="r-{{ part }}-help">Nothing goes on this channel until you send a new version. Your reason is given to the model when you regenerate.</p>
+  <button class="danger">Reject {{ label }}</button></form></details>{% endif %}
+{% endif %}
 </div>
 {% endmacro %}
-{% set open = draft.status not in ('rejected', 'sent') %}
+
+{% if notice %}<p class="callout ok" role="status">{{ notice }}</p>{% endif %}
 
 {% if on_linkedin %}
 {% set li_written = draft.linkedin_note and draft.linkedin_message %}
 {% set li_locked = linkedin and linkedin.inviting_at %}
+{% set li_open = draft.status != 'rejected' %}
 <section aria-labelledby="li-head" class="part">
 <div class="part-head">
   <h2 id="li-head">LinkedIn DM</h2>
-  <span class="badge {{ 'b-ok' if linkedin_approval else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Approved' if linkedin_approval else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready for review' }}</span>
-  {% set li_step = {'planned': 'Send the connection request now'}.get(linkedin.state) %}
-  {% set li_why = 'Approve the LinkedIn DM first' if not linkedin_approval else (None if li_step else linkedin_state[linkedin.state]|first_upper) %}
-  {% call part_actions('linkedin', 'LinkedIn DM', li_written and not linkedin_approval and not draft.linkedin_rejected_reason and not linkedin_checks and draft.status != 'rejected', li_written and not draft.linkedin_rejected_reason and draft.status != 'rejected', open and not li_locked) %}
-  <form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="send_linkedin">
-  {{ send_button(li_step or 'Send on LinkedIn', li_why) }}</form>
-  {% endcall %}
+  <span class="badge {{ 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
 </div>
 <ul class="points">
   <li><span class="point-label">To</span> {{ linkedin.full_name }} on LinkedIn{% if linkedin.profile_url %}, <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">profile</a>{% endif %}</li>
@@ -68,131 +70,121 @@
   {% if linkedin.emailed_at %}<li><span class="point-label">Email sent</span> {{ (linkedin.emailed_at|when) }}</li>{% endif %}
 </ul>
 <ul class="points points-quiet">
-  <li>The connection request carries the note.</li>
+  <li>Send puts the connection request out with the note.</li>
   <li>Accepted within {{ linkedin_cfg.send.accept_wait_hours|round(1)|replace('.0','') }} hours: the first message goes as soon as the app sees it.</li>
-  <li>Not accepted, or no reply within {{ linkedin_cfg.send.reply_wait_hours|round(1)|replace('.0','') }} hours of the first message: the email below goes, once it is approved.</li>
+  <li>Not accepted, or no reply within {{ linkedin_cfg.send.reply_wait_hours|round(1)|replace('.0','') }} hours of the first message: the email below goes, if you pressed its Send.</li>
   <li>A reply on LinkedIn stops the email.</li>
 </ul>
-{% if draft.linkedin_rejected_reason %}<p class="callout bad">You rejected these texts: {{ draft.linkedin_rejected_reason }}. Regenerate or edit them, then approve.</p>{% endif %}
+{% if draft.linkedin_rejected_reason %}<p class="callout bad">You rejected these texts: {{ draft.linkedin_rejected_reason }}. Regenerate or edit them, then send.</p>{% endif %}
 {% if linkedin_checks %}<ul class="points points-bad">{% for c in linkedin_checks %}<li><span class="visually-hidden">Fails: </span>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}
 {% if li_locked %}<p class="callout">The connection request has gone with this note. ReachHunt holds the first message and sends it as soon as they accept, so neither can change now. Rejecting the LinkedIn DM stops the campaign before the message goes.</p>{% endif %}
-{% if linkedin_approval %}<p class="callout ok">Approved by {{ linkedin_approval.approved_by }} on {{ (linkedin_approval.created_at|when) if linkedin_approval.created_at else '' }}. Any change to the note or message voids it.</p>{% endif %}
+<div class="part-body">
 <article class="sheet sheet-wide" aria-label="LinkedIn texts as they would be sent">
-  {% if li_written %}
-  <div class="sheet-label-row"><h3 class="sheet-label">Connection note <span class="muted">({{ draft.linkedin_note|length }} of {{ linkedin_cfg.note_max_chars }} characters)</span></h3>{% if open and not li_locked %}<span class="sheet-label-actions">{{ regen('linkedin_note', 'connection note only', true) }}{{ li_send('linkedin_note', 'Send the connection request with this note now', 'Approve the LinkedIn DM first' if not linkedin_approval else (None if linkedin.state == 'planned' else 'The connection request has already gone')) }}</span>{% endif %}</div>
+  {% if editing == 'linkedin' %}
+  <form id="edit-linkedin" method="post" action="/engine/drafts/{{ draft.id }}/action" class="sheet-body form-stack">{{ hidden() }}
+  <div class="field"><label for="d-li-note">Connection note</label><textarea id="d-li-note" name="li_note" rows="4" maxlength="{{ linkedin_cfg.note_max_chars }}" aria-describedby="d-li-note-help">{{ draft.linkedin_note or '' }}</textarea>
+  <p class="note" id="d-li-note-help">At most {{ linkedin_cfg.note_max_chars }} characters, plain text, no link.</p></div>
+  <div class="field"><label for="d-li-message">First message, once they accept</label><textarea id="d-li-message" name="li_message" rows="8" aria-describedby="d-li-message-help">{{ draft.linkedin_message or '' }}</textarea>
+  <p class="note" id="d-li-message-help">At most {{ linkedin_cfg.message_max_words }} words, plain text, no link. The same rules on facts and numbers as the email.</p></div>
+  <p class="note">Saving makes a new version and every check runs again. Save with the tick beside the texts.</p></form>
+  {% elif li_written %}
+  <div class="sheet-label-row"><h3 class="sheet-label">Connection note <span class="muted">({{ draft.linkedin_note|length }} of {{ linkedin_cfg.note_max_chars }} characters)</span></h3>{% if li_open and not li_locked %}{{ regen('linkedin_note', 'connection note only', true) }}{% endif %}</div>
   <div class="sheet-body prose-pre">{{ draft.linkedin_note }}</div>
-  <div class="sheet-label-row"><h3 class="sheet-label">First message, once they accept <span class="muted">({{ draft.linkedin_message|wordcount }} of {{ linkedin_cfg.message_max_words }} words)</span></h3>{% if open and not li_locked %}<span class="sheet-label-actions">{{ regen('linkedin_message', 'first message only', true) }}{{ li_send('linkedin_message', 'Sent by ReachHunt as soon as they accept', 'Approve the LinkedIn DM first' if not linkedin_approval else 'Goes with the connection request: ReachHunt sends it as soon as they accept') }}</span>{% endif %}</div>
+  <div class="sheet-label-row"><h3 class="sheet-label">First message, once they accept <span class="muted">({{ draft.linkedin_message|wordcount }} of {{ linkedin_cfg.message_max_words }} words)</span></h3>{% if li_open and not li_locked %}{{ regen('linkedin_message', 'first message only', true) }}{% endif %}</div>
   <div class="sheet-body prose-pre">{{ draft.linkedin_message }}</div>
   {% elif linkedin_pending %}<p class="sheet-body note">The note and first message are being written; they appear here once the worker has run.</p>
-  {% else %}<p class="sheet-body note">No LinkedIn texts yet. Use the regenerate button above to have them written.</p>{% endif %}
+  {% else %}<p class="sheet-body note">No LinkedIn texts yet. Use the regenerate button beside this box to have them written.</p>{% endif %}
 </article>
+{% set li_why = 'No LinkedIn texts yet' if not li_written else 'This prospect was rejected' if not li_open else 'You rejected these texts: regenerate or edit them first' if draft.linkedin_rejected_reason else 'Fix the failing checks first' if linkedin_checks else (None if linkedin.state == 'planned' else linkedin_state[linkedin.state]|first_upper) %}
+{% call rail('linkedin', 'li-head', 'LinkedIn DM', li_open and not li_locked, li_open and not li_locked, li_written and li_open and not draft.linkedin_rejected_reason) %}
+  <form method="post" action="/engine/drafts/{{ draft.id }}/action">{{ hidden('send_linkedin') }}{{ send_icon('Send the connection request with this note now', li_why) }}</form>
+{% endcall %}
+</div>
 </section>
 {% endif %}
 
 <section aria-labelledby="email-head" class="part">
 <div class="part-head">
   <h2 id="email-head">Email</h2>
-  <span class="badge {{ 'b-ok' if approval else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
-  {% set em_why = 'Approve the email first' if not approval else ('Cannot send: ' ~ preview_error) if preview_error else (None if preview else 'Not ready to send') %}
-  {% call part_actions('email', 'email', open and not approval and not draft.email_rejected_reason and not checks, open and not draft.email_rejected_reason, open) %}
-  {% if preview and preview.rule == 'review' %}<a class="icon-btn send" href="#send-head" aria-label="Send the email: tick the country check below first" title="Send the email: tick the country check below first">{{ icon('send') }}</a>
-  {% else %}<form method="post" action="/engine/drafts/{{ draft.id }}/send"><input type="hidden" name="csrf" value="{{ csrf }}">{% if preview %}<input type="hidden" name="send_hash" value="{{ preview.send_hash }}"><input type="hidden" name="mailbox_id" value="{{ preview.mailbox.id }}">{% endif %}
-  {{ send_button(('Record a dry run of the email (live sending is off)' if preview and preview.dry_run else 'Send the email now'), em_why) }}</form>{% endif %}
-  {% endcall %}
+  <span class="badge {{ 'b-ok' if draft.status in ('approved', 'sent') else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
 </div>
 <ul class="points">
-  <li><span class="point-label">To</span> {% if draft.recipient %}{{ draft.recipient }}{% elif recipient_later %}<span class="muted">found only if LinkedIn gets no answer</span>{% else %}<span class="warn">no recipient yet (contact-pending)</span>{% endif %}{% set lk = lookups.get(draft.contact_id|string) %}{% if lk and not draft.recipient %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}</li>
+  <li><span class="point-label">To</span> {% if draft.recipient %}{{ draft.recipient }}{% elif recipient_later %}<span class="muted">found only if LinkedIn gets no answer</span>{% else %}<span class="warn">no address yet: Send asks for it</span>{% endif %}{% set lk = lookups.get(draft.contact_id|string) %}{% if lk and not draft.recipient %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}</li>
   {% if linkedin %}<li><span class="point-label">Channel</span> {{ linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}</li>{% endif %}
   {% if email_from %}<li><span class="point-label">From</span> {{ email_from }} <span class="muted">(next mailbox in rotation; fixed when it is sent)</span></li>{% endif %}
   <li><span class="point-label">Version</span> {{ draft.version }}, {{ words }} of {{ max_words }} words, readiness {{ draft.readiness }}</li>
+  {% if dry_run and open %}<li><span class="point-label">Sending</span> Live sending is off: Send records a dry run and nothing leaves.</li>{% endif %}
 </ul>
-{% if draft.email_rejected_reason %}<p class="callout bad">You rejected this email: {{ draft.email_rejected_reason }}. Regenerate or edit it, then approve.</p>{% endif %}
-{% if checks or (recipient_problem and draft.status != 'rejected') or (image_problem and open) %}
+{% if draft.email_rejected_reason %}<p class="callout bad">You rejected this email: {{ draft.email_rejected_reason }}. Regenerate or edit it, then send.</p>{% endif %}
+{% set to_problem = recipient_problem if draft.recipient and draft.status != 'rejected' else None %}
+{% if checks or to_problem or (image_problem and open) %}
 <ul class="points points-bad">
   {% for c in checks %}<li><span class="visually-hidden">Fails: </span>{{ c|first_upper }}</li>{% endfor %}
-  {% if recipient_problem and draft.status != 'rejected' %}<li>{{ recipient_problem|first_upper }}</li>{% endif %}
+  {% if to_problem %}<li>{{ to_problem|first_upper }}</li>{% endif %}
   {% if image_problem and open %}<li>{{ image_problem|first_upper }}.</li>{% endif %}
 </ul>
 {% elif open %}<p class="callout ok">Text, claims and verdict checks pass.</p>{% endif %}
-{% if approval %}<p class="callout ok">Approved by {{ approval.approved_by }} for content {{ approval.content_hash[:12] }}…{% if recipient_later %} The address is added later only if it is rated valid and on the company's own domain.{% endif %} Any change to the email voids it.</p>{% endif %}
+{% if approval and email_waits %}<p class="callout ok">You sent this on {{ (approval.created_at|when) if approval.created_at else '' }}. It goes on its own if LinkedIn gets no answer in time{% if recipient_later %}, to an address rated valid on the company's own domain{% endif %}. Any change stops it until you send again.</p>{% endif %}
+<div class="part-body">
 <article class="sheet sheet-wide" aria-label="Draft as it would be sent">
+  {% if editing == 'email' %}
+  <form id="edit-email" method="post" action="/engine/drafts/{{ draft.id }}/action" class="sheet-body form-stack">{{ hidden() }}
+  <div class="field"><label for="d-to">To</label><input id="d-to" type="email" name="email" value="{{ draft.recipient or '' }}" autocomplete="off" aria-describedby="d-to-help">
+  <p class="note" id="d-to-help">An address you know is stored as operator-supplied, never as verified.{% if recipient_later %} Leave it empty and ReachHunt looks for one only if LinkedIn gets no answer.{% endif %}</p></div>
+  <div class="field"><label for="d-subject">Subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}" required></div>
+  <div class="field"><label for="d-body">Body</label><textarea id="d-body" name="body" rows="16" required aria-describedby="d-body-help">{{ draft.body }}</textarea>
+  <p class="note" id="d-body-help">Leave an empty line between paragraphs. At most {{ max_words }} words. Facts and numbers must come from the cited claims.</p></div>
+  <p class="note">Saving makes a new version and every check runs again. Save with the tick beside the email.</p></form>
+  {% else %}
   <dl class="sheet-head"><dt>Subject</dt><dd>{{ draft.subject }}</dd></dl>
   {% if email_html %}<div class="sheet-body sheet-email">{{ email_html|safe }}</div>
   {% else %}<div class="sheet-body prose-pre">{{ draft.body }}</div>
   {% if draft.image_id and draft.include_image %}<div class="sheet-body sheet-figure"><img src="/engine/drafts/{{ draft.id }}/image/{{ draft.image_id }}" alt="{{ (images|selectattr('id', 'equalto', draft.image_id)|map(attribute='alt_text')|first) or 'Workflow image' }}" width="600"></div>{% endif %}
   {% if email_error %}<p class="warn">The email cannot be shown with its signature: {{ email_error }}.</p>{% endif %}{% endif %}
+  {% endif %}
 </article>
-
 {% if open %}
-<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="image-pick"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="include_image">
-<label class="check"><input type="checkbox" name="include" value="1"{% if draft.include_image %} checked{% endif %}> Send the workflow image with this email</label>
-<button class="secondary">Save</button>
-<p class="note">{% if draft.include_image and draft.image_id %}The image is in the email above and part of what you approve.{% elif draft.include_image and image_pending %}The image is being made; it appears in the email once the worker has run. Approval waits for it.{% elif draft.include_image %}No reviewed image yet: regenerate it below, or untick the box. Approval waits for it.{% else %}Unticked: the email goes as text only. Ticking adds the image{% if not draft.image_id %} (made first, about $0.07 to $0.13 from this company's budget){% endif %} and voids the email's approval.{% endif %}</p>
-</form>
-<details class="edit" id="edit"><summary>Edit texts</summary>
-<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="field"><label for="d-subject">Email subject</label><input id="d-subject" type="text" name="subject" value="{{ draft.subject }}"></div>
-<div class="field"><label for="d-body">Email body</label><textarea id="d-body" name="body" rows="16" aria-describedby="d-body-help">{{ draft.body }}</textarea>
-<p class="note" id="d-body-help">Leave an empty line between paragraphs; each becomes its own spaced paragraph. At most {{ max_words }} words. Facts and numbers must come from the cited claims.</p></div>
-{% if (on_linkedin or draft.linkedin_note) and not li_locked %}
-<div class="field"><label for="d-li-note">LinkedIn connection note</label><textarea id="d-li-note" name="li_note" rows="4" maxlength="{{ linkedin_cfg.note_max_chars }}" aria-describedby="d-li-note-help">{{ draft.linkedin_note or '' }}</textarea>
-<p class="note" id="d-li-note-help">At most {{ linkedin_cfg.note_max_chars }} characters, plain text, no link.</p></div>
-<div class="field"><label for="d-li-message">First LinkedIn message, once they accept</label><textarea id="d-li-message" name="li_message" rows="8" aria-describedby="d-li-message-help">{{ draft.linkedin_message or '' }}</textarea>
-<p class="note" id="d-li-message-help">At most {{ linkedin_cfg.message_max_words }} words, plain text, no link. The same rules on facts and numbers as the email.</p></div>
+{% set em_why = 'You rejected this email: regenerate or edit it first' if draft.email_rejected_reason else 'Fix the failing checks first' if checks else (image_problem|first_upper) if image_problem else 'Sent: it goes on its own if LinkedIn gets no answer' if email_waits and approval else none %}
+{% set em_label = 'Send the email when LinkedIn gets no answer' if email_waits else 'Record a dry run of the email (live sending is off)' if dry_run else 'Send the email now' %}
+{% set ask_to = not draft.recipient and not email_waits %}
+{% set ask_country = country_check and not email_waits %}
+{% call rail('email', 'email-head', 'email', true, true, not draft.email_rejected_reason) %}
+  {% if (ask_to or ask_country) and not em_why %}<details class="pop"><summary class="icon-btn send" aria-label="{{ em_label }}" title="{{ em_label }}">{{ icon('send') }}</summary>
+  <form method="post" action="/engine/drafts/{{ draft.id }}/send" class="pop-form">{{ hidden() }}
+  {% if ask_to %}<div class="field"><label for="s-to">Who gets it?</label><input id="s-to" type="email" name="email" required autocomplete="off" aria-describedby="s-to-help">
+  <p class="note" id="s-to-help">There is no address yet. One you know is stored as operator-supplied, never as verified.</p></div>{% endif %}
+  {% if ask_country %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1" required> I checked the cold-email rules for {{ opp.country or 'this country' }}</label>{% endif %}
+  <button>{{ 'Record a dry run' if dry_run else 'Send' }}</button></form></details>
+  {% else %}<form method="post" action="/engine/drafts/{{ draft.id }}/send">{{ hidden() }}{{ send_icon(em_label, em_why) }}</form>{% endif %}
+{% endcall %}
 {% endif %}
-<p class="note">Saving makes a new version. Only the part you changed loses its approval, and every check runs again.</p>
-<div class="actions"><button name="action" value="edit">Save changes</button><a class="btn secondary" href="/engine/opportunities/{{ opp.id }}#email-head">Cancel</a></div>
-</form></details>
-<details class="fold-inline"><summary>Set the recipient</summary>
-<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="field"><label for="d-email">Recipient address you know{% if draft.recipient %} (replaces {{ draft.recipient }}){% endif %}</label>
-<input id="d-email" type="email" name="email" aria-describedby="d-email-help">
-<p class="note" id="d-email-help">Stored as operator-supplied, never as verified. Changing the recipient voids the email's approval.</p></div>
-<p><button name="action" value="recipient" class="secondary">Set recipient</button></p>
-</form></details>
+</div>
+
+{% if open and editing != 'email' %}
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="image-pick" data-autosubmit>{{ hidden('include_image') }}
+<label class="check"><input type="checkbox" name="include" value="1"{% if draft.include_image %} checked{% endif %}> Send the workflow image with this email</label>
+<noscript><button class="secondary">Apply</button></noscript>
+<p class="note">{% if draft.include_image and draft.image_id %}The image is in the email above.{% elif draft.include_image and image_pending %}The image is being made; it appears in the email once the worker has run. Send waits for it.{% elif draft.include_image %}No reviewed image yet: regenerate it in the Image section, or untick the box. Send waits for it.{% else %}Unticked: the email goes as text only. Ticking adds the image{% if not draft.image_id %}, made first for about $0.07 to $0.13 from this company's budget{% endif %}.{% endif %}</p>
+</form>
+{% if draft.recipient and not email_waits and not em_why %}
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="quiet-action">{{ hidden('sent_elsewhere') }}
+<button class="secondary">I sent it myself</button><p class="note">Records that you sent this version from your own mail, for example from the CSV export.</p></form>{% endif %}
 {% endif %}
 </section>
 
 {% if draft.status != 'rejected' %}
 <section aria-labelledby="prospect-head" class="part part-quiet">
 <details class="reject-prospect"><summary><span id="prospect-head">Reject this prospect</span></summary>
-<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="card form-stack">{{ hidden('reject_prospect') }}
 <ul class="points points-quiet">
   <li>Nothing goes on LinkedIn or by email to this prospect.</li>
   <li>The company and the person stay in your records.</li>
 </ul>
 <div class="field"><label for="d-note">Reason</label><input id="d-note" type="text" name="note" required></div>
-<p><button name="action" value="reject_prospect" class="danger">Reject prospect</button></p>
+<p><button class="danger">Reject prospect</button></p>
 </form></details>
 </section>
 {% else %}<p class="callout bad">This prospect was rejected. Nothing goes on either channel; the company and person stay in your records.</p>{% endif %}
-
-{% if preview %}{% set p = preview %}<section aria-labelledby="send-head"><h2 id="send-head">Send this email</h2>
-{% if p.dry_run %}<div class="banner warn"><p>Dry run: live sending is off, so nothing leaves this machine. The send is recorded and counted.</p></div>{% endif %}
-<div class="split">
-<article class="sheet" aria-label="The email exactly as it will be sent">
-  <dl class="sheet-head">
-    <dt>From</dt><dd>{{ p.mailbox.display_name or '' }} &lt;{{ p.mailbox.address }}&gt;</dd>
-    <dt>To</dt><dd>{{ p.recipient }}</dd>
-    <dt>Subject</dt><dd>{{ p.subject }}</dd>
-  </dl>
-  <div class="sheet-body prose-pre">{{ p.text }}</div>
-</article>
-<div>
-  <h3>Before it goes</h3>
-  <ul>{% for c in p.checks %}<li class="{{ 'ok' if c.passed else 'bad' }}"><span class="visually-hidden">{{ 'Passes' if c.passed else 'Fails' }}: </span>{{ state(c.name) }}: {{ c.detail }}</li>{% endfor %}</ul>
-  {% if p.address_check and not p.dry_run %}<p class="note">{{ p.address_check|capitalize }}.</p>{% endif %}
-  <form method="post" action="/engine/drafts/{{ draft.id }}/send" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
-  <input type="hidden" name="send_hash" value="{{ p.send_hash }}"><input type="hidden" name="mailbox_id" value="{{ p.mailbox.id }}">
-  {% if p.rule == 'review' %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1"> I checked the cold-email rules for {{ p.country or 'this country' }}</label>{% endif %}
-  <p><button>{{ 'Record a dry run' if p.dry_run else 'Send this email now' }}</button></p>
-  <p class="note">One email to one person. There are no follow-ups; replies show up below.</p></form>
-  <form method="post" action="/engine/drafts/{{ draft.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}">
-  <p><button name="action" value="sent_elsewhere" class="secondary">I sent it myself</button></p>
-  <p class="note">Records that you sent this approved version from your own mail (for example from the CSV export).</p></form>
-</div>
-</div></section>
-{% elif preview_error %}<div class="banner bad" role="alert"><p>Cannot send: {{ preview_error }}.</p></div>{% endif %}
 
 {% if sends %}<section><h2>Send record</h2>
 <div class="table-scroll"><table><thead><tr><th>Status</th><th>From</th><th>To</th><th class="num">Attempts</th><th>When</th></tr></thead><tbody>
@@ -221,18 +213,18 @@
 <p class="note">No response is not proof of no demand.</p></form></section>{% endif %}
 
 <section aria-labelledby="image-head"><h2 id="image-head">Workflow image</h2>
-{% if draft.image_id %}<p class="{{ 'ok' if draft.include_image else '' }}">{% if draft.include_image %}A reviewed image is attached and is part of the approved content.{% else %}A reviewed image is ready but not sent: tick "Send the workflow image" under the email to include it.{% endif %}</p>
+{% if draft.image_id %}<p class="{{ 'ok' if draft.include_image else '' }}">{% if draft.include_image %}A reviewed image is attached and goes with the email.{% else %}A reviewed image is ready but not sent: tick "Send the workflow image" under the email to include it.{% endif %}</p>
 <p>{% if draft.image_link %}Clicking the image opens <a href="{{ draft.image_link }}" target="_blank" rel="noopener">{{ draft.image_link }}</a>.{% else %}The image has no link: no dentrebair.com page matches this problem or industry.{% endif %}</p>
 {% elif image_pending %}<p>The image is being made; it appears here once the worker has run.</p>
 {% else %}<p>No image yet. One is made when you tick "Send the workflow image", or with the button below.</p>{% endif %}
 {% if draft.status not in ('rejected', 'sent') %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="image" class="secondary">{{ 'Regenerate image' if images else 'Make image' }}</button>
-</form><p class="note">A new image is reviewed first; if it passes it replaces the attached one and voids any approval. About $0.07–0.09 per attempt, from this company's budget.</p>
+</form><p class="note">A new image is reviewed first; if it passes it replaces the attached one, and the email needs Send again. About $0.07–0.09 per attempt, from this company's budget.</p>
 {% if draft.image_id %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="link-pick"><input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="image-page">Page the image opens</label>
 <select id="image-page" name="page"><option value="none"{% if not draft.image_link %} selected{% endif %}>No link</option>{% for key, o in link_options.items() %}<option value="{{ key }}"{% if o.url == draft.image_link %} selected{% endif %}>{{ o.line }}</option>{% endfor %}</select></div>
 <button name="action" value="image_link" class="secondary">Change page</button>
-</form><p class="note">Pages are listed from dentrebair.com (pages, case studies, guides). When none matches the problem or the industry, the image has no link. A change voids any approval.</p>{% endif %}{% endif %}
+</form><p class="note">Pages are listed from dentrebair.com (pages, case studies, guides). When none matches the problem or the industry, the image has no link. A change means pressing the email's Send again.</p>{% endif %}{% endif %}
 {% if images %}<details class="fold-inline"><summary>{{ images|length }} attempt{{ 's, with their reviews' if images|length != 1 else ', with its review' }}</summary>
 <div class="table-scroll"><table><thead><tr><th>Attempt</th><th>Review</th><th>Model and cost</th><th>When</th></tr></thead><tbody>
 {% for im in images %}<tr><td><a href="/engine/drafts/{{ draft.id }}/image/{{ im.id }}">Image {{ loop.index }}</a>{% if im.id == draft.image_id %} (attached){% endif %}</td>

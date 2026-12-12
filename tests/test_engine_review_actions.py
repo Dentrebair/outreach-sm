@@ -2,8 +2,9 @@
 
 Regenerate runs at once (no worker needed) and asks the model for clearly different wording; the connection note and
 the first message can each be regenerated on their own, the other kept exactly. Each finished request can be asked
-again. The send icons run the same checks as everything else: the LinkedIn one moves this prospect's next LinkedIn step
-now, the email one is the normal send.
+again. Send is the approval of the version on screen (D-066) and runs the same checks as everything else: the LinkedIn one
+moves this prospect's next LinkedIn step now; the email one sends now, asks for a missing address first, or on the
+LinkedIn route approves the email to go when the wait ends. Edit opens one part in place.
 
 Synthetic fixtures; the model is scripted, ReachHunt a fake and the mailbox `FakeTransport`.
 """
@@ -18,7 +19,7 @@ from dentrebair.engine.linkedin_texts import KIND, queue_texts
 from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
 from tests.test_engine_linkedin_send import build, li, written  # noqa: F401
 from tests.test_engine_linkedin_texts import MESSAGE, NOTE, give_recipient, planned, run_texts, texts  # noqa: F401
-from tests.test_engine_outreach import draft_of, outreach  # noqa: F401
+from tests.test_engine_outreach import DOMAIN, draft_of, outreach  # noqa: F401
 from tests.test_engine_playbooks import work  # noqa: F401
 from tests.test_engine_research import make  # noqa: F401
 
@@ -93,40 +94,93 @@ def test_the_page_regenerates_one_text_at_once(db, policy, written):
     assert 'aria-label="Regenerate the LinkedIn DM"' in client.get(f"/engine/opportunities/{w.x.oid}").text   # still there
 
 
-def test_the_linkedin_send_icon_waits_for_approval(db, policy, written):
+def seen_of(html):
+    return html.split('name="seen" value="', 1)[1].split('"', 1)[0]
+
+
+def test_the_page_has_no_approve_button(db, policy, written):
+    w = build(db, policy, written, approve=False)
+    _, html, _ = page(w)
+    assert 'aria-label="Approve' not in html and 'value="approve"' not in html
+    assert 'aria-label="Send the connection request with this note now"' in html and 'class="rail"' in html
+
+
+def test_the_linkedin_send_approves_the_texts_on_screen(db, policy, written, monkeypatch):
+    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
     w = build(db, policy, written, approve=False)
     client, html, csrf = page(w)
-    assert 'title="Approve the LinkedIn DM first"' in html
-    r = client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin"}, follow_redirects=False)
-    assert r.status_code == 409 and not w.rh.client.campaigns
-
-
-def test_the_linkedin_send_icon_sends_the_request_now(db, policy, written, monkeypatch):
-    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
-    w = build(db, policy, written)
-    client, html, csrf = page(w)
-    assert 'aria-label="Send the connection request now"' in html
-    r = client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin"}, follow_redirects=False)
-    assert r.status_code == 303
+    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
+                    data={"csrf": csrf, "action": "send_linkedin", "seen": "0" * 64})
+    assert r.status_code == 409 and "changed since you opened it" in r.text and not w.rh.client.campaigns
+    assert dr.active_approval(db, w.x.did, "linkedin") is None
+    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
+                    data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
+    assert r.status_code == 303 and dr.active_approval(db, w.x.did, "linkedin")["approved_by"] == "operator"
     assert [c for c in w.rh.client.calls if c[0] == "start_campaign"] and li(db, w.x.oid)["state"] != "planned"
+    assert dr.active_approval(db, w.x.did) is None                    # the email keeps its own Send
+    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
+                    data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
+    assert r.status_code == 409 and "already gone" in r.text
 
 
 def test_the_linkedin_send_icon_reports_why_nothing_went(db, policy, written, monkeypatch):
     monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: False)
     w = build(db, policy, written)
-    client, _, csrf = page(w)
-    r = client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin"}, follow_redirects=False)
+    client, html, csrf = page(w)
+    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
+                    data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
     assert r.status_code == 409 and "Not sent yet: waiting for" in r.text and not w.rh.client.campaigns
 
 
-def test_the_email_send_icon_appears_once_the_email_is_approved(db, policy, written):
+def test_the_email_send_on_the_linkedin_route_approves_it_for_later(db, policy, written):
     w = build(db, policy, written, approve=False)
-    give_recipient(db, w.x)
-    client, html, _ = page(w)
-    assert 'title="Approve the email first"' in html
-    dr.approve(db, w.x.rt.cfg, w.x.did, actor="operator")
-    html = client.get(f"/engine/opportunities/{w.x.oid}").text
-    assert 'class="icon-btn send"' in html and 'name="send_hash"' in html and 'title="Approve the email first"' not in html
+    client, html, csrf = page(w)
+    assert 'aria-label="Send the email when LinkedIn gets no answer"' in html and 'name="email" required' not in html
+    r = client.post(f"/engine/drafts/{w.x.did}/send", data={"csrf": csrf, "seen": seen_of(html)}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].endswith("?done=email_queued#email-head")
+    assert dr.active_approval(db, w.x.did) is not None and w.t.calls == []
+    after = client.get(r.headers["location"].split("#")[0]).text
+    assert "The email goes on its own if LinkedIn gets no answer" in after
+    assert 'title="Sent: it goes on its own if LinkedIn gets no answer"' in after
+
+
+def test_the_email_send_asks_for_a_missing_recipient_first(db, policy, written):
+    w = build(db, policy, written, live=False, approve=False)
+    db.run("UPDATE engine_linkedin_outreach SET route='email', state='emailing' WHERE opportunity_id=%s", (w.x.oid,))
+    client, html, csrf = page(w)
+    assert 'name="email" required' in html and "Who gets it?" in html
+    r = client.post(f"/engine/drafts/{w.x.did}/send", data={"csrf": csrf, "seen": seen_of(html)}, follow_redirects=False)
+    assert r.status_code == 409 and "there is no recipient yet" in r.text
+    assert dr.active_approval(db, w.x.did) is None and not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))
+    r = client.post(f"/engine/drafts/{w.x.did}/send", follow_redirects=False,
+                    data={"csrf": csrf, "seen": seen_of(html), "email": f"sara.haddad@{DOMAIN}"})
+    assert r.status_code == 303, r.text[:300]
+    assert draft_of(db, w.x.oid)["recipient"] == f"sara.haddad@{DOMAIN}"
+    assert [o["status"] for o in db.all("SELECT status FROM outbox WHERE engine_draft_id=%s", (w.x.did,))] == ["DRY_RUN_RECORDED"]
+
+
+def test_edit_opens_one_part_in_place(db, policy, written):
+    w = build(db, policy, written, approve=False)
+    client, html, csrf = page(w)
+    assert 'name="li_note"' not in html and 'name="body"' not in html
+    assert f'href="/engine/opportunities/{w.x.oid}?edit=email#email-head"' in html
+    email = client.get(f"/engine/opportunities/{w.x.oid}?edit=email").text
+    assert 'name="body"' in email and 'form="edit-email"' in email and 'name="li_note"' not in email
+    linkedin = client.get(f"/engine/opportunities/{w.x.oid}?edit=linkedin").text
+    assert 'name="li_note"' in linkedin and 'name="body"' not in linkedin
+    before = draft_of(db, w.x.oid)
+    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
+                    data={"csrf": csrf, "action": "edit", "li_note": NEW_NOTE})
+    after = draft_of(db, w.x.oid)
+    assert r.status_code == 303 and after["linkedin_note"] == NEW_NOTE
+    assert (after["subject"], after["body"], after["linkedin_message"]) == (before["subject"], before["body"], MESSAGE)
+
+
+def test_the_image_box_applies_itself(db, policy, written):
+    w = build(db, policy, written, approve=False)
+    _, html, _ = page(w)
+    form = html.split('class="image-pick"', 1)[1].split("</form>", 1)[0]
+    assert "data-autosubmit" in form and "<noscript>" in form and "Save" not in form
 
 
 def test_a_failed_regenerate_can_be_asked_again(db, written):
@@ -141,28 +195,11 @@ def test_a_failed_regenerate_can_be_asked_again(db, written):
     assert draft_of(db, x.oid)["linkedin_note"] == NEW_NOTE
 
 
-def test_each_linkedin_text_has_its_own_send_icon(db, policy, written, monkeypatch):
-    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
-    w = build(db, policy, written)
-    client, html, csrf = page(w)
-    assert 'aria-label="Send the connection request with this note now"' in html
-    assert 'title="Goes with the connection request: ReachHunt sends it as soon as they accept"' in html
-    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
-                    data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_message"})
-    assert r.status_code == 409 and "as soon as they accept" in r.text and not w.rh.client.campaigns
-    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
-                    data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_note"})
-    assert r.status_code == 303 and [c for c in w.rh.client.calls if c[0] == "start_campaign"]
-    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
-                    data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_note"})
-    assert r.status_code == 409 and "already gone" in r.text
-
-
 def test_the_page_locks_the_linkedin_texts_once_the_request_has_gone(db, policy, written, monkeypatch):
     monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
     w = build(db, policy, written)
-    client, _, csrf = page(w)
-    client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "part": "linkedin_note"})
+    client, html, csrf = page(w)
+    client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
     html = client.get(f"/engine/opportunities/{w.x.oid}").text
-    assert "ReachHunt holds the first message" in html and 'name="li_note"' not in html
+    assert "ReachHunt holds the first message" in html and "?edit=linkedin" not in html
     assert 'aria-label="Regenerate the connection note only"' not in html

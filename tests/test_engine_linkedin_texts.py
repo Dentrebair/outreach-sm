@@ -202,9 +202,10 @@ def test_the_review_page_shows_and_edits_the_linkedin_texts(db, policy, planned)
     client = TestClient(create_app(w.rt))
     page = client.get(f"/engine/opportunities/{x.oid}").text
     assert f"Connection note <span class=\"muted\">({len(NOTE)} of 300 characters)</span>" in page
-    assert "First message, once they accept" in page and 'aria-label="Approve the LinkedIn DM"' in page
+    assert "First message, once they accept" in page and 'aria-label="Send the connection request with this note now"' in page
     assert 'aria-label="Regenerate the LinkedIn DM"' in page and "Why reject this LinkedIn DM?" in page
-    assert 'name="li_note"' in page and 'name="li_message"' in page
+    editing = client.get(f"/engine/opportunities/{x.oid}?edit=linkedin").text
+    assert 'name="li_note"' in editing and 'name="li_message"' in editing
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     d = draft_of(db, x.oid)
     r = client.post(f"/engine/drafts/{x.did}/action", follow_redirects=False,

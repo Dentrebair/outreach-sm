@@ -1,4 +1,4 @@
-// Two behaviours on top of server-rendered pages; everything still works without scripts.
+// Small behaviours on top of server-rendered pages; everything still works without scripts.
 
 // Dark mode switch. The button stays hidden when scripts are off, because then it could do nothing.
 (function () {
@@ -50,3 +50,10 @@
     if (note) note.textContent = "";
   });
 })();
+
+// A tick box that applies itself (the image choice under an email): changing it sends its form. Without scripts the
+// form shows an Apply button instead.
+document.addEventListener("change", function (e) {
+  var form = e.target.form;
+  if (form && form.hasAttribute("data-autosubmit") && !form.dataset.busy) form.requestSubmit();
+});

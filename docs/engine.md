@@ -256,16 +256,18 @@ ticked; equal to the old hash for drafts without LinkedIn texts, so earlier appr
 the changed part's approval. Rejecting a part (`reject_part`) voids its approval and records the reason, which the
 model receives when that part is regenerated; the part cannot be approved again until a new version. Rejecting the
 prospect (`reject`) rejects the draft and withdraws its LinkedIn outreach. `dentrebair engine linkedin --texts` queues
-texts for LinkedIn-route drafts that have none. The review page has a LinkedIn DM section and an Email section, each
-with a tick (approve), a cross (reject with a reason), a regenerate icon and a send icon, then "Reject this prospect".
-Regenerate runs at once on the page (no worker needed) and asks the model for clearly different wording; the note and
-the first message each have their own regenerate icon, which keeps the other text exactly. A finished request can be
-asked again; a second click while one runs reuses it. The LinkedIn send icon runs this prospect's next LinkedIn step
-now (`run_outreach(opportunity_id=...)`: the connection request, or the first message once accepted) with every rule
-in force, and says why when nothing went (working hours, limits, live sending off). The note and the first message also have their own send icon beside their regenerate icon: the note's sends the
-connection request, the message's only once they have accepted. The email send icon is the normal
-send (a dry run while live sending is off). Both are greyed out, with the reason as their tooltip, until that part is
-approved.
+texts for LinkedIn-route drafts that have none. The review page (D-066) has a LinkedIn DM section and an Email
+section; each shows its text with an action rail beside it that follows the scroll: send, edit, regenerate, reject
+(with a reason). There is no approve button: Send approves the version on screen (`approve_seen`, refused when the
+draft changed since the page was opened) and then sends. The LinkedIn Send starts the connection request now
+(`run_outreach(opportunity_id=...)`) with every rule in force and says why when nothing went (working hours, limits,
+live sending off). The email Send sends now (a dry run while live sending is off); with no address it first asks for
+one, and nothing is tried without it; on the LinkedIn route before the email is due it approves the email, which goes
+on its own when the wait ends. Edit opens that part's texts in place (`?edit=email` or `?edit=linkedin`; the email's
+form also holds its recipient). Regenerate runs at once on the page (no worker needed) and asks the model for clearly
+different wording; the note and the first message each have their own regenerate icon, which keeps the other text
+exactly. A finished request can be asked again; a second click while one runs reuses it. The image tick box applies
+itself when changed. Once sent, the email's rail is gone; "Reject this prospect" stays at the end.
 
 **LinkedIn sending** (D-063 L3, `linkedin_send.py`, migration 027). A LinkedIn-route draft may be approved before its
 address is known: the email approval then binds the email but not the recipient (`engine_drafts.recipient_bound`

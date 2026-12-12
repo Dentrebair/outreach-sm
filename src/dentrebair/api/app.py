@@ -55,6 +55,8 @@ FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "
 HOST_REFUSED = "the operator UI only answers on localhost"
 ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
                 422: "Check the form"}
+REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, shown on the review page it returns to
+    "email_queued": "Approved. The email goes on its own if LinkedIn gets no answer in time, and not at all if they reply there."}
 _phoenix_seen: dict[str, tuple[float, bool]] = {}
 
 
@@ -641,6 +643,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                            "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
             if on_linkedin and not draft["recipient"]:      # D-063 step 6: approved now, the address is found only if needed
                 ctx.update(recipient_problem=None, recipient_later=True)
+            from dentrebair.engine.sending import EngineSender
+            from dentrebair.policies.jurisdiction import rule_for
+            editing = request.query_params.get("edit")      # D-066: one part's texts open for editing in place
+            ctx.update(editing=editing if editing in ("email", "linkedin") and live else None,
+                       email_waits=email_waits_for_linkedin(db, oid), dry_run=EngineSender(runtime(), engine_cfg()).is_dry_run(),
+                       country_check=rule_for(opp["country"], runtime().policy) == "review",
+                       notice=REVIEW_NOTICES.get(request.query_params.get("done", "")))
         return render(request, "engine_opportunity.html", **ctx)
 
     @app.get("/engine/drafts/{did}/image/{iid}")
@@ -713,17 +722,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return {"email_html": out, "email_from": mailbox["address"], "email_error": None}
 
     def engine_send_context(db, draft: dict, opp: dict) -> dict:
-        """Phase 5b (D-053): the email exactly as it would leave, the send record, replies and outcomes."""
+        """Phase 5b (D-053): the send record, replies and outcomes. The email as it would leave is `engine_email_view`."""
         from dentrebair.engine.enums import Outcome
-        from dentrebair.engine.sending import EngineSender, SendError, events_for, suggested_outcome
-        out = dict(preview=None, preview_error=None, sends=[], events=[], outcomes=[], outcome_choices=[o.value for o in Outcome],
-                   suggestion=None)
+        from dentrebair.engine.sending import events_for, suggested_outcome
+        out = dict(sends=[], events=[], outcomes=[], outcome_choices=[o.value for o in Outcome], suggestion=None)
         did = str(draft["id"])
-        if draft["status"] == "approved" and opp["state"] == "approved":
-            try:
-                out["preview"] = EngineSender(runtime(), engine_cfg()).preview(did)
-            except SendError as exc:
-                out["preview_error"] = str(exc)
         out["sends"] = db.all("SELECT o.*, mb.address AS mailbox FROM outbox o JOIN mailboxes mb ON mb.id=o.mailbox_id "
                               "WHERE o.engine_draft_id=%s ORDER BY o.created_at", (did,))
         out["events"] = [dict(e, suggested=suggested_outcome(e)) for e in events_for(db, did)]
@@ -731,25 +734,48 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         out["suggestion"] = next((e["suggested"] for e in reversed(out["events"]) if e["suggested"]), None)
         return out
 
+    def email_waits_for_linkedin(db, opportunity_id) -> bool:
+        """D-063: on the LinkedIn route the email goes only once LinkedIn got no answer in time."""
+        from dentrebair.engine.linkedin_send import BEFORE_EMAIL
+        li = db.one("SELECT route, state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (opportunity_id,))
+        return li is not None and li["route"] == "linkedin" and li["state"] in BEFORE_EMAIL and li["state"] != "replied"
+
     @app.post("/engine/drafts/{did}/send", dependencies=[Depends(csrf)])
-    def engine_draft_send(did: str, send_hash: str = Form(...), mailbox_id: str = Form(...), jurisdiction_ack: str = Form(""),
+    def engine_draft_send(did: str, seen: str = Form(""), email: str = Form(""), jurisdiction_ack: str = Form(""),
                           user: str = Depends(operator)):
-        """One approved email, started by the operator; a dry run unless live sending is on (D-002, D-027, D-053)."""
+        """D-066: Send is the approval of the version on screen, then the send; a dry run unless live sending is on (D-002,
+        D-027, D-053). Without a recipient nothing is tried: the address typed in the Send box is set first. On the
+        LinkedIn route before the email is due (D-063), Send approves the email and it goes when the wait ends."""
+        from dentrebair.engine import drafts as dr
         from dentrebair.engine.runtime import email_verifier
         from dentrebair.engine.sending import EngineSender, SendError
-        did, mailbox_id = uid(did), uid(mailbox_id)
+        did = uid(did)
         r = runtime()
-        row = r.db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        row = r.db.one("SELECT opportunity_id, recipient, content_hash FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        page = f"/engine/opportunities/{row['opportunity_id']}"
+        waits = email_waits_for_linkedin(r.db, row["opportunity_id"])
         try:
-            rep = EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy)).send(
-                did, mailbox_id=mailbox_id, send_hash=send_hash, jurisdiction_ack=jurisdiction_ack == "1", actor=user)
-        except SendError as exc:
+            if email.strip():
+                if seen != row["content_hash"]:
+                    raise dr.DraftError("this draft changed since you opened it; reload the page and read it again")
+                dr.set_recipient(r.db, engine_cfg(), did, email=email, actor=user)
+                seen = r.db.one("SELECT content_hash FROM engine_drafts WHERE id=%s", (did,))["content_hash"]
+            elif not row["recipient"] and not waits:
+                raise HTTPException(409, "not sent: there is no recipient yet; enter their address in the Send box")
+            dr.approve_seen(r.db, engine_cfg(), did, part="email", seen=seen, actor=user)
+            if waits:
+                return back(page + "?done=email_queued#email-head")
+            sender = EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy))
+            p = sender.preview(did)
+            rep = sender.send(did, mailbox_id=str(p.mailbox["id"]), send_hash=p.send_hash,
+                              jurisdiction_ack=jurisdiction_ack == "1", actor=user)
+        except (dr.DraftError, SendError) as exc:
             raise HTTPException(409, str(exc))
         if rep.status in ("BLOCKED", "LIMIT_REACHED", "DUPLICATE"):
             raise HTTPException(409, "not sent: " + (rep.detail or rep.status.lower()))
         if rep.status == "FAILED":
             raise HTTPException(409, "not sent: the mail service refused it (" + rep.detail[:300] + ")")
-        return back(f"/engine/opportunities/{row['opportunity_id']}")
+        return back(page + "#email-head")
 
     @app.post("/engine/opportunities/{oid}/outcome", dependencies=[Depends(csrf)])
     def engine_outcome(oid: str, outcome: str = Form(...), note: str = Form(""), event_id: str = Form(""), user: str = Depends(operator)):
@@ -766,24 +792,24 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return back(f"/engine/opportunities/{oid}")
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
-    def engine_draft_action(did: str, action: str = Form(...), subject: str = Form(""), body: str = Form(""), email: str = Form(""),
-                            note: str = Form(""), page: str = Form(""), include: str = Form(""),
+    def engine_draft_action(did: str, action: str = Form(...), subject: str | None = Form(None), body: str | None = Form(None),
+                            email: str = Form(""), note: str = Form(""), page: str = Form(""), include: str = Form(""),
                             li_note: str | None = Form(None), li_message: str | None = Form(None), part: str = Form("email"),
-                            user: str = Depends(operator)):
+                            seen: str = Form(""), user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
         db = runtime().db
-        row = db.one("SELECT opportunity_id FROM engine_drafts WHERE id=%s", (did,)) or _404()
+        row = db.one("SELECT opportunity_id, subject, body, recipient FROM engine_drafts WHERE id=%s", (did,)) or _404()
         try:
-            if action == "edit":
-                dr.edit(db, engine_cfg(), did, subject=subject, body=body, actor=user,
-                        linkedin_note=li_note, linkedin_message=li_message)
+            if action == "edit":                   # one part's texts; the email's form also carries its recipient
+                dr.edit(db, engine_cfg(), did, actor=user, linkedin_note=li_note, linkedin_message=li_message,
+                        subject=row["subject"] if subject is None else subject, body=row["body"] if body is None else body)
+                if email.strip() and email.strip().lower() != (row["recipient"] or ""):
+                    dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
             elif action == "linkedin_texts":     # D-063: ask the model for (fresh) LinkedIn texts
                 from dentrebair.engine.linkedin_texts import queue_texts
                 queue_texts(db, did, actor=user, again=True)
-            elif action == "recipient":
-                dr.set_recipient(db, engine_cfg(), did, email=email, actor=user)
             elif action == "redraft":
                 dr.queue_redraft(db, did, actor=user)
             elif action == "image":
@@ -797,8 +823,6 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 if res["needs_image"]:
                     from dentrebair.engine.images import queue_image
                     queue_image(db, engine_cfg(), did, actor=user)
-            elif action == "approve":              # the email or the LinkedIn DM, each on its own (2026-12-11)
-                dr.approve(db, engine_cfg(), did, actor=user, part=part)
             elif action == "reject":               # one part's text, with the operator's reason
                 dr.reject_part(db, engine_cfg(), did, part, actor=user, reason=note)
             elif action == "regenerate":           # the model writes that part again, now (a rejection reason guides it)
@@ -812,16 +836,14 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                     run_now(q["task_id"])
                 elif q.get("reason"):
                     raise HTTPException(409, q["reason"])
-            elif action == "send_linkedin":        # the next LinkedIn step for this prospect, now; every check applies
+            elif action == "send_linkedin":        # D-066: approves the texts on screen, then the connection request now
                 from dentrebair.engine.linkedin_send import run_outreach
                 before = db.one("SELECT state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (row["opportunity_id"],))
                 if before is None:
                     raise HTTPException(409, "this prospect is not on the LinkedIn route")
-                if part == "linkedin_message":
-                    raise HTTPException(409, "the first message goes with the connection request: ReachHunt sends it "
-                                             "as soon as they accept")
                 if before["state"] != "planned":
                     raise HTTPException(409, "not sent: the connection request has already gone")
+                dr.approve_seen(db, engine_cfg(), did, part="linkedin", seen=seen, actor=user)
                 rh, sender = outreach_deps()
                 stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=str(row["opportunity_id"]))
                 after = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE opportunity_id=%s",
@@ -832,7 +854,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                     raise HTTPException(409, "not sent yet: waiting for " + (after["waiting_for"] or "the next step"))
             elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
-            elif action == "sent_elsewhere":
+            elif action == "sent_elsewhere":       # D-066: recording it approves the version on screen
+                dr.approve_seen(db, engine_cfg(), did, part="email", seen=seen, actor=user)
                 mark_sent_elsewhere(db, engine_cfg(), did, actor=user)
             else:
                 raise HTTPException(400, "unknown action")

@@ -792,6 +792,23 @@ def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
         audit(c, actor, "engine:draft_rejected", "engine_draft", draft_id, {"reason": reason[:500]})
 
 
+def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, seen: str, actor: str) -> None:
+    """D-066 (operator, 2026-12-12): the review page has no Approve button; Send is the approval of the version on the
+    operator's screen. `seen` is that version's content hash: a draft that changed since the page was opened (a
+    regenerate finished, an edit in another tab) is refused, never approved unseen. An approval that still matches the
+    part's content is kept."""
+    row = db.one("SELECT * FROM engine_drafts WHERE id=%s", (draft_id,))
+    if row is None:
+        raise DraftError("draft not found")
+    if not seen or seen != row["content_hash"]:
+        raise DraftError("this draft changed since you opened it; reload the page and read it again")
+    ap = active_approval(db, draft_id, part)
+    current = email_hash(row) if part == "email" else linkedin_hash(row)
+    if ap and ap["content_hash"] == current and (part != "email" or row["status"] == DraftStatus.APPROVED):
+        return
+    approve(db, cfg, draft_id, actor=actor, part=part)
+
+
 def active_approval(db: Database, draft_id: str, part: str = "email") -> dict | None:
     return db.one("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND part=%s AND status='active'", (draft_id, part))
 

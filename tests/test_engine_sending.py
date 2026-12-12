@@ -461,20 +461,21 @@ def test_web_send_step_dry_run_then_sent_elsewhere_and_outcome(db, policy, draft
     w = build(db, policy, drafted, live=False)
     client = TestClient(create_app(w.rt))
     page, token = csrf_of(client, f"/engine/opportunities/{w.x.oid}")
-    assert "Send this email" in page and "Dry run" in page and "1 Test Street, Bengaluru" in page and "deepak@dentrebair.in" in page
-    h = re.search(r'name="send_hash" value="([0-9a-f]{64})"', page).group(1)
-    mb = re.search(r'name="mailbox_id" value="([^"]+)"', page).group(1)
-    assert client.post(f"/engine/drafts/{w.x.did}/send", data={"send_hash": h, "mailbox_id": mb}).status_code in (400, 403)
-    r = client.post(f"/engine/drafts/{w.x.did}/send", data={"csrf": token, "send_hash": "0" * 64, "mailbox_id": mb}, follow_redirects=False)
+    assert 'aria-label="Record a dry run of the email (live sending is off)"' in page and "Live sending is off" in page
+    assert "1 Test Street, Bengaluru" in page and "deepak@dentrebair.in" in page
+    seen = re.search(r'name="seen" value="([0-9a-f]{64})"', page).group(1)
+    assert client.post(f"/engine/drafts/{w.x.did}/send", data={"seen": seen}).status_code in (400, 403)
+    r = client.post(f"/engine/drafts/{w.x.did}/send", data={"csrf": token, "seen": "0" * 64}, follow_redirects=False)
     assert r.status_code == 409 and "changed since you opened it" in r.text
-    r = client.post(f"/engine/drafts/{w.x.did}/send", data={"csrf": token, "send_hash": h, "mailbox_id": mb}, follow_redirects=False)
+    r = client.post(f"/engine/drafts/{w.x.did}/send", data={"csrf": token, "seen": seen}, follow_redirects=False)
     assert r.status_code == 303 and [o["status"] for o in outbox(db, w.x.did)] == ["DRY_RUN_RECORDED"] and w.t.calls == []
     page, token = csrf_of(client, f"/engine/opportunities/{w.x.oid}")
     assert "Dry run recorded" in page
-    r = client.post(f"/engine/drafts/{w.x.did}/action", data={"action": "sent_elsewhere", "csrf": token}, follow_redirects=False)
+    r = client.post(f"/engine/drafts/{w.x.did}/action", data={"action": "sent_elsewhere", "csrf": token, "seen": seen},
+                    follow_redirects=False)
     assert r.status_code == 303 and opp_row(db, w.x.oid)["state"] == "sent"
     page, token = csrf_of(client, f"/engine/opportunities/{w.x.oid}")
-    assert "Record the outcome" in page and "Send this email" not in page
+    assert "Record the outcome" in page and 'class="rail"' not in page.split('id="email-head"', 1)[1].split("</section>", 1)[0]
     r = client.post(f"/engine/opportunities/{w.x.oid}/outcome", data={"csrf": token, "outcome": "no_response", "note": ""},
                     follow_redirects=False)
     assert r.status_code == 303 and opp_row(db, w.x.oid)["state"] == "closed"
