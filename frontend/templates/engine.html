@@ -1,9 +1,12 @@
-{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Ranked opportunities{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, icon %}{% block title %}Ranked opportunities{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Ranked opportunities</h1>
 <p class="page-sub">{% if board is not none %}Every company you uploaded, where it stands now. Open one to see each step.{% else %}Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.{% endif %}</p></div>
 <div class="actions"><a class="btn" href="/engine/upload">Add companies</a>{% if cid %}
-<a class="btn secondary" href="/engine/export.csv?campaign={{ cid }}">Export approved drafts (CSV)</a>{% endif %}</div></header>
+<a class="btn secondary" href="/engine/export.csv?campaign={{ cid }}">Export approved drafts (CSV)</a>{% endif %}
+{% if board is not none %}<details class="delete-list"><summary class="icon-btn" aria-label="Delete this list" title="Delete this list">{{ icon('delete') }}</summary>
+<div class="delete-list-box"><p><b>Delete this list?</b> Its companies, their research and drafts are removed, so you can add them again from scratch. What was spent stays in Usage. A list where anyone was already contacted cannot be deleted.</p>
+<form method="post" action="/engine/campaigns/{{ cid }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Delete the list</button></form></div></details>{% endif %}</div></header>
 
 {% if campaigns %}<nav class="filters" aria-label="Campaign">{% for c in campaigns %}
 <a href="/engine?campaign={{ c.id }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name }}</a>{% endfor %}</nav>{% endif %}

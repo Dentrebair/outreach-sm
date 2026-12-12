@@ -425,3 +425,49 @@ def test_the_next_batch_starts_when_you_press_the_button(db, policy, cfg_engine)
     r = client.post(f"/engine/campaigns/{cid}/next-batch", data={"csrf": client.csrf}, follow_redirects=False)
     assert r.status_code == 303 and len(screened(db, cid)) == 12
     assert db.one("SELECT actor FROM audit_log WHERE action='engine:batch_released' ORDER BY id DESC LIMIT 1")["actor"] != "engine:batches"
+
+
+# ================================================================ deleting a list (D-073)
+def test_deleting_a_list_removes_its_companies_keeps_spending_and_lets_them_be_added_again(db, policy, cfg_engine):
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    client.csrf = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    shared = upload(db, cfg_engine, many(1), name="Other list (FIXTURE)")                 # Co01 is also in another list
+    res = upload(db, cfg_engine, many(3))
+    cid, co02 = res.campaign_id, db.one("SELECT id FROM engine_companies WHERE name='Co02 Fixture'")["id"]
+    db.run("INSERT INTO budget_ledger(scope, kind, amount, engine_campaign_id, engine_company_id, stage, entry) "
+           "VALUES ('engine', 'cost_usd', 0.07, %s, %s, 'research', 'actual')", (cid, co02))
+    spent = db.one("SELECT sum(amount) AS s FROM budget_ledger")["s"]
+    assert 'aria-label="Delete this list"' in client.get(f"/engine?campaign={cid}").text
+
+    r = client.post(f"/engine/campaigns/{cid}/delete", data={"csrf": client.csrf}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/engine"
+    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 0
+    left = [x["name"] for x in db.all("SELECT name FROM engine_companies WHERE name LIKE 'Co0%%' ORDER BY name")]
+    assert left == ["Co01 Fixture"]                                                         # kept for the other list
+    assert screened(db, shared.campaign_id) == ["Co01 Fixture"]
+    assert db.one("SELECT sum(amount) AS s FROM budget_ledger")["s"] == spent               # spending is kept
+    assert db.one("SELECT details FROM audit_log WHERE action='engine:list_deleted' ORDER BY id DESC LIMIT 1")["details"][
+        "companies_removed"] == 2
+
+    again = upload(db, cfg_engine, many(3))                                                 # the same sheet, from scratch
+    assert [c["name"] for c in again.report["created"]] == ["Co02 Fixture", "Co03 Fixture"]
+    assert screened(db, again.campaign_id) == ["Co02 Fixture", "Co03 Fixture"]   # Co01 is screened once, in its other list
+
+
+def test_a_list_where_someone_was_contacted_cannot_be_deleted(db, outreach):
+    x = outreach(email=FakeVerifier(), until="solution")
+    db.run("UPDATE engine_research_campaigns SET config = config || '{\"upload\": true}'::jsonb WHERE id=%s", (x.cid,))
+    opp = db.one("SELECT id FROM engine_opportunities WHERE campaign_id=%s LIMIT 1", (x.cid,))["id"]
+    contact = db.one("INSERT INTO engine_contacts(company_id, full_name, name_key, role, anchor, evidence, verified_on) "
+                     "VALUES (%s, 'Lina Fixture', 'lina fixture', 'CFO', 'operator_upload', '{}', current_date) RETURNING id",
+                     (x.co,))["id"]
+    db.run("INSERT INTO engine_linkedin_outreach(opportunity_id, contact_id, state) VALUES (%s, %s, 'invited')", (opp, contact))
+    with pytest.raises(uploads.UploadError, match="already contacted"):
+        uploads.delete_list(db, x.cid, "test")
+    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (x.cid,))["n"] == 1
+
+
+def test_only_an_uploaded_list_can_be_deleted(db, outreach):
+    x = outreach(email=FakeVerifier(), until="solution")
+    with pytest.raises(uploads.UploadError, match="only an uploaded"):
+        uploads.delete_list(db, x.cid, "test")

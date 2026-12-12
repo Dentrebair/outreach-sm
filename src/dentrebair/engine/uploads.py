@@ -396,6 +396,44 @@ def release_next(db: Database, cfg: EngineConfig, campaign_id: str, actor: str =
     return done
 
 
+# ---------------------------------------------------------------- deleting a list (D-073)
+CONTACTED = ("inviting", "invited", "accepted", "messaged", "replied", "emailing", "emailed")   # LinkedIn states that reached a person
+
+
+def delete_list(db: Database, campaign_id: str, actor: str) -> dict[str, int]:
+    """Remove an uploaded or pasted list so its companies can be added again from scratch: the list, its tasks, research,
+    drafts, and the companies that are in no other list (with their contacts). Companies also in another list only lose
+    this list's work. Spending rows stay, unlinked, so totals are unchanged; the audit log keeps the deletion. Refused
+    once anyone in it was contacted (a LinkedIn request or a live email), so sent outreach never loses its record."""
+    with db.tx() as c:
+        camp = c.execute("SELECT id, name, config FROM engine_research_campaigns WHERE id=%s FOR UPDATE", (campaign_id,)).fetchone()
+        if camp is None or not is_upload_campaign(camp):
+            raise UploadError("only an uploaded or pasted list can be deleted here")
+        sent = c.execute("SELECT count(*) AS n FROM outbox o JOIN engine_drafts d ON d.id=o.engine_draft_id "
+                         "WHERE d.campaign_id=%s AND NOT o.dry_run", (campaign_id,)).fetchone()["n"]
+        asked = c.execute("SELECT count(*) AS n FROM engine_linkedin_outreach l JOIN engine_opportunities o ON o.id=l.opportunity_id "
+                          "WHERE o.campaign_id=%s AND l.state = ANY(%s)",
+                          (campaign_id, list(CONTACTED))).fetchone()["n"]
+        if sent or asked:
+            raise UploadError(f"{sent + asked} of its prospects were already contacted, so the list keeps its record; "
+                              "stop it instead")
+        only = [str(r["company_id"]) for r in c.execute(
+            "SELECT company_id FROM engine_campaign_companies cc WHERE campaign_id=%s AND NOT EXISTS "
+            "(SELECT 1 FROM engine_campaign_companies o WHERE o.company_id=cc.company_id AND o.campaign_id<>cc.campaign_id)",
+            (campaign_id,)).fetchall()]
+        c.execute("UPDATE engine_research_campaigns SET status='stopped', updated_at=now() WHERE id=%s", (campaign_id,))
+        c.execute("UPDATE budget_ledger SET engine_campaign_id=NULL, engine_task_id=NULL, engine_company_id=NULL "
+                  "WHERE engine_campaign_id=%s OR engine_company_id = ANY(%s::uuid[]) OR engine_task_id IN "
+                  "(SELECT id FROM engine_research_tasks WHERE campaign_id=%s)", (campaign_id, only, campaign_id))
+        c.execute("DELETE FROM outbox WHERE dry_run AND engine_draft_id IN (SELECT id FROM engine_drafts WHERE campaign_id=%s)",
+                  (campaign_id,))
+        c.execute("DELETE FROM engine_companies WHERE id = ANY(%s::uuid[])", (only,))
+        c.execute("DELETE FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
+        audit(c, actor, "engine:list_deleted", "engine_research_campaign", campaign_id,
+              {"name": camp["name"], "companies_removed": len(only)})
+    return {"companies_removed": len(only)}
+
+
 def released(db: Database, campaign_id: str, company_id: str) -> bool:
     """Not part of an upload, or its batch was let in."""
     row = db.one("SELECT released_at FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",

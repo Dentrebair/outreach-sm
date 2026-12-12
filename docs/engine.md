@@ -676,6 +676,9 @@ box show the same. An identity question is answered there: **A different busines
 same business** leaves it out as a duplicate (`POST /engine/companies/{id}/identity`, audited).
 A step whose task failed shows **Try again** (company page; **Try again for N** on the board for the whole list): a
 new task doing the same work (`tasks.retry`, `POST /engine/campaigns/{id}/retry`, D-072).
+The trash icon beside the title deletes an uploaded list after one confirmation: its companies (those in no other
+list), research, drafts and tasks go, so the sheet can be uploaded again from scratch; spending rows stay, unlinked.
+A list where anyone was already contacted cannot be deleted (`uploads.delete_list`, D-073).
 
 ## Operator pages
 

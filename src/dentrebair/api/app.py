@@ -719,6 +719,16 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                                      "ready or was left out, and only while the list is running")
         return back(f"/engine?campaign={cid}")
 
+    @app.post("/engine/campaigns/{campaign_id}/delete", dependencies=[Depends(csrf)])
+    def engine_delete_list(campaign_id: str, user: str = Depends(operator)):
+        """D-073: remove an uploaded list so its companies can be added again from scratch."""
+        from dentrebair.engine import uploads
+        try:
+            uploads.delete_list(runtime().db, uid(campaign_id), user)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc))
+        return back("/engine")
+
     @app.post("/engine/campaigns/{campaign_id}/retry", dependencies=[Depends(csrf)])
     def engine_retry(campaign_id: str, company: str = Form(""), user: str = Depends(operator)):
         """Try again: a new task for each failed step of the list, or of one company (`company`)."""
