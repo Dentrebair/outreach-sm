@@ -52,10 +52,10 @@ def test_values_not_written_in_the_text_are_dropped_and_listed():
     rows, dropped = paste.ground(TEXT, paste.PastedList.parse_json(invented))
     assert [r["Company"] for r in rows] == ["Alpha Fixture Trading"]
     lina = rows[0]
-    assert lina["Website"] is None and lina["Challenge link"] is None
+    assert lina["Website"] is None and lina["Link"] is None
     assert (lina["Contact name"], lina["Title"], lina["LinkedIn"], lina["Email"], lina["Phone"]) == \
         ("Lina Fixture", "Head of Sales Operations", None, None, None)
-    assert lina["Country"] == "AE" and lina["City"] == "Dubai" and lina["Challenge date"] == "2026-11-20"
+    assert lina["Country"] == "AE" and lina["City"] == "Dubai" and lina["Date"] == "2026-11-20"
     text = " | ".join(dropped)
     for bit in ("website 'alpha-trading.example'", "challenge link", "LinkedIn", "email", "phone",
                 "contact 'Sara Invented'", "company 'Gamma Invented'"):
@@ -66,7 +66,7 @@ def test_a_challenge_in_other_words_is_dropped():
     out = {"companies": [{**GOOD["companies"][0], "challenge": "Revenue fell forty percent after a failed ERP migration",
                           "contacts": []}], "nothing_found": None}
     rows, dropped = paste.ground(TEXT, paste.PastedList.parse_json(out))
-    assert rows[0]["Challenge"] is None and any("challenge" in d for d in dropped)
+    assert rows[0]["Pain point"] is None and any("challenge" in d for d in dropped)
 
 
 # ================================================================ reading into a pending campaign

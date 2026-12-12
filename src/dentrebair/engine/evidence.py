@@ -26,7 +26,7 @@ from dentrebair.engine.identity import canonical_domain, mentions_name, names_ma
 from dentrebair.engine.providers.base import JobPosting, Place, Review
 
 SourceType = Literal["maps_listing", "maps_review", "owner_update", "job_posting", "homepage", "google_review",
-                     "trustpilot_review", "search_result", "company_page", "linked_page"]
+                     "trustpilot_review", "search_result", "company_page", "linked_page", "operator_quote"]
 
 
 class EvidenceIn(StrictModel):
@@ -35,7 +35,7 @@ class EvidenceIn(StrictModel):
     publisher: str | None = None
     title: str | None = None
     published_at: dt.date | None = None
-    retrieval_status: Literal["fetched", "snippet", "api"]
+    retrieval_status: Literal["fetched", "snippet", "api", "operator"]       # operator: a quote the operator pasted (D-074)
     excerpt: str = Field(min_length=1)
     is_mock: bool
 
@@ -45,6 +45,7 @@ FRESH_DAYS: dict[str, int | None] = {
     "maps_listing": 90, "homepage": 90, "search_result": 60, "job_posting": 14, "maps_review": 30, "google_review": 30,
     "trustpilot_review": 30, "owner_update": None, "company_page": 90,
     "linked_page": 90,                          # D-068: the page the operator linked for a challenge
+    "operator_quote": None,                     # D-074: a LinkedIn quote from the sheet, kept as dated history
 }
 WEB_PAGES = ("homepage", "search_result", "company_page", "linked_page")
 _TRACKING = re.compile(r"^(utm_.*|gclid|fbclid|msclkid|mc_cid|mc_eid|ref|ref_src|_hsenc|_hsmi|igshid|yclid|srsltid)$", re.I)
@@ -71,7 +72,7 @@ def content_hash(text: str) -> str:
 
 def _richer(new: EvidenceIn, old: dict) -> bool:
     """A fetched page beats a snippet; between equals, the longer excerpt wins."""
-    rank = {"snippet": 0, "api": 1, "fetched": 2}
+    rank = {"snippet": 0, "operator": 0, "api": 1, "fetched": 2}
     if rank[new.retrieval_status] != rank[old["retrieval_status"]]:
         return rank[new.retrieval_status] > rank[old["retrieval_status"]]
     return len(new.excerpt) > len(old["excerpt"])

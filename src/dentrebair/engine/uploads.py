@@ -1,6 +1,8 @@
-"""D-068: a list of companies the operator uploads, with each company's challenge and up to four contacts.
+"""D-068: a list of companies the operator uploads, with each company's pain points and up to four contacts.
 
-One row per contact (.xlsx or .csv); rows with the same website are one company. An upload makes its own campaign with a
+One row per pain point or contact (.xlsx or .csv); rows with the same website are one company. D-074: a pain point with
+a link and a quote copied from that page becomes evidence once screening finds the quote on the page (a LinkedIn quote
+counts as the operator's, unchecked); one without them is a hint that steers research and is never stated as a fact. An upload makes its own campaign with a
 per-company budget (default `engine.budgets.upload_company_usd`). Every company goes on to research, whatever its
 screening score (the operator chose it). The challenge steers research and the buyer step as the operator's note, never
 as a fact; a linked page becomes evidence only when screening can read it and it names the company. Uploaded contacts
@@ -29,7 +31,7 @@ from dentrebair.engine.tasks import start_campaign
 from dentrebair.integrations.reachhunt.client import linkedin_handle
 from dentrebair.persistence.db import Database, J
 
-COLUMNS = ["Company", "Website", "Country", "City", "Challenge", "Challenge link", "Challenge date",
+COLUMNS = ["Company", "Website", "Country", "City", "Pain point", "Evidence type", "Link", "Quote", "Date", "Angle",
            "Contact name", "Title", "LinkedIn", "Email", "Phone"]
 COLUMN_NOTES = {
     "Company": "Required. The company's name.",
@@ -37,11 +39,14 @@ COLUMN_NOTES = {
                "website are one company.",
     "Country": "Optional. Two-letter code (IN, AE, SA, GB, US) or the country's name.",
     "City": "Optional.",
-    "Challenge": "Optional. What you know or suspect the company struggles with. It guides research and is never "
-                 "written to the prospect as a fact.",
-    "Challenge link": "Optional. Where you saw it (a news page, a post). Read as evidence when the page can be "
-                      "opened and names the company; LinkedIn pages cannot be read.",
-    "Challenge date": "Optional. When it was said (YYYY-MM-DD).",
+    "Pain point": "Optional. What the company struggles with, one per row (repeat the company on each row). "
+                  "Without a link and a quote it is a hint: it guides research and is never written as a fact.",
+    "Evidence type": "Optional. Where it was seen: job posting, LinkedIn post, news, review, company page.",
+    "Link": "The exact page that shows the pain point. Needed for it to count as evidence.",
+    "Quote": "A sentence copied word for word from that page. The app opens the page and checks the quote is "
+             "there; LinkedIn posts cannot be opened, so a LinkedIn quote counts as yours, unchecked.",
+    "Date": "Optional. When it was said (YYYY-MM-DD).",
+    "Angle": "Optional. How we could help with it: a hint for the drafts, never stated as a fact.",
     "Contact name": "Optional. One contact per row, up to four per company. With no contact, the app finds one.",
     "Title": "The contact's job title. Used to choose the best contact for the opportunity.",
     "LinkedIn": "Optional. Their profile link (linkedin.com/in/...). With one, the first message goes on LinkedIn.",
@@ -52,9 +57,14 @@ HEADERS = {
     "company": "company", "company name": "company", "name": "company", "organisation": "company", "organization": "company",
     "website": "website", "company website": "website", "domain": "website", "url": "website",
     "country": "country", "city": "city",
-    "challenge": "challenge", "challenges": "challenge", "pain point": "challenge", "problem": "challenge",
+    "challenge": "challenge", "challenges": "challenge", "pain point": "challenge", "pain points": "challenge",
+    "problem": "challenge",
     "challenge link": "challenge_url", "challenge source": "challenge_url", "source": "challenge_url", "source link": "challenge_url",
+    "link": "challenge_url", "evidence link": "challenge_url", "post link": "challenge_url",
     "challenge date": "challenge_date", "date": "challenge_date",
+    "quote": "quote", "evidence quote": "quote", "exact quote": "quote", "evidence": "quote",
+    "evidence type": "evidence_type", "source type": "evidence_type", "type": "evidence_type",
+    "angle": "angle", "our angle": "angle", "how we can help": "angle",
     "contact name": "contact_name", "contact": "contact_name", "full name": "contact_name", "person": "contact_name",
     "title": "title", "role": "title", "designation": "title", "job title": "title", "position": "title",
     "linkedin": "linkedin", "linkedin url": "linkedin", "linkedin profile": "linkedin", "profile": "linkedin",
@@ -64,6 +74,7 @@ COUNTRIES = {"india": "IN", "united arab emirates": "AE", "uae": "AE", "saudi ar
              "oman": "OM", "kuwait": "KW", "bahrain": "BH", "united kingdom": "GB", "uk": "GB", "england": "GB",
              "united states": "US", "usa": "US", "singapore": "SG", "australia": "AU", "canada": "CA"}
 MAX_CONTACTS = 4
+MAX_PAIN_POINTS = 10
 EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[a-z]{2,}$", re.I)
 ACTOR = "engine:upload"
 
@@ -87,6 +98,17 @@ class Contact:
 
 
 @dataclass
+class PainPoint:
+    line: int
+    text: str
+    evidence_type: str | None = None
+    url: str | None = None
+    quote: str | None = None
+    said_on: dt.date | None = None
+    angle: str | None = None
+
+
+@dataclass
 class Company:
     line: int
     name: str
@@ -98,6 +120,7 @@ class Company:
     challenge_url: str | None = None
     challenge_date: dt.date | None = None
     contacts: list[Contact] = field(default_factory=list)
+    pain_points: list[PainPoint] = field(default_factory=list)
 
 
 @dataclass
@@ -211,22 +234,41 @@ def parse(filename: str, data: bytes) -> Parsed:
             warnings.append(f"line {line}: {domain} is already listed as {co.name}{f' ({co.country})' if co.country else ''}; kept that")
         if country and not co.country:
             co.country = country
-        if v.get("challenge") and not co.challenge:
-            co.challenge = v["challenge"][:2000]
-            url = v.get("challenge_url")
-            if url and not re.match(r"^https?://", url):
-                warnings.append(f"line {line}: challenge link {url[:80]!r} is not a web address; ignored")
-                url = None
-            co.challenge_url = url
-            if _text(v.get("challenge_date")):
-                try:
-                    co.challenge_date = _date(v["challenge_date"])
-                except ValueError:
-                    warnings.append(f"line {line}: challenge date {_text(v['challenge_date'])!r} not understood; left blank")
+        _pain_point(line, v, co, warnings)
         contact = _contact(line, v, co, rejected)
         if contact:
             co.contacts.append(contact)
     return Parsed(list(companies.values()), rejected, warnings)
+
+
+def _pain_point(line: int, v: dict, co: Company, warnings: list[str]) -> None:
+    """D-074: a row's pain point, with its link, quote, date and angle. The first one is also the company's note."""
+    text = v.get("challenge")
+    if not text:
+        if v.get("quote") or v.get("challenge_url"):
+            warnings.append(f"line {line}: a link or quote needs its pain point in the same row; ignored")
+        return
+    url = v.get("challenge_url")
+    if url and not re.match(r"^https?://", url):
+        warnings.append(f"line {line}: link {url[:80]!r} is not a web address; ignored")
+        url = None
+    said_on = None
+    if _text(v.get("challenge_date")):
+        try:
+            said_on = _date(v["challenge_date"])
+        except ValueError:
+            warnings.append(f"line {line}: date {_text(v['challenge_date'])!r} not understood; left blank")
+    p = PainPoint(line, text[:2000], (v.get("evidence_type") or "")[:60] or None, url, (v.get("quote") or "")[:1500] or None,
+                  said_on, (v.get("angle") or "")[:600] or None)
+    same = (" ".join(p.text.lower().split()), p.url, p.quote)
+    if any((" ".join(q.text.lower().split()), q.url, q.quote) == same for q in co.pain_points):
+        return                                      # the same pain point repeated on a contact row
+    if len(co.pain_points) >= MAX_PAIN_POINTS:
+        warnings.append(f"line {line}: {co.name} has more than {MAX_PAIN_POINTS} pain points; this one was left out")
+        return
+    co.pain_points.append(p)
+    if co.challenge is None:
+        co.challenge, co.challenge_url, co.challenge_date = p.text, p.url, p.said_on
 
 
 def _contact(line: int, v: dict, co: Company, rejected: list[tuple[int, str]]) -> Contact | None:
@@ -318,12 +360,17 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
             c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, challenge_url, "
                       "challenge_date, position) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                       (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date, position))
+            for seq, p in enumerate(co.pain_points, start=1):
+                c.execute("INSERT INTO engine_pain_points(campaign_id, company_id, upload_id, seq, line, text, evidence_type, url, "
+                          "quote, said_on, angle, status, checked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                          (cid, company_id, uid, seq, p.line, p.text, p.evidence_type, p.url, p.quote, p.said_on, p.angle,
+                           "unchecked" if p.url else "no_link", None if p.url else dt.datetime.now(dt.timezone.utc)))
             for pos, ct in enumerate(co.contacts, start=1):
                 _store_contact(c, company_id, uid, pos, ct, is_mock)
             report["contacts"] += len(co.contacts)
             audit(c, actor, "engine:company_uploaded", "engine_company", company_id,
                   {"campaign_id": cid, "upload_id": uid, "outcome": outcome, "contacts": len(co.contacts),
-                   "challenge": bool(co.challenge)})
+                   "challenge": bool(co.challenge), "pain_points": len(co.pain_points)})
         report[outcome].append({"line": co.line, "name": co.name, "domain": co.domain, "company_id": company_id})
     release_next(db, cfg, cid)
     report["rejected"] = sorted(rejected)
@@ -463,14 +510,34 @@ def note_for(db: Database, campaign_id: str, company_id: str) -> dict | None:
     return db.one("SELECT * FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s", (campaign_id, company_id))
 
 
-def note_line(note: dict | None) -> str | None:
-    """The operator's challenge for a model payload, labelled so it is never taken as a fact."""
-    if not note or not note["challenge"]:
+def pain_points(db: Database, campaign_id: str, company_id: str) -> list[dict]:
+    """D-074: the pain points the campaign's sheet gave for the company, in the sheet's order."""
+    return db.all("SELECT * FROM engine_pain_points WHERE campaign_id=%s AND company_id=%s ORDER BY seq", (campaign_id, company_id))
+
+
+EVIDENCED = ("found", "pasted")
+STATUS_WORDS = {
+    "unchecked": "Not checked yet", "no_link": "No link, so a hint only", "no_quote": "No usable quote, so a hint only",
+    "found": "Evidence: checked on the page", "not_found": "Quote not on the page, so a hint only",
+    "unreadable": "Page could not be opened, so a hint only",
+    "pasted": "Evidence: your LinkedIn quote, not checked by the app",
+}
+
+
+def note_line(points: list[dict]) -> str | None:
+    """The operator's pain points for a model payload. Checked ones are also among the company sources and are cited
+    there; the rest are leads, never facts. An angle is the operator's idea for the drafts, never a company fact."""
+    if not points:
         return None
-    where = f" (they saw it at {note['challenge_url']}" + (f", {note['challenge_date'].isoformat()})" if note["challenge_date"] else ")") \
-        if note["challenge_url"] else (f" (as of {note['challenge_date'].isoformat()})" if note["challenge_date"] else "")
-    return ("Operator's note, a lead to check, not evidence; never state it as a fact or cite it: "
-            f"{' '.join(note['challenge'].split())[:600]}{where}")
+    lines = []
+    for p in points:
+        when = f", {p['said_on'].isoformat()}" if p["said_on"] else ""
+        kind = f"{p['evidence_type']}, " if p["evidence_type"] else ""
+        state = ("evidence: its page is in the company sources; cite that source, not this line"
+                 if p["status"] in EVIDENCED else "a lead to check, not evidence; never state it as a fact or cite it")
+        angle = f" Operator's angle (an idea for the message, not a fact): {' '.join(p['angle'].split())[:300]}" if p["angle"] else ""
+        lines.append(f"P{p['seq']} ({kind}{state}{when}): {' '.join(p['text'].split())[:600]}.{angle}")
+    return "Operator's pain points from their sheet:\n" + "\n".join(lines)
 
 
 def uploaded_contacts(db: Database, campaign_id: str, company_id: str) -> list[dict]:

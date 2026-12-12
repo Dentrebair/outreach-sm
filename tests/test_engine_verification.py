@@ -23,7 +23,7 @@ from tests.test_engine_playbooks import (ELIGIBLE, QUOTE, gap, gaps_of, opportun
 from tests.test_engine_research import (REVIEW_TEXT, FakeSearch, answer, claim, dims, make, opp, ref,  # noqa: F401
                                         sources_by_type)
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("web_search_on")]   # these test the search code (D-074 turned it off by default)
 
 REVIEW_QUOTE = "nobody told me where my shipment was for a week"
 

@@ -528,3 +528,9 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .delete-list > summary:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
 .delete-list-box { position: absolute; right: 0; top: calc(100% + var(--space-sm)); z-index: 20; width: min(26rem, 90vw); display: grid; gap: var(--space-md); padding: var(--space-lg); background: var(--color-cotton); border: 1px solid var(--color-rule-2); border-radius: var(--radius-stock); }
 .delete-list-box p { margin: 0; line-height: 1.6; }
+
+/* D-074: the operator's pain points on the company page */
+.pain-points { display: grid; gap: var(--space-lg); padding-inline-start: var(--space-lg); margin: 0 0 var(--space-md); }
+.pain-points > li > p { margin: 0 0 var(--space-xs); font-weight: 600; }
+.pain-ok { color: var(--color-success); }
+.pain-hint { color: var(--color-muted); }

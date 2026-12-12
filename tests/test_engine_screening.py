@@ -38,7 +38,7 @@ from dentrebair.engine.sourcing import import_csv, ingest_place, maps_search_tas
 from dentrebair.engine.tasks import enqueue, run_one, start_campaign
 from dentrebair.integrations.search.fetch import FetchedPage, FetchRefused
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("web_search_on")]   # these test the search code (D-074 turned it off by default)
 
 TODAY = dt.date(2026, 12, 1)                 # FIXED_DAY (2026-11-20) is inside the 90-day window
 OLD_DAY = dt.date(2025, 6, 1)

@@ -254,7 +254,7 @@ engine:
     upload_company_usd: 0.45   # D-068: default per-company budget of an uploaded list (the upload form can change it)
     upload_batch_size: 10      # D-071: the next companies of a list start once these all have drafts ready or are left out
     company_reserve_usd: 0.05  # kept back from each company's money for verification and buyer; the playbook stage cannot spend it (AT-54)
-    stage_searches: {screening: 0, research: 2, playbook: 2, verification: 1, buyer: 1}
+    stage_searches: {screening: 0, research: 0, playbook: 0, verification: 0, buyer: 1}   # D-074: only the contact lookup searches; research works from the sheet
   provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)
   task_attempts: 3             # runs per task before dead letter
   lease_seconds: 600
@@ -275,7 +275,7 @@ engine:
               trust_potential: 10, delivery_economics: 5, reusable_potential: 5}
     required: [evidence_quality, commercial_value]
     enrichment_threshold: 70     # CR-001 §7: opportunity score for further enrichment
-    max_queries: 2               # also capped by the research search ceiling and the company's 6 searches
+    max_queries: 2               # used only if the research search ceiling is raised again (D-074 set it to 0)
     results_per_query: 5
     model_tier: light
     plan_max_tokens: 4000        # Haiku 5.5 spends part of this on hidden reasoning (measured 2026-12-08: 3,395 of 6,000)

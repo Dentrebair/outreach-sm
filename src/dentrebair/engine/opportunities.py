@@ -131,7 +131,10 @@ def quote_found(quote: str, text: str) -> bool:
 
 
 def source_basis(row: dict, company_domain: str | None) -> Basis:
-    if row["source_type"] == "search_result":
+    """A page off the company's own site, or a quote the operator pasted (D-074), is a third party's word."""
+    if row["source_type"] == "operator_quote":
+        return Basis.THIRD_PARTY
+    if row["source_type"] in ("search_result", "linked_page"):
         return Basis.COMPANY_STATEMENT if company_domain and canonical_domain(row["url"]) == company_domain else Basis.THIRD_PARTY
     return COMPANY_SOURCES[row["source_type"]]
 

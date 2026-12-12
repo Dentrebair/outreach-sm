@@ -35,8 +35,8 @@ TODAY = dt.date(2026, 12, 9)
 def test_every_engine_model_call_is_logged_without_content(db, pipeline):
     rt, cid, co, llm, t = pipeline((ELIGIBLE, []))
     rows = db.all("SELECT * FROM engine_model_calls WHERE company_id=%s ORDER BY created_at", (co,))
-    assert [r["worker"] for r in rows] == ["engine_research_plan", "engine_research"]
-    r = rows[1]
+    assert [r["worker"] for r in rows] == ["engine_research"]          # D-074: no search allowed, so no search plan
+    r = rows[0]
     assert (r["stage"], r["provider"], r["model_requested"], r["outcome"]) == ("research", "scripted", "scripted", "valid")
     assert (r["format_requested"], r["format_used"], r["fallback"], r["fallback_reason"]) == ("json_schema", "json_schema", False, None)
     assert r["prompt_version"] == load_file_prompt("engine_research").version and r["schema_name"] == "ResearchOutput"
@@ -103,6 +103,7 @@ def test_research_prompt_defines_every_dimension_from_the_sellers_side():
     assert "It is not a rating of the company's own reputation" in text
 
 
+@pytest.mark.usefixtures("web_search_on")          # routes to a searching playbook (D-074 turned search off)
 def test_playbook_routing_records_every_opportunity_with_reasons(db, pipeline):
     rt, cid, co, llm, t = pipeline((dict(evidence_quality=(5, ["C1"]), commercial_value=(6, ["C1"]), urgency=(7, ["C1"])),
                                     [gap("Official deadline", "critical", "deadline")]),
@@ -144,6 +145,7 @@ def test_rescore_raises_only_with_this_runs_evidence_and_may_always_lower():
     assert [c["dimension"] for c in changes] == ["urgency", "evidence_quality"] and len(notes) == 3
 
 
+@pytest.mark.usefixtures("web_search_on")          # routes to a searching playbook (D-074 turned search off)
 def test_a_playbook_run_records_why_the_gap_stayed_open_and_the_score_change(db, pipeline):
     base = pb_answer(resolved=())
 

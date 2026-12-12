@@ -680,6 +680,15 @@ The trash icon beside the title deletes an uploaded list after one confirmation:
 list), research, drafts and tasks go, so the sheet can be uploaded again from scratch; spending rows stay, unlinked.
 A list where anyone was already contacted cannot be deleted (`uploads.delete_list`, D-073).
 
+**Pain points from the sheet, no web search (D-074).** Research no longer searches the web: the search ceilings for
+screening, research, playbook and verification are 0, and only the buyer step keeps its one contact search. The operator
+researches with another tool and uploads one row per pain point with the page's **Link** and a **Quote** copied from it
+(`engine_pain_points`). Screening (`screening.collect_linked`) opens each linked page once and checks each quote with the
+same normalised match research uses for citations: a found quote stores the passage around it as `linked_page` evidence;
+a LinkedIn quote is stored as `operator_quote` evidence without opening the page. Research sees every pain point in the
+payload, marked as evidence (cite its source) or as a lead (never a fact), plus the checked ones among its sources. The
+company page lists each pain point with its check result.
+
 ## Operator pages
 
 Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_title`, `pb_objective`, `scenarios`,

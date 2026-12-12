@@ -707,7 +707,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                         "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
                         "WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, oc.closeness DESC NULLS LAST",
                         (s.opportunity["id"],)) if s.opportunity else []
-        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db))
+        from dentrebair.engine.uploads import STATUS_WORDS
+        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db),
+                      pain_words=STATUS_WORDS)
 
     @app.post("/engine/campaigns/{campaign_id}/next-batch", dependencies=[Depends(csrf)])
     def engine_next_batch(campaign_id: str, user: str = Depends(operator)):

@@ -97,8 +97,9 @@ def test_an_xlsx_with_dates_and_numeric_phones_is_read():
     wb = Workbook()
     ws = wb.active
     ws.append(uploads.COLUMNS + ["Notes"])
-    ws.append(["Alpha Fixture", "https://alpha-fixture.example", "AE", "Dubai", "Hiring three planners", "https://news.example/a",
-               dt.datetime(2026, 11, 2), "Lina Fixture", "Head of Planning", None, "lina@alpha-fixture.example", 971500000000, "x"])
+    ws.append(["Alpha Fixture", "https://alpha-fixture.example", "AE", "Dubai", "Hiring three planners", "job posting",
+               "https://news.example/a", None, dt.datetime(2026, 11, 2), None,
+               "Lina Fixture", "Head of Planning", None, "lina@alpha-fixture.example", 971500000000, "x"])
     buf = io.BytesIO()
     wb.save(buf)
     p = uploads.parse("list.xlsx", buf.getvalue())
@@ -179,7 +180,7 @@ def test_an_uploaded_company_is_researched_whatever_its_score_and_its_link_read(
     assert linked["url"] == "https://news.example/alpha"
 
 
-def test_a_linkedin_challenge_link_is_not_fetched_and_the_note_is_labelled_a_lead(db):
+def test_a_linkedin_challenge_link_without_a_quote_is_not_fetched_and_stays_a_lead(db):
     fetcher = FakeFetcher()
     rt, _, _ = make_engine(db, answers=answer(7, 6), fetcher=fetcher)
     res = upload(db, rt.cfg, csv_bytes("Alpha Fixture,alpha-fixture.example,AE,Dubai,Quotes take days,"
@@ -189,9 +190,11 @@ def test_a_linkedin_challenge_link_is_not_fetched_and_the_note_is_labelled_a_lea
     run_one(db, rt.gateway, rt.handlers, owner="test", task_id=str(tid))
     assert fetcher.calls and not any("linkedin" in u for u in fetcher.calls)
     a = db.one("SELECT notes FROM engine_company_assessments WHERE company_id=%s", (co,))
-    assert any("LinkedIn pages cannot be read" in n for n in a["notes"])
-    line = uploads.note_line(uploads.note_for(db, res.campaign_id, co))
-    assert line.startswith("Operator's note, a lead to check, not evidence") and "2026-11-02" in line
+    assert any("your pain points: 1 without a quote" in n for n in a["notes"])
+    points = uploads.pain_points(db, res.campaign_id, co)
+    assert [(p["status"], p["evidence_id"]) for p in points] == [("no_quote", None)]
+    line = uploads.note_line(points)
+    assert line.startswith("Operator's pain points") and "a lead to check, not evidence" in line and "2026-11-02" in line
 
 
 # ================================================================ the buyer step
@@ -202,6 +205,9 @@ def add_upload(db, cid, co, *contacts, challenge=None):
                             "VALUES (%s,'list.csv',1,%s,'test') RETURNING id", (cid, J({}))).fetchone()["id"])
         c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, position, released_at) "
                   "VALUES (%s,%s,%s,%s,1,now())", (cid, co, uid, challenge))
+        if challenge:
+            c.execute("INSERT INTO engine_pain_points(campaign_id, company_id, upload_id, seq, text, status) "
+                      "VALUES (%s,%s,%s,1,%s,'no_link')", (cid, co, uid, challenge))
         for pos, ct in enumerate(contacts, start=1):
             uploads._store_contact(c, co, uid, pos, ct, True)
 
@@ -228,7 +234,7 @@ def test_the_buyer_is_chosen_from_your_contacts_without_searching_the_web(db, ou
     assert x.tasks["buyer"]["status"] == "completed", x.tasks["buyer"]["last_error"]
     assert x.fetcher.calls == fetched                                          # no team page, no web search for people
     prompt = [c["user"] for c in x.llm.calls if c["worker"] == "engine_buyers"][-1]
-    assert "operator_upload" in prompt and "Operator's note, a lead to check" in prompt
+    assert "operator_upload" in prompt and "Operator's pain points" in prompt and "a lead to check, not evidence" in prompt
     buyer = db.one("SELECT ct.*, oc.selection_reason FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
                    "WHERE oc.opportunity_id=%s AND oc.is_buyer", (x.oid,))
     assert (buyer["full_name"], buyer["anchor"]) == ("Layla Noor", "operator_upload")
@@ -354,7 +360,7 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     cid = r.headers["location"].split("campaign=")[1].split("&")[0]
     co = db.one("SELECT id FROM engine_companies WHERE canonical_domain='alpha-fixture.example'")["id"]
     page = client.get(f"/engine/companies/{co}?campaign={cid}")
-    assert page.status_code == 200 and "Pipeline" in page.text and "Your note" in page.text and "Lina Fixture" in page.text
+    assert page.status_code == 200 and "Pipeline" in page.text and "Your pain points" in page.text and "Lina Fixture" in page.text
     assert "Screened" in page.text and "In progress" in page.text
     bad = client.post("/engine/upload", data={"csrf": client.csrf, "company_usd": "0.45"},
                       files={"file": ("list.csv", b"Company,City\nAlpha,Dubai\n", "text/csv")})

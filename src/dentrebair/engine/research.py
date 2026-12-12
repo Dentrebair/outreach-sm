@@ -32,7 +32,7 @@ from dentrebair.engine.opportunities import (GroundedClaim, GroundedOpportunity,
                                              ground_claims, ground_opportunities)
 from dentrebair.engine.providers.base import Place, Provider, SearchPage, SearchRequest
 from dentrebair.engine.registry import Registry
-from dentrebair.engine.screening import ScreeningDeps, collect_homepage, collect_jobs, collect_reviews
+from dentrebair.engine.screening import ScreeningDeps, collect_homepage, collect_jobs, collect_linked, collect_reviews
 from dentrebair.engine.states import audit, transition_company
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
 from dentrebair.engine.untrusted import UntrustedText, as_data
@@ -167,9 +167,10 @@ def _company_lines(co: dict, today: dt.date) -> list[str]:
 
 
 def with_note(db, co: dict, campaign_id: str) -> dict:
-    """D-068: the company with the operator's uploaded challenge for the model payloads, labelled as a lead, not a fact."""
-    from dentrebair.engine.uploads import note_for, note_line
-    return {**co, "operator_note": note_line(note_for(db, campaign_id, str(co["id"])))}
+    """D-068, D-074: the company with the operator's pain points for the model payloads, each labelled as evidence
+    (its page is a source) or as a lead, never a fact."""
+    from dentrebair.engine.uploads import note_line, pain_points
+    return {**co, "operator_note": note_line(pain_points(db, campaign_id, str(co["id"])))}
 
 
 def industry_priorities_line(registry: Registry, industry: str | None) -> str:
@@ -353,11 +354,17 @@ def make_handlers(deps: ResearchDeps) -> dict[str, Handler]:
         notes = list(ctx.partial.get("notes") or [])
         if "revalidated" not in ctx.partial:
             notes += revalidate(ctx, deps, co)
+            notes += collect_linked(ctx, deps.collectors, co)   # D-074: pain points of a company screened in another list
             ctx.save_partial(revalidated=True, notes=notes)
         allowance = min(deps.budget.search_allowance(str(ctx.task["campaign_id"]), str(co["id"]), Stage.RESEARCH),
                         deps.cfg.research.max_queries)
         if "plan" in ctx.partial:
             p = ResearchPlan.parse_json(ctx.partial["plan"])
+        elif allowance < 1:                     # D-074: no web search for this campaign, so no search plan is paid for
+            lenses = suggested_lenses(list(co["archetypes"] or []), deps.registry)[:4] or list(Lens)[:4]
+            p = ResearchPlan(priority_lenses=lenses, evidence_sufficient=True,
+                             reason="web search is off; research works from your sheet and the homepage")
+            ctx.save_partial(plan=p.to_json(), notes=notes)
         else:
             p, plan_notes = plan(ctx, deps, co, usable_rows(ctx.db, co, deps.cfg, today), allowance)
             notes += plan_notes

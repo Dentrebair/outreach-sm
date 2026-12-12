@@ -29,7 +29,7 @@ from dentrebair.engine.tasks import TaskContext, TaskSpec, claim, enqueue, recov
 from dentrebair.engine.untrusted import as_data, build_prompt
 from dentrebair.integrations.openrouter.client import OpenRouterClient
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("web_search_on")]   # these test the search code (D-074 turned it off by default)
 
 
 # ---------------------------------------------------------------- fixtures

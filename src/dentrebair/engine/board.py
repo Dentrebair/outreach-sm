@@ -98,6 +98,7 @@ class CompanyStatus:
     budget_usd: Decimal
     channel: str
     flags: list[str] = field(default_factory=list)
+    pain_points: list[dict] = field(default_factory=list)       # D-074: from the sheet, with what the check found
 
     @property
     def current(self) -> Step:
@@ -236,8 +237,9 @@ def _group(rows: list[dict], key: str) -> dict[str, list[dict]]:
 def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps: list[dict], opp: dict | None,
             draft: dict | None, assessment: dict | None, cost: Decimal, budget: Decimal, campaign_id: str,
             q: Queue | None = None) -> CompanyStatus:
-    from dentrebair.engine.uploads import uploaded_contacts
+    from dentrebair.engine.uploads import EVIDENCED, pain_points, uploaded_contacts
     contacts = uploaded_contacts(db, campaign_id, str(co["id"])) if note else []
+    pains = pain_points(db, campaign_id, str(co["id"])) if note else []
     added = Step("Added", "done", "from your upload" if note else "found by a Maps search or import")
     screened, researched, verified = Step("Screened"), Step("Researched"), Step("Opportunity verified")
     contact, channel, drafted, sent = Step("Contact chosen"), Step("Channel decided"), Step("Drafts written"), Step("Sent")
@@ -267,6 +269,13 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
         if not opps:
             researched.status, researched.detail = "stopped", "research found no opportunity worth pursuing"
             researched.action = "Nothing: there is no opportunity to write to them about."
+            why = db.one("SELECT nothing_solid FROM engine_company_research WHERE company_id=%s AND campaign_id=%s "
+                         "ORDER BY version DESC LIMIT 1", (str(co["id"]), campaign_id))
+            if why and why["nothing_solid"] and why["nothing_solid"].get("reason"):
+                researched.detail += f": {why['nothing_solid']['reason']}"
+            if note is not None and not any(p["status"] in EVIDENCED for p in pains):
+                researched.action = ("None of your pain points could be used as evidence. Give each one the page's link and a "
+                                     "sentence copied from it, then delete this list and upload it again.")
 
     if opp is not None and _task_step(verified, t.get("verify"), opp["title"], q):
         verified.detail = f"{opp['title']}: {(opp['verdict'] or 'no verdict').replace('_', ' ')}"
@@ -324,4 +333,4 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
     if cost >= budget > 0:
         flags.append(f"Budget reached (${cost:.2f} of ${budget:.2f})")
     return CompanyStatus(co, note, contacts, steps, opp, buyer, linkedin, draft, cost, budget,
-                         channel_label(linkedin, buyer), flags)
+                         channel_label(linkedin, buyer), flags, pains)

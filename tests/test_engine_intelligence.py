@@ -32,7 +32,7 @@ from tests.test_engine_playbooks import (ELIGIBLE, QUOTE, FakeSearch, finding, g
 from tests.test_engine_research import (answer, claim, dims, make, opp, opps, ref, research_row, run,  # noqa: F401
                                         sources_by_type)
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("web_search_on")]   # these test the search code (D-074 turned it off by default)
 
 JOB_QUOTE = "the coordinator tracks every shipment in spreadsheets"
 

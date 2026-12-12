@@ -32,11 +32,19 @@
 <input type="hidden" name="company" value="{{ s.company.id }}"><button>Try again</button></form>{% endif %}
 {% if s.draft and s.current.name == 'Sent' and s.current.status == 'waiting' %}<p><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></p>{% endif %}
 </section>
-{% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">Your note</h2>
-{% if s.note.challenge %}<p>{{ s.note.challenge }}</p>
-<dl class="meta">{% if s.note.challenge_url %}<dt>Seen at</dt><dd><a href="{{ s.note.challenge_url }}" rel="noopener" target="_blank">{{ s.note.challenge_url|truncate(60) }}</a></dd>{% endif %}
-{% if s.note.challenge_date %}<dt>Date</dt><dd>{{ s.note.challenge_date|day }}</dd>{% endif %}</dl>
-<p class="note">It guides research. The drafts never state it as a fact.</p>{% else %}<p class="muted">No challenge in your upload.</p>{% endif %}
+{% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">Your pain points</h2>
+{% if s.pain_points %}<ol class="pain-points">
+{% for p in s.pain_points %}<li><p>{{ p.text }}</p>
+<dl class="meta">
+<dt>Check</dt><dd class="pain-{{ 'ok' if p.status in ('found', 'pasted') else 'hint' }}">{{ pain_words[p.status] }}{% if p.status_note and p.status not in ('found', 'pasted', 'no_link') %} ({{ p.status_note }}){% endif %}</dd>
+{% if p.evidence_type %}<dt>Seen in</dt><dd>{{ p.evidence_type }}</dd>{% endif %}
+{% if p.url %}<dt>Link</dt><dd><a href="{{ p.url }}" rel="noopener" target="_blank">{{ p.url|truncate(60) }}</a></dd>{% endif %}
+{% if p.quote %}<dt>Quote</dt><dd><q>{{ p.quote|truncate(300) }}</q></dd>{% endif %}
+{% if p.said_on %}<dt>Date</dt><dd>{{ p.said_on|day }}</dd>{% endif %}
+{% if p.angle %}<dt>Angle</dt><dd>{{ p.angle }}</dd>{% endif %}
+</dl></li>{% endfor %}</ol>
+<p class="note">A checked pain point is evidence research can cite. The others only guide it; the drafts never state them as facts.</p>
+{% else %}<p class="muted">No pain points in your upload.</p>{% endif %}
 </section>{% endif %}
 
 <section aria-labelledby="cost-head"><h2 id="cost-head">Cost</h2>

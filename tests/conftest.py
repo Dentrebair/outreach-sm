@@ -79,3 +79,21 @@ def make_settings(**overrides) -> Settings:
 @pytest.fixture
 def settings():
     return make_settings()
+
+
+# D-074 set every web-search ceiling but the buyer's to 0. Tests of the search code itself opt back in to the
+# ceilings it had before (`pytestmark = pytest.mark.usefixtures("web_search_on")`).
+SEARCHES_BEFORE_D074 = {"screening": 0, "research": 2, "playbook": 2, "verification": 1, "buyer": 1}
+
+
+@pytest.fixture
+def web_search_on(monkeypatch):
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.enums import Stage
+    real = EngineConfig.load.__func__
+
+    def load(cls, policy=None):
+        cfg = real(cls, policy)
+        cfg.budgets.stage_searches.update({Stage(k): v for k, v in SEARCHES_BEFORE_D074.items()})
+        return cfg
+    monkeypatch.setattr(EngineConfig, "load", classmethod(load))

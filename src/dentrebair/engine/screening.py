@@ -112,31 +112,114 @@ def collect_homepage(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> tuple[s
     return "homepage: fetched", True
 
 
-def collect_linked(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> str | None:
-    """D-068: the page the operator linked for the company's challenge, stored only when it can be read and names the
-    company (D-038 grounding). LinkedIn pages need a login, so they are not tried."""
-    from dentrebair.engine.uploads import note_for
-    note = note_for(ctx.db, str(ctx.task["campaign_id"]), str(co["id"]))
-    url = note["challenge_url"] if note else None
-    if not url:
-        return None
+LINKEDIN_HOSTS = ("linkedin.com", "lnkd.in")
+QUOTE_CONTEXT = 1500                                     # characters kept either side of a found quote
+LINKED_CHARS = 8000                                      # the most kept from one linked page
+
+
+def _is_linkedin(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
-    if host == "lnkd.in" or host == "linkedin.com" or host.endswith(".linkedin.com"):
-        return "your challenge link: LinkedIn pages cannot be read; your note guides research but is not evidence"
-    if deps.fetcher is None:
-        return "your challenge link: no fetcher configured; not read"
-    try:
-        page = deps.fetcher.fetch(url)
-    except Exception as exc:
-        return f"your challenge link: not read ({getattr(exc, 'status', type(exc).__name__)}); your note is a hint only"
-    text = " ".join((page.text or "").split())
-    if len(text) < 80 or not ev.grounded_hit(url=page.final_url or url, text=text, company=co):
-        return "your challenge link: read, but it does not name the company with its city or domain; not used as evidence"
-    _store(ctx, str(co["id"]), [ev.EvidenceIn(source_type="linked_page", url=page.final_url or url,
-                                              publisher=canonical_domain(page.final_url or url), title=page.title or None,
-                                              published_at=None, retrieval_status="fetched",
-                                              excerpt=text[: deps.cfg.screening.homepage_chars], is_mock=page.status == "FIXTURE")])
-    return "your challenge link: read and stored as evidence"
+    return any(host == h or host.endswith("." + h) for h in LINKEDIN_HOSTS)
+
+
+def _around(text: str, quote: str) -> str | None:
+    """The passage around the quote, or the quote alone when it matches only after normalising (quote marks, case)."""
+    from dentrebair.engine.opportunities import quote_found
+    if not quote_found(quote, text):
+        return None
+    bare = " ".join(quote.split()).strip(" \"'“”‘’")
+    i = text.lower().find(bare.lower())
+    if i < 0:
+        return bare
+    return text[max(0, i - QUOTE_CONTEXT): i + len(quote) + QUOTE_CONTEXT]
+
+
+def _evidence_id(ctx: TaskContext, company_id: str, item: ev.EvidenceIn) -> str | None:
+    if item.source_type in ev.WEB_PAGES:
+        row = ctx.db.one("SELECT id FROM engine_evidence WHERE company_id=%s AND url_key=%s AND superseded_at IS NULL",
+                         (company_id, ev.url_key(item.url)))
+    else:
+        row = ctx.db.one("SELECT id FROM engine_evidence WHERE company_id=%s AND url=%s AND content_hash=%s",
+                         (company_id, item.url, ev.content_hash(item.excerpt)))
+    return str(row["id"]) if row else None
+
+
+def _mark(ctx: TaskContext, point: dict, status: str, note: str, evidence_id: str | None = None) -> None:
+    ctx.db.run("UPDATE engine_pain_points SET status=%s, status_note=%s, evidence_id=%s, checked_at=now() WHERE id=%s",
+               (status, note[:300], evidence_id, point["id"]))
+
+
+def collect_linked(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> list[str]:
+    """D-068, D-074: check the operator's pain points. A linked page is opened once; each pain point's quote found on it
+    makes the passage around it evidence. A page with no quote counts only when it names the company (D-038). LinkedIn
+    pages need a login, so a quote pasted from one is stored as the operator's quote, marked unchecked."""
+    from dentrebair.engine.uploads import pain_points
+    cid = str(co["id"])
+    todo = [p for p in pain_points(ctx.db, str(ctx.task["campaign_id"]), cid) if p["status"] == "unchecked" and p["url"]]
+    if not todo:
+        return []
+    counts: dict[str, int] = {}
+
+    def done(point: dict, status: str, note: str, evidence_id: str | None = None) -> None:
+        _mark(ctx, point, status, note, evidence_id)
+        counts[status] = counts.get(status, 0) + 1
+
+    pages: dict[str, list[dict]] = {}
+    for p in todo:
+        if not _is_linkedin(p["url"]):
+            pages.setdefault(p["url"], []).append(p)
+        elif not p["quote"]:
+            done(p, "no_quote", "LinkedIn pages cannot be opened; add the post's words in Quote for it to count")
+        else:
+            item = ev.EvidenceIn(source_type="operator_quote", url=p["url"], publisher="LinkedIn (quote from your sheet)",
+                                 title=p["evidence_type"] or "LinkedIn post", published_at=p["said_on"],
+                                 retrieval_status="operator", excerpt=" ".join(p["quote"].split()), is_mock=False)
+            _store(ctx, cid, [item])
+            done(p, "pasted", "your quote from LinkedIn, not checked by the app", _evidence_id(ctx, cid, item))
+    for url, points in pages.items():
+        if deps.fetcher is None:
+            for p in points:
+                done(p, "unreadable", "no fetcher configured")
+            continue
+        try:
+            page = deps.fetcher.fetch(url)
+        except Exception as exc:                       # FetchRefused, network errors: nothing is stored (AT-11)
+            for p in points:
+                done(p, "unreadable", f"the page could not be opened ({getattr(exc, 'status', type(exc).__name__)})")
+            continue
+        text = " ".join((page.text or "").split())
+        final = page.final_url or url
+        if len(text) < 80:
+            for p in points:
+                done(p, "unreadable", "the page opened but has no readable text")
+            continue
+        found: list[tuple[dict, str]] = []
+        for p in points:
+            if p["quote"]:
+                passage = _around(text, p["quote"])
+                if passage:
+                    found.append((p, passage))
+                else:
+                    done(p, "not_found", "the page opened, but the quote is not on it")
+            elif ev.grounded_hit(url=final, text=text, company=co):
+                found.append((p, text[: deps.cfg.screening.homepage_chars]))
+            else:
+                done(p, "no_quote", "the page does not name the company with its domain or city; add a quote from it")
+        if not found:
+            continue
+        excerpt = " … ".join(dict.fromkeys(passage for _, passage in found))[:LINKED_CHARS]
+        item = ev.EvidenceIn(source_type="linked_page", url=final, publisher=canonical_domain(final), title=page.title or None,
+                             published_at=next((p["said_on"] for p, _ in found if p["said_on"]), None),
+                             retrieval_status="fetched", excerpt=excerpt, is_mock=page.status == "FIXTURE")
+        _store(ctx, cid, [item])
+        eid = _evidence_id(ctx, cid, item)
+        for p, _ in found:
+            done(p, "found", "quote found on the page" if p["quote"] else "the page names the company", eid)
+    return [f"your pain points: {', '.join(f'{n} {STATUS_NOTE[s]}' for s, n in sorted(counts.items()))}"]
+
+
+STATUS_NOTE = {"found": "checked as evidence", "pasted": "LinkedIn quote(s) taken as yours", "not_found": "quote not on its page",
+               "unreadable": "page could not be opened", "no_quote": "without a quote that could be used"}
 
 
 def google_reviews_wanted(place: Place | None, min_count: int) -> tuple[bool, str]:
@@ -309,7 +392,7 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
             notes += collect_reviews(ctx, deps, co, place)[0]
             ctx.save_partial(reviews=True, notes=notes)
         if "linked" not in ctx.partial:
-            notes += [n for n in [collect_linked(ctx, deps, co)] if n]
+            notes += collect_linked(ctx, deps, co)
             ctx.save_partial(linked=True, notes=notes)
         return assess(ctx, deps, co, notes, followup_done=False)
 
@@ -324,6 +407,8 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
             notes.append("targeted search: no query")
         elif not deps.search:
             notes.append("targeted search: no search provider configured")
+        elif deps.budget.search_allowance(str(ctx.task["campaign_id"]), str(co["id"]), Stage.RESEARCH) < 1:
+            notes.append("targeted search: web search is off for this campaign (D-074)")
         else:
             res = ctx.call("screening_followup", "search", SearchRequest(query=query, max_results=5), SearchPage, deps.search)
             if res.ok:

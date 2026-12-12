@@ -119,8 +119,8 @@ def ground(text: str, out: PastedList) -> tuple[list[dict], list[str]]:
         date = co.challenge_date
         if date and not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) and date[:4] in text):
             date = g.keep(date, False, f"{co.name}: challenge date")
-        base = {"Company": co.name, "Website": website, "Country": country, "City": city, "Challenge": challenge,
-                "Challenge link": link, "Challenge date": date}
+        base = {"Company": co.name, "Website": website, "Country": country, "City": city, "Pain point": challenge,
+                "Link": link, "Date": date}
         people = []
         for ct in co.contacts:
             if not g.named(ct.name):

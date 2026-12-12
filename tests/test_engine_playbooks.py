@@ -22,7 +22,7 @@ from dentrebair.engine.tasks import TaskSpec, enqueue, run_one
 from tests.test_engine_research import (FakeSearch, answer, claim, dims, make, opp, ref, run,  # noqa: F401  (make is a fixture)
                                         sources_by_type)
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("web_search_on")]   # these test the search code (D-074 turned it off by default)
 
 QUOTE = "our team prepares each quote manually"
 ELIGIBLE = dict(evidence_quality=(8, ["C1"]), commercial_value=(7, ["C1"]))          # 75: enrichment eligible

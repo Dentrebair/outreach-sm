@@ -31,7 +31,7 @@ from dentrebair.engine.states import transition_company
 from dentrebair.engine.tasks import enqueue, run_one, start_campaign
 from dentrebair.integrations.search.fetch import FetchedPage, FetchRefused
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("web_search_on")]   # these test the search code (D-074 turned it off by default)
 
 TODAY = dt.date(2026, 12, 1)
 HOMEPAGE = ("Synthetic Freight handles sea freight, air freight and customs clearance for importers in Dubai. "
