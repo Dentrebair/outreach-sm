@@ -10,7 +10,8 @@ import datetime as dt
 import pytest
 
 from dentrebair.engine import drafts as dr
-from dentrebair.engine.email_lookup import escalation, first_name_matches, full_name_matches, retry_pending, run_lookups
+from dentrebair.engine.email_lookup import (escalation, find_now, first_name_matches, full_name_matches, retry_pending,
+                                            run_lookups)
 from dentrebair.integrations.email_finder.reacher import NO_CONNECT
 from dentrebair.integrations.enrichment.adapter import EmailStatus, EnrichmentResult
 from tests.test_engine_outreach import (DOMAIN, SARA_QUOTE, FakeVerifier, buyers, done, draft_of, emails_of, opp_row,  # noqa: F401
@@ -260,3 +261,44 @@ def test_retry_that_gets_a_real_no_queues_reachhunt_once(db, outreach):
     out = retry_pending(db, x.rt.cfg, FakeVerifier(find_status="INVALID"), reachhunt=True)
     assert out[0]["reachhunt_queued"] is True and lookup(db, x.oid)["status"] == "queued"
     assert retry_pending(db, x.rt.cfg, FakeVerifier(find_status="INVALID"), reachhunt=True) == []
+
+
+# ---------------------------------------------------------------- D-067: Find email on the review page
+def press(db, x, rh, verifier):
+    contact = str(draft_of(db, x.oid)["contact_id"])
+    return find_now(db, x.rt.cfg, rh, verifier, opportunity_id=x.oid, contact_id=contact, actor="operator")
+
+
+def test_find_email_uses_reachhunt_when_the_mail_server_cannot_be_reached(db, outreach):
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    assert lookup(db, x.oid) is None                     # the pipeline alone never uses ReachHunt here
+    rh = FakeReachHunt()
+    press(db, x, rh, NoConnectVerifier())
+    row = lookup(db, x.oid)
+    assert row["status"] == "adding" and row["reason"].startswith("Find email pressed") and "import" in kinds(rh)
+    press(db, x, rh, NoConnectVerifier())                # the next click moves it on one step
+    assert lookup(db, x.oid)["status"] == "finding"
+
+
+def test_find_email_goes_ahead_while_linkedin_has_its_turn(db, queued, monkeypatch):
+    monkeypatch.setattr("dentrebair.engine.linkedin_send.holds_email_search", lambda *a: True)
+    rh = FakeReachHunt()
+    assert run_lookups(db, queued.rt.cfg, rh)["held"] == 1 and lookup(db, queued.oid)["status"] == "queued"
+    press(db, queued, rh, FakeVerifier(find_status="INVALID"))
+    assert lookup(db, queued.oid)["status"] == "adding"
+
+
+def test_find_email_starts_a_lookup_that_found_nothing_again(db, queued):
+    rh = FakeReachHunt(FakeClient(people=[]))
+    run_lookups(db, queued.rt.cfg, rh)
+    assert lookup(db, queued.oid)["status"] == "not_found"
+    rh.client.people = FakeClient().people
+    press(db, queued, rh, FakeVerifier(find_status="INVALID"))
+    assert lookup(db, queued.oid)["status"] == "adding"
+
+
+def test_find_email_takes_a_confirmed_address_without_reachhunt(db, outreach):
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    rh = FakeReachHunt()
+    assert press(db, x, rh, FakeVerifier(found=f"s.haddad@{DOMAIN}")) == {"found": True}
+    assert draft_of(db, x.oid)["recipient"] == f"s.haddad@{DOMAIN}" and rh.client.calls == [] and lookup(db, x.oid) is None

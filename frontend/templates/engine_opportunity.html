@@ -109,10 +109,17 @@
   <span class="badge {{ 'b-ok' if draft.status in ('approved', 'sent') else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
 </div>
 <ul class="points">
-  <li><span class="point-label">To</span> {% if draft.recipient %}{{ draft.recipient }}{% elif recipient_later %}<span class="muted">found only if LinkedIn gets no answer</span>{% else %}<span class="warn">no address yet: Send asks for it</span>{% endif %}{% set lk = lookups.get(draft.contact_id|string) %}{% if lk and not draft.recipient %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}</span>{% endif %}</li>
-  {% if linkedin %}<li><span class="point-label">Channel</span> {{ linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}</li>{% endif %}
-  {% if email_from %}<li><span class="point-label">From</span> {{ email_from }} <span class="muted">(next mailbox in rotation; fixed when it is sent)</span></li>{% endif %}
-  <li><span class="point-label">Version</span> {{ draft.version }}, {{ words }} of {{ max_words }} words, readiness {{ draft.readiness }}</li>
+  {% set lk = lookups.get(draft.contact_id|string) %}{% set lk_open = lk and lk.status in ('queued', 'adding', 'finding') %}
+  {% set lk_email = lk.email if lk and lk.status == 'found' else none %}
+  {% set role = buyer.role if buyer and buyer.id|string == draft.contact_id|string else none %}
+  <li><span class="point-label">To</span>
+  {% if draft.recipient or lk_email %}{% if (draft.recipient or lk_email) == lk_email and lk.email_status == 'VALID' %}<span class="dot-ok" aria-hidden="true"></span><span class="visually-hidden">Found and rated valid: </span>{% endif %}{{ draft.recipient or lk_email }}{% if role %}<span class="muted">, {{ role }}</span>{% endif %}
+  {% if not draft.recipient %}<span class="sub">{% if lk.email_status != 'VALID' %}Rated {{ (lk.email_status or 'unknown')|lower|replace('_', ' ') }}, so not used. Edit the email to use it anyway.{% elif 'not on the company' in (lk.detail or '') %}Not on the company's own domain, so not used.{% else %}Used if LinkedIn gets no answer.{% endif %}</span>{% endif %}
+  {% else %}<span class="muted">{{ 'Looking for it on ReachHunt' if lk_open else 'No address found yet' if lk else 'No address yet' }}</span>{% endif %}
+  {% if open and not draft.recipient and not (lk_email and lk.email_status == 'VALID') %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="inline-action">{{ hidden('find_email') }}<button class="secondary">{{ 'Check again' if lk_open else 'Find email' }}</button></form>{% endif %}</li>
+  {% if linkedin %}<li><span class="point-label">Channel</span> {{ email_channel.get(linkedin.state) or linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}</li>{% endif %}
+  {% if email_from %}<li><span class="point-label">From</span> {{ email_from }}</li>{% endif %}
+  <li><span class="point-label">Words</span> {{ words }} of {{ max_words }}</li>
   {% if dry_run and open %}<li><span class="point-label">Sending</span> Live sending is off: Send records a dry run and nothing leaves.</li>{% endif %}
 </ul>
 {% if draft.email_rejected_reason %}<p class="callout bad">You rejected this email: {{ draft.email_rejected_reason }}. Regenerate or edit it, then send.</p>{% endif %}
@@ -274,7 +281,7 @@
 {% for p in people %}<tr><td>{{ p.full_name }}{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span>{% if linkedin and linkedin.contact_id|string == p.id|string %}<span class="sub">LinkedIn: {{ linkedin_state[linkedin.state] }}{% if linkedin.reason %}. {{ linkedin.reason|first_upper }}{% endif %}{% if linkedin.credits %} ({{ '{:,}'.format(linkedin.credits) }} credits){% endif %}{% if linkedin.profile_url %}. <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">Profile</a>{% endif %}</span>{% endif %}</td>
 <td>{{ state(p.fit) }}{% if p.closeness %}, closeness {{ p.closeness }} of 5{% endif %}<span class="sub">{{ p.relevance }}</span>{% if p.selection_reason %}<span class="sub">Chosen: {{ p.selection_reason }}</span>{% endif %}</td>
 <td>{{ state(p.anchor) }}{% for e in p.evidence %}<span class="sub"><a href="{{ e.url }}" rel="noopener" target="_blank">source</a>: “{{ e.quote }}”</span>{% endfor %}</td>
-<td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}{% set lk = lookups.get(p.id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.detail %}. {{ lk.detail }}{% endif %}{% if lk.credits %} ({{ '{:,}'.format(lk.credits) }} credits){% endif %}</span>{% endif %}</td></tr>
+<td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}{% set lk = lookups.get(p.id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.status in ('not_found', 'failed') and lk.detail %}: {{ lk.detail }}{% endif %}{% if lk.credits %} ({{ '{:,}'.format(lk.credits) }} credits){% endif %}</span>{% endif %}</td></tr>
 {% else %}<tr><td colspan="4" class="empty">No person found with a link to the company beyond their name.</td></tr>{% endfor %}</tbody></table></div></details>
 
 {% set n_usable = claims|map(attribute='id')|map('string')|select('in', usable)|list|length %}

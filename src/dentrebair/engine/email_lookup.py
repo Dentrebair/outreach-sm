@@ -123,8 +123,9 @@ def find_added_lead(client: Any, list_id: str, member_id: str, full_name: str) -
 
 # ---------------------------------------------------------------- the lookup steps
 def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = None, now: dt.datetime | None = None,
-                actor: str = ACTOR) -> dict[str, Any]:
-    """Move every open lookup on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id)."""
+                actor: str = ACTOR, contact_id: str | None = None, asked: bool = False) -> dict[str, Any]:
+    """Move every open lookup on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id). `contact_id`: that
+    person's lookup only; `asked`: the operator pressed Find email, so LinkedIn's turn does not hold the search (D-067)."""
     conf = cfg.buyers.reachhunt
     now = now or dt.datetime.now(dt.timezone.utc)
     stats: dict[str, Any] = {"searched": 0, "added": 0, "finding": 0, "found": 0, "not_found": 0, "failed": 0, "waiting": 0,
@@ -133,13 +134,14 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
         return {**stats, "skipped": "engine.buyers.reachhunt.enabled is false"}
     rows = db.all("SELECT l.*, ct.full_name, ct.company_id, co.name AS company_name, co.canonical_domain "
                   "FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
-                  "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) ORDER BY l.created_at", (list(OPEN),))
+                  "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) AND (%s::uuid IS NULL OR l.contact_id=%s::uuid) "
+                  "ORDER BY l.created_at", (list(OPEN), contact_id, contact_id))
     started_today = int(db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= date_trunc('day', %s::timestamptz)",
                                (now,))["n"])
     from dentrebair.engine.linkedin_send import holds_email_search
     for row in rows:
         try:
-            if holds_email_search(db, str(row["contact_id"])):      # D-063: LinkedIn first; the paid search waits
+            if not asked and holds_email_search(db, str(row["contact_id"])):   # D-063: LinkedIn first; the paid search waits
                 stats["held"] = stats.get("held", 0) + 1
                 continue
             if row["status"] == "queued":
@@ -264,7 +266,7 @@ def lookups_for(db: Database, opportunity_id: str) -> list[dict]:
 
 # ---------------------------------------------------------------- steps 1 and 2 again (after deploying)
 def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: bool, campaign_id: str | None = None,
-                  actor: str = ACTOR) -> list[dict[str, Any]]:
+                  contact_id: str | None = None, actor: str = ACTOR) -> list[dict[str, Any]]:
     """Run steps 1 and 2 again for every contact-pending buyer that has no usable address and no ReachHunt lookup yet,
     for example once Reacher can reach mail servers. A confirmed address becomes the recipient; a real failure queues
     ReachHunt (when `reachhunt`)."""
@@ -275,9 +277,9 @@ def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: 
         "SELECT o.id AS opportunity_id, ct.id AS contact_id, ct.full_name, co.* FROM engine_opportunities o "
         "JOIN engine_opportunity_contacts oc ON oc.opportunity_id=o.id AND oc.is_buyer JOIN engine_contacts ct ON ct.id=oc.contact_id "
         "JOIN engine_companies co ON co.id=o.company_id WHERE o.contact_pending AND o.state NOT IN ('rejected','closed','sent') "
-        "AND (%s::uuid IS NULL OR o.campaign_id=%s::uuid) "
+        "AND (%s::uuid IS NULL OR o.campaign_id=%s::uuid) AND (%s::uuid IS NULL OR ct.id=%s::uuid) "
         "AND NOT EXISTS (SELECT 1 FROM engine_contact_emails e WHERE e.contact_id=ct.id AND (e.status='VALID' OR e.source='operator')) "
-        "AND NOT EXISTS (SELECT 1 FROM engine_email_lookups l WHERE l.contact_id=ct.id)", (campaign_id, campaign_id))
+        "AND NOT EXISTS (SELECT 1 FROM engine_email_lookups l WHERE l.contact_id=ct.id)", (campaign_id, campaign_id, contact_id, contact_id))
     deps = SimpleNamespace(email=verifier, reachhunt=reachhunt)
     out = []
     for r in rows:
@@ -303,3 +305,25 @@ def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: 
         out.append({"buyer": r["full_name"], "company": r["name"], "email": email["status"] if email else None,
                     "recipient_set": attached, "reachhunt_queued": bool(lookup), "notes": notes})
     return out
+
+
+# ---------------------------------------------------------------- the review page's Find email
+def find_now(db: Database, cfg: EngineConfig, rh: Any, verifier: Any, *, opportunity_id: str, contact_id: str,
+             actor: str) -> dict[str, Any]:
+    """D-067 (operator, 2026-12-12): Find email on the review page, for a buyer with no address. Steps 1 and 2 run first
+    (the published address, then the common patterns checked with the mail server). When they give no confirmed address,
+    or cannot run here (outbound port 25 blocked), the click is the operator's go-ahead for ReachHunt, even while LinkedIn
+    still has its turn. ReachHunt's lookup takes time (it adds the person, then searches): each click moves it on by one
+    step, within the daily lookup limit; the worker moves it on too. A lookup that found nothing is started again."""
+    found = retry_pending(db, cfg, verifier, reachhunt=rh is not None, contact_id=contact_id, actor=actor)
+    if any(f["recipient_set"] for f in found):
+        return {"found": True}
+    if rh is None:
+        return {"found": False, "stopped": "ReachHunt is not configured and the mail server gave no confirmed address"}
+    with db.tx() as c:
+        why = "; ".join(found[0]["notes"]) if found else "no confirmed address"
+        if not queue(c, contact_id, opportunity_id, f"Find email pressed: {why}"[:500]):
+            c.execute("UPDATE engine_email_lookups SET status='queued', detail=NULL, member_id=NULL, lead_id=NULL, started_at=NULL, "
+                      "find_started_at=NULL, finished_at=NULL, updated_at=now() WHERE contact_id=%s AND provider='reachhunt' "
+                      "AND status IN ('not_found','failed')", (contact_id,))
+    return run_lookups(db, cfg, rh, verifier=verifier, actor=actor, contact_id=contact_id, asked=True)

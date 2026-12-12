@@ -226,6 +226,9 @@ draft is still written (AT-40). Tests and scripts never make SMTP checks: only t
 **ReachHunt, the third way** (D-062, `email_lookup.py`). Only when the published address and Reacher's patterns both got
 a real answer and neither was confirmed. "Could not connect to the mail server" (outbound port 25 blocked) is not an
 answer, so ReachHunt is not paid for it; run `dentrebair engine emails --retry` once Reacher can reach mail servers.
+The review page's **Find email** button (D-067, `find_now`) runs the first two ways for that buyer and, when they give no
+confirmed address or cannot run (port 25 blocked), starts ReachHunt at once, even while LinkedIn still has its turn: the
+operator's click is the go-ahead. Each click ("Check again") moves the lookup on one step; the daily limit still applies.
 ReachHunt's free people search (by the company's name, then its first word, then the person's name alone) must find
 exactly one member whose company website is the company's domain and whose first name matches; a first-name field
 holding only a title ("CA") passes, and the full name decides once the person is added. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then

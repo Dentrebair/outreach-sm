@@ -94,7 +94,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
         r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
         (" (USD)" if m.group(0).endswith("_usd") else ""), str(v or ""))
-    templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "person found, being added",
+    templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "matched on LinkedIn, being added",
                                              "finding": "searching for the email", "found": "found an address",
                                              "not_found": "no address found", "failed": "gave up"}
     templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
@@ -104,6 +104,14 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
         "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
         "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "stopped (suppressed)"}
+    templates.env.globals["email_channel"] = {          # D-067: what the buyer's channel means for the email
+        "queued": "Not decided yet: checking whether they are active on LinkedIn",
+        "adding": "Not decided yet: checking whether they are active on LinkedIn",
+        "email_only": "Email only", "failed": "Email only", "planned": "LinkedIn first; email if no answer",
+        "inviting": "LinkedIn first; email if no answer", "invited": "LinkedIn first; email if no answer",
+        "accepted": "LinkedIn first; email if no answer", "messaged": "LinkedIn first; email if no answer",
+        "replied": "No email: they replied on LinkedIn", "emailing": "Email now: no answer on LinkedIn",
+        "emailed": "Emailed after LinkedIn", "no_address": "Email, but no address was found", "withdrawn": "Stopped"}
     app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
 
     def runtime() -> Runtime:
@@ -550,6 +558,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         if t and t["status"] not in ("completed", "queued"):
             raise HTTPException(409, f"regenerating did not finish ({t['status']}): {(t['last_error'] or '')[:300]}")
 
+    def reachhunt():
+        """ReachHunt for Find email (D-067), or None when it is not configured."""
+        if app.state.outreach_deps is not None:
+            return app.state.outreach_deps()[0]
+        from dentrebair.engine.runtime import reachhunt_provider
+        return reachhunt_provider(db=runtime().db)
+
     def outreach_deps():
         if app.state.outreach_deps is not None:
             return app.state.outreach_deps()
@@ -852,6 +867,18 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                     raise HTTPException(409, f"not sent: {stats['skipped']}")
                 if after["state"] == before["state"]:
                     raise HTTPException(409, "not sent yet: waiting for " + (after["waiting_for"] or "the next step"))
+            elif action == "find_email":           # D-067: steps 1 and 2, then ReachHunt one step on, now
+                from dentrebair.engine.email_lookup import find_now
+                from dentrebair.engine.runtime import email_verifier
+                contact = db.one("SELECT contact_id FROM engine_drafts WHERE id=%s", (did,))["contact_id"]
+                if contact is None:
+                    raise HTTPException(409, "no buyer was identified for this draft, so there is no one to look up")
+                r = runtime()
+                res = find_now(db, engine_cfg(), reachhunt(), email_verifier(r.settings, r.policy),
+                               opportunity_id=str(row["opportunity_id"]), contact_id=str(contact), actor=user)
+                why = res.get("stopped") or res.get("skipped") or res.get("error") or res.get("deferred")
+                if why:
+                    raise HTTPException(409, f"no address yet: {why}")
             elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
             elif action == "sent_elsewhere":       # D-066: recording it approves the version on screen
