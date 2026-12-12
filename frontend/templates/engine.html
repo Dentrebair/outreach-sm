@@ -1,12 +1,32 @@
 {% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Ranked opportunities{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Ranked opportunities</h1>
-<p class="page-sub">Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.</p></div>
-{% if cid %}<div class="actions"><a class="btn secondary" href="/engine/export.csv?campaign={{ cid }}">Export approved drafts (CSV)</a></div>{% endif %}</header>
+<p class="page-sub">{% if board is not none %}Every company you uploaded, where it stands now. Open one to see each step.{% else %}Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.{% endif %}</p></div>
+<div class="actions"><a class="btn" href="/engine/upload">Add companies</a>{% if cid %}
+<a class="btn secondary" href="/engine/export.csv?campaign={{ cid }}">Export approved drafts (CSV)</a>{% endif %}</div></header>
 
 {% if campaigns %}<nav class="filters" aria-label="Campaign">{% for c in campaigns %}
 <a href="/engine?campaign={{ c.id }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name }}</a>{% endfor %}</nav>{% endif %}
 
+{% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>Uploaded {{ upload.filename }}.</b>
+{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Research has started.</p>
+{% if r.rejected or r.warnings %}<ul class="points">{% for line, why in r.rejected %}<li>Row {{ line }}: {{ why }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
+
+{% if board is not none %}
+<section><h2>Companies</h2>
+<div class="table-scroll"><table class="board"><thead><tr><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th class="num">Cost</th></tr></thead><tbody>
+{% for s in board %}{% set st = s.current %}
+<tr><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ s.company.name.split("|")[0].strip() }}</a>
+<span class="sub">{{ s.note.challenge|truncate(90) if s.note and s.note.challenge else s.company.canonical_domain }}</span></td>
+<td>{% if s.buyer %}{{ s.buyer.full_name }}<span class="sub">{{ s.buyer.role }}</span>{% elif s.contacts %}{{ s.contacts|length }} from your upload<span class="sub">one is chosen after research</span>{% else %}<span class="muted">Found after research</span>{% endif %}</td>
+<td class="nobreak">{{ s.channel }}{% for f in s.flags %}<span class="sub warn">{{ f }}</span>{% endfor %}</td>
+<td>{{ st.name }}<span class="sub{{ ' warn' if st.status in ('stopped', 'waiting') else '' }}">{{ {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'}[st.status] }}{{ ': ' ~ st.detail if st.detail }}</span></td>
+<td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td></tr>
+{% else %}<tr><td colspan="5" class="empty">No companies in this campaign.</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="note">Stage is the first step not yet done. Open a company to see every step.</p>
+</section>
+{% else %}
 {% if m %}<dl class="stats">
   <div class="stat"><dt>Qualified opportunities</dt><dd class="stat-value">{{ m.qualified_opportunities }}</dd><dd>drafted for review or further</dd></div>
   <div class="stat"><dt>Research cost</dt><dd class="stat-value">${{ '%.3f' % m.research_cost_usd|float }}</dd><dd>{{ m.research_hours }} task hours</dd></div>
@@ -26,8 +46,9 @@
 <td class="buyer">{% if b %}{{ b.full_name }}<span class="sub">{{ b.role }}</span>{% else %}<span class="muted">{{ 'None found' if r.buyer_access == 0 else 'Not searched yet' }}</span>{% endif %}
 {% if r.contact_pending %}<span class="sub warn">Email address pending</span>{% endif %}</td>
 <td>{% if d %}{{ state(d.status) }}{% else %}<span class="muted">None</span>{% endif %}</td></tr>
-{% else %}<tr><td colspan="7" class="empty">{{ 'No verified opportunities in this campaign yet.' if cid else 'No research campaigns yet. Start one with dentrebair engine source.' }}</td></tr>{% endfor %}
+{% else %}<tr><td colspan="7" class="empty">{{ 'No verified opportunities in this campaign yet.' if cid else 'No research campaigns yet. Add companies to start one.' }}</td></tr>{% endfor %}
 </tbody></table></div>
 <p class="note">Score: 0.7 × best opportunity + 0.2 × screening + 0.1 × buyer access, over the parts that are known (coverage). Exporting does not send anything; it lists approved drafts after rechecking suppression and claims.</p>
 </section>
+{% endif %}
 {% endblock %}

@@ -66,7 +66,8 @@ The new tables are:
 1. **Source.** `dentrebair engine source --term "freight forwarder" --city Dubai --country AE --max 5` creates and
    starts a campaign and queues a Maps search, which is charged to the sourcing pool (about $0.008 per place).
    `dentrebair engine import FILE --campaign ID` takes a CSV with name and country plus either a place ID or a website
-   whose domain resolves.
+   whose domain resolves. The operator's own lists, with challenges and contacts, go through Add companies instead
+   (D-068, below).
    - Duplicates (same place ID or domain) are linked to the campaign, not created again.
    - Possible duplicates (same phone, or similar name in the same city) are created as `needs_review` and not screened.
 2. **Screen.** `dentrebair engine work` runs the queue. For each new company the `screen` task collects:
@@ -616,6 +617,33 @@ and duplicates shared with the legacy pipeline, typed addresses, replies, bounce
 step on the page. The mailbox is a simulated one (`tests/helpers.py` `FakeTransport`); nothing is sent.
 
 Every test uses mock providers with synthetic data and runs in the normal suite (`.venv/bin/python -m pytest`).
+
+## Uploaded lists (D-068)
+
+Ranked opportunities → **Add companies** (`/engine/upload`, `engine/uploads.py`) takes an .xlsx or .csv, one row per
+contact; rows with the same website are one company, with up to four contacts. Headers are matched loosely (Company or
+Name, Title or Role, LinkedIn or Profile…); the template's second sheet says what goes in each column.
+
+- Each upload makes its own campaign, started at once, with a hard per-company budget (form field; default
+  `engine.budgets.upload_company_usd`, $0.45). Rows that cannot be used are listed by row on the board; a file with no
+  usable company creates nothing.
+- Tables (migration 029): `engine_uploads` (file and report), `engine_company_notes` (the challenge per company and
+  campaign), `engine_upload_contacts` (which contacts the upload gave, in order). Uploaded contacts are `engine_contacts`
+  rows with anchor `operator_upload` and a `phone`; an uploaded email is an `engine_contact_emails` row with source
+  `operator`.
+- Screening still runs and records its score, but an uploaded company always goes on to research (only a permanently
+  closed or identity-ambiguous one stops). The challenge link is fetched there and stored as `linked_page` evidence only
+  when it names the company; LinkedIn links are not fetched.
+- The challenge reaches research and the buyer step through `research.with_note` as a line labelled "a lead to check,
+  not evidence". The draft writer never sees it.
+- Buyer step: with uploaded contacts, no web search for people; the buyer model rates the uploaded people (one
+  `operator_upload` source) and code chooses; nobody fitting → the first listed. Without, discovery as before.
+- LinkedIn check: an uploaded profile is added by username (`import_usernames`), then the "posted recently" search sets
+  `recent_activity`; the route is LinkedIn either way, shown as "LinkedIn DM, not active" when false.
+
+For an upload campaign the Ranked opportunities page shows the **company board** (`engine/board.py`, read-only):
+every company with its contact, channel, current step and cost. A company opens `/engine/companies/{id}?campaign=`:
+the eight steps with their status and reason, your note, the contacts and the spend against the budget.
 
 ## Operator pages
 

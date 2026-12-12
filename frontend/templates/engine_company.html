@@ -1,0 +1,51 @@
+{% extends "base.html" %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
+{% block content %}
+{% set co = s.company %}
+{% set labels = {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'} %}
+<header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ cid }}">{{ camp.name }}</a></p>
+<h1>{{ co.name.split("|")[0].strip() }}</h1>
+<p class="page-sub">{{ [co.city, co.country]|select|join(', ') }}
+{% if co.website %}<a href="{{ co.website }}" rel="noopener" target="_blank">{{ co.canonical_domain }}</a>{% else %}{{ co.canonical_domain }}{% endif %}
+<span class="badge">{{ s.channel }}</span>{% for f in s.flags %}<span class="badge b-warn">{{ f }}</span>{% endfor %}</p></div>
+{% if s.draft %}<div class="actions"><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></div>{% endif %}</header>
+
+<div class="company-grid">
+<section aria-labelledby="pipe-head"><h2 id="pipe-head">Pipeline</h2>
+<ol class="pipeline">{% for st in s.steps %}
+<li class="step-{{ st.status }}"><span class="step-name">{{ st.name }}</span>
+<span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail }}</span>{% endif %}</li>{% endfor %}
+</ol></section>
+
+<div class="company-side">
+{% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">Your note</h2>
+{% if s.note.challenge %}<p>{{ s.note.challenge }}</p>
+<dl class="meta">{% if s.note.challenge_url %}<dt>Seen at</dt><dd><a href="{{ s.note.challenge_url }}" rel="noopener" target="_blank">{{ s.note.challenge_url|truncate(60) }}</a></dd>{% endif %}
+{% if s.note.challenge_date %}<dt>Date</dt><dd>{{ s.note.challenge_date|day }}</dd>{% endif %}</dl>
+<p class="note">It guides research. The drafts never state it as a fact.</p>{% else %}<p class="muted">No challenge in your upload.</p>{% endif %}
+</section>{% endif %}
+
+<section aria-labelledby="cost-head"><h2 id="cost-head">Cost</h2>
+<p><span class="cost-figure">${{ '%.2f' % s.cost_usd|float }}</span> of ${{ '%.2f' % s.budget_usd|float }}</p>
+<p class="note">{% if s.at_budget %}<span class="warn">The budget for this company is used up; any step still to run stops.</span>{% else %}Research, verification, the contact and the drafts for this company, so far.{% endif %}</p>
+</section>
+</div>
+</div>
+
+<section aria-labelledby="contacts-head"><h2 id="contacts-head">Contacts</h2>
+{% if s.contacts %}
+<div class="table-scroll"><table><thead><tr><th>Name</th><th>LinkedIn</th><th>Email</th><th>Phone</th></tr></thead><tbody>
+{% for c in s.contacts %}{% set chosen = s.buyer and s.buyer.id == c.id %}
+<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}{{ c.full_name }}<span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}; chosen for this opportunity{% endif %}</span></td>
+<td>{% if c.profile_url %}<a href="{{ c.profile_url }}" rel="noopener" target="_blank">Profile</a>{% else %}<span class="muted">None</span>{% endif %}</td>
+<td>{{ c.email or '' }}{% if not c.email %}<span class="muted">None</span>{% endif %}</td>
+<td>{{ c.phone or '' }}{% if not c.phone %}<span class="muted">None</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if s.buyer and s.buyer.selection_reason %}<p class="note">Why {{ s.buyer.full_name }}: {{ s.buyer.selection_reason }}</p>{% endif %}
+{% elif people %}
+<div class="table-scroll"><table><thead><tr><th>Name</th><th>How close to the problem</th></tr></thead><tbody>
+{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}{{ p.full_name }}<span class="sub">{{ p.role }}{% if p.is_buyer %}; chosen{% endif %}</span></td>
+<td>{{ p.closeness ~ ' of 5' if p.closeness else 'Not rated' }}<span class="sub">{{ p.relevance }}</span></td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="muted">{{ 'None yet. One is found after research.' if not s.opportunity else 'Nobody suitable was found.' }}</p>{% endif %}
+</section>
+{% endblock %}

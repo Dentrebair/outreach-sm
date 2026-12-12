@@ -12,6 +12,10 @@ A check is a row (`engine_linkedin_outreach`) moved on by `run_checks`:
   adding -> the lead appears with its full name. Every word of the buyer's name in it: LinkedIn route ('planned');
             otherwise, or never added within the wait, email route.
 Never a guess: one route-deciding fact missing means email, which is what happens today.
+
+D-068: a buyer whose LinkedIn profile you uploaded skips the search. The profile is added to the lead list by its
+username (queued -> adding); once the lead appears, the "posted recently" search says whether they are active, and the
+route is LinkedIn either way (you chose the person), with `recent_activity` false shown as "not active on LinkedIn".
 """
 from __future__ import annotations
 
@@ -19,7 +23,8 @@ import datetime as dt
 from typing import Any
 
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.email_lookup import find_added_lead, full_name_matches, match_member, no_single_match
+from dentrebair.engine.email_lookup import find_added_lead, full_name_matches, match_member, name_parts, no_single_match
+from dentrebair.engine.identity import search_name
 from dentrebair.engine.states import audit
 from dentrebair.integrations.reachhunt.client import linkedin_handle
 from dentrebair.persistence.db import Database
@@ -59,7 +64,9 @@ def run_checks(db: Database, cfg: EngineConfig, rh: Any, *, now: dt.datetime | N
     stats: dict[str, Any] = {"searched": 0, "added": 0, "linkedin": 0, "email": 0, "failed": 0, "waiting": 0, "credits": 0}
     if not cfg.linkedin.enabled:
         return {**stats, "skipped": "engine.linkedin.enabled is false"}
-    rows = db.all("SELECT l.*, ct.full_name, co.name AS company_name, co.canonical_domain "
+    rows = db.all("SELECT l.*, ct.full_name, co.name AS company_name, co.canonical_domain, "
+                  "CASE WHEN EXISTS (SELECT 1 FROM engine_upload_contacts uc WHERE uc.contact_id=l.contact_id) "
+                  "THEN ct.profile_url END AS uploaded_profile "
                   "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
                   "WHERE l.state = ANY(%s) ORDER BY l.created_at", (list(OPEN),))
@@ -101,6 +108,15 @@ def _decide(db: Database, row: dict, state: str, route: str, reason: str, stats:
 def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, actor: str) -> None:
     lid = str(row["id"])
     _set(db, lid, started_at=now)
+    if row.get("uploaded_profile"):
+        handle = linkedin_handle(row["uploaded_profile"])
+        rh.client.import_usernames(rh.lists.get("enrich"), [handle], rh.account_id())
+        credits = cfg.buyers.reachhunt.credits_per_lead
+        _set(db, lid, state="adding", profile_url=row["uploaded_profile"], credits=row["credits"] + credits,
+             reason=f"your uploaded profile ({handle}); being added on ReachHunt")
+        stats["added"] += 1
+        stats["credits"] += credits
+        return
     stats["searched"] += 1
     domain = row["canonical_domain"]
     matches, words = match_member(rh.client, row["full_name"], row["company_name"], domain)
@@ -121,7 +137,44 @@ def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
     stats["credits"] += credits
 
 
+def _uploaded_lead(rh: Any, row: dict) -> dict | None:
+    """The lead ReachHunt made from your uploaded profile, matched by its LinkedIn username."""
+    handle = linkedin_handle(row["uploaded_profile"])
+    _, last = name_parts(row["full_name"])
+    return next((ld for ld in rh.client.leads(rh.lists.get("enrich"), search=last or row["full_name"])
+                 if linkedin_handle(ld.get("profileUrl")) == handle), None)
+
+
+def _active(rh: Any, row: dict, member_id: str) -> bool:
+    """Passed ReachHunt's free "posted on LinkedIn recently" search: by name and company, then by name alone."""
+    for words in ([search_name(row["company_name"])], []):
+        if any(p.get("id") == member_id for p in rh.client.search_people(row["full_name"], words, limit=10, recent_activity=True)):
+            return True
+    return False
+
+
+def _adding_uploaded(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, actor: str) -> None:
+    lead = _uploaded_lead(rh, row)
+    if lead is None:
+        if row["started_at"] and now - row["started_at"] > dt.timedelta(hours=cfg.buyers.reachhunt.import_wait_hours):
+            _decide(db, row, "failed", "email", "ReachHunt never added your uploaded profile to the lead list", stats, actor)
+        else:
+            stats["waiting"] += 1
+        return
+    active = _active(rh, row, lead.get("platformId"))
+    named = "" if full_name_matches(lead.get("name"), row["full_name"]) else f"; the profile's name is {lead.get('name')!r}"
+    _decide(db, row, "planned", "linkedin",
+            ("your uploaded profile; active on LinkedIn" if active else
+             "your uploaded profile; has not posted on LinkedIn recently, messaged anyway as you chose") + named,
+            stats, actor, lead_id=str(lead["id"]), member_id=lead.get("platformId"), recent_activity=active)
+    from dentrebair.engine.linkedin_texts import queue_if_planned
+    if (queue_if_planned(db, str(row["opportunity_id"])) or {}).get("queued"):
+        stats["texts_queued"] = stats.get("texts_queued", 0) + 1
+
+
 def _adding(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, actor: str) -> None:
+    if row.get("uploaded_profile") and not row["member_id"]:
+        return _adding_uploaded(db, cfg, rh, row, now, stats, actor)
     lead = find_added_lead(rh.client, rh.lists.get("enrich"), row["member_id"], row["full_name"])
     if lead is None:
         if row["started_at"] and now - row["started_at"] > dt.timedelta(hours=cfg.buyers.reachhunt.import_wait_hours):

@@ -38,7 +38,7 @@ from dentrebair.engine.enums import OpportunityState, Stage, TaskStatus, Termina
 from dentrebair.engine.identity import canonical_domain, mentions_name, search_name
 from dentrebair.engine.opportunities import normalise, quote_found
 from dentrebair.engine.providers.base import Provider
-from dentrebair.engine.research import _company_lines, _source, company_query, grounded_search, retry_note
+from dentrebair.engine.research import _company_lines, _source, company_query, grounded_search, retry_note, with_note
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
 from dentrebair.execution.suppression import is_suppressed
@@ -124,6 +124,27 @@ def check_person(p: PersonOut, row: dict | None, co: dict, notes: list[str]) -> 
     return Person(p.name.strip(), p.role.strip(), anchor, [{"evidence_id": str(row["id"]), "url": row["url"], "quote": p.quote}],
                   row["url"] if PROFILE_RE.match(row["url"]) else None, email, p.fit, p.relevance,
                   p.closeness if p.closeness is not None and 1 <= p.closeness <= 5 else None)
+
+
+def _upload_source(uploaded: list[dict], co: dict) -> dict:
+    """The uploaded contacts as one source for the buyer model, which rates each role against the opportunity."""
+    text = "\n".join(f"{u['full_name']}, {u['role']}, {co['name']}" for u in uploaded)
+    return {"id": None, "url": f"upload:{uploaded[0]['line']}", "source_type": "operator_upload", "publisher": "your upload",
+            "published_at": None, "excerpt": text}
+
+
+def _uploaded_person(u: dict, fit: str, relevance: str, closeness: int | None) -> Person:
+    return Person(u["full_name"], u["role"], "operator_upload", [{"source": "operator_upload", "line": u["line"]}],
+                  u["profile_url"], u["email"], fit, relevance, closeness)
+
+
+def from_upload(p: PersonOut, uploaded: list[dict], notes: list[str]) -> Person | None:
+    """The model's rating of one of your contacts. Name, role, email and profile come from your upload, never the model."""
+    u = next((u for u in uploaded if person_key(u["full_name"]) == person_key(p.name)), None)
+    if u is None:
+        notes.append(f"{p.name}: not one of your uploaded contacts; dropped")
+        return None
+    return _uploaded_person(u, p.fit, p.relevance, p.closeness if p.closeness is not None and 1 <= p.closeness <= 5 else None)
 
 
 def choose_buyer(people: list[Person]) -> Person | None:
@@ -223,14 +244,15 @@ def _verify_email(deps: BuyerDeps, db: Database, person: Person, co: dict, notes
     ({email, status, source, provider, note} or None, Reacher's answer or None). Only the verifier's VALID counts as verified."""
     from dentrebair.integrations.enrichment.adapter import EnrichmentRequest
     if person.email:
+        source = "operator" if person.anchor == "operator_upload" else "published"   # D-068: the address you uploaded
         if is_suppressed(db, email=person.email):
             notes.append(f"{person.email} is suppressed; not used")
             return None, None
         if deps.email is None:
-            return {"email": person.email, "status": "NOT_VERIFIED", "source": "published", "provider": None,
-                    "note": "published on a company source; no verifier configured"}, None
+            return {"email": person.email, "status": "NOT_VERIFIED", "source": source, "provider": None,
+                    "note": "from your upload" if source == "operator" else "published on a company source; no verifier configured"}, None
         r = deps.email.verify(person.email)
-        return {"email": person.email, "status": r.status.value if r.status.value != "ERROR" else "UNKNOWN", "source": "published",
+        return {"email": person.email, "status": r.status.value if r.status.value != "ERROR" else "UNKNOWN", "source": source,
                 "provider": r.provider, "note": r.failure_reason}, r
     if deps.email is None or not co["canonical_domain"]:
         notes.append("no published email and no email verifier configured: contact-pending")
@@ -250,7 +272,7 @@ def _verify_email(deps: BuyerDeps, db: Database, person: Person, co: dict, notes
 
 def third_step(deps: BuyerDeps, person: Person, co: dict, email: dict | None, answer: Any, notes: list[str]) -> str | None:
     """D-062: the reason ReachHunt may look for this buyer, or None (with a note saying why not)."""
-    if email and email["status"] == "VALID":
+    if email and (email["status"] == "VALID" or email["source"] == "operator"):
         return None
     ok, why = escalation(person.email, deps.email, co["canonical_domain"], answer)
     if not ok:
@@ -275,12 +297,19 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
             raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, "the opportunity is not a solved candidate")
         if deps.llm is None:
             raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
-        co = ctx.db.one("SELECT * FROM engine_companies WHERE id=%s", (ctx.task["company_id"],))
+        co = with_note(ctx.db, ctx.db.one("SELECT * FROM engine_companies WHERE id=%s", (ctx.task["company_id"],)),
+                       str(ctx.task["campaign_id"]))
         role = deps.cfg.buyers.roles[opp["category"]]
-        notes = _pages(ctx, deps, co) + _search(ctx, deps, co, role.query)
-        rows = ctx.db.all("SELECT * FROM engine_evidence WHERE company_id=%s AND source_type = ANY(%s) AND superseded_at IS NULL "
-                          "ORDER BY (task_id IS NOT DISTINCT FROM %s) DESC, retrieved_at DESC, id LIMIT 12",
-                          (co["id"], list(SOURCE_TYPES), ctx.task["id"]))
+        from dentrebair.engine.uploads import uploaded_contacts
+        uploaded = uploaded_contacts(ctx.db, str(ctx.task["campaign_id"]), str(co["id"]))
+        if uploaded:                                     # D-068: choose among your contacts; no web search for people
+            notes = [f"{len(uploaded)} contact{'s' if len(uploaded) > 1 else ''} from your upload; the web is not searched for people"]
+            rows = [_upload_source(uploaded, co)]
+        else:
+            notes = _pages(ctx, deps, co) + _search(ctx, deps, co, role.query)
+            rows = ctx.db.all("SELECT * FROM engine_evidence WHERE company_id=%s AND source_type = ANY(%s) "
+                              "AND superseded_at IS NULL ORDER BY (task_id IS NOT DISTINCT FROM %s) DESC, retrieved_at DESC, id LIMIT 12",
+                              (co["id"], list(SOURCE_TYPES), ctx.task["id"]))
         labels = {f"E{i}": r for i, r in enumerate(rows, 1)}
         payload = "\n".join(_company_lines(co, deps.today()) + [
             f"opportunity_id: {oid}",
@@ -305,7 +334,7 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
             for p in out.people:
                 if p.fit == "unlikely" or person_key(p.name) in seen:
                     continue
-                kept = check_person(p, labels.get(p.source), co, notes)
+                kept = from_upload(p, uploaded, notes) if uploaded else check_person(p, labels.get(p.source), co, notes)
                 if kept:
                     seen.add(person_key(kept.name))
                     people.append(kept)
@@ -314,6 +343,12 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
         else:
             notes.append("no company page, homepage or search result to read people from")
         buyer_p, why = buyer_choice(people)
+        if uploaded and buyer_p is None:
+            first = uploaded[0]
+            buyer_p = _uploaded_person(first, "adjacent", "chosen because you uploaded them; the model did not rate any of "
+                                                          "your contacts as owning this outcome", None)
+            people.append(buyer_p)
+            why = f"none of your contacts clearly owns this outcome; the first one you listed: {first['full_name']}"
         email, answer = _verify_email(deps, ctx.db, buyer_p, co, notes) if buyer_p else (None, None)
         lookup = third_step(deps, buyer_p, co, email, answer, notes) if buyer_p else None
         result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why, lookup=lookup,
@@ -329,7 +364,7 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
            notes: list[str], model: str | None, version: str | None, why: str | None = None, *,
            lookup: str | None = None, linkedin: bool = False) -> dict[str, Any]:
     oid = str(opp["id"])
-    pending = not (email and email["status"] == "VALID")
+    pending = not (email and (email["status"] == "VALID" or email["source"] == "operator"))
     with ctx.db.tx() as c:
         ids: dict[str, str] = {}
         for p in people:

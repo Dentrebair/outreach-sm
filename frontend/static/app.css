@@ -79,6 +79,7 @@ section > h3 { margin-top: var(--space-xl); }
 .page-head > div:first-child { display: grid; gap: var(--space-sm); min-width: 0; }
 .page-sub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); color: var(--color-muted); }
 .crumb { font-size: var(--text-sm); color: var(--color-muted); }
+.crumb a + a { margin-left: var(--space-md); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .actions form { display: contents; }
 .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-xs) var(--space-lg); }
@@ -481,6 +482,23 @@ main:focus { outline: none; }
 .login-card { width: min(100%, 24rem); display: grid; gap: var(--space-sm); padding: var(--space-xl); background: var(--color-cotton); border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
 .login-card h1 { font-size: var(--text-xl); max-width: none; }
 .login-card button { width: 100%; }
+/* Company page (D-068): the pipeline beside your note and the cost. Status is written in words; the marker repeats it. */
+.company-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-2xl); align-items: start; }
+.company-side { display: grid; gap: var(--space-xl); }
+.pipeline { list-style: none; margin: var(--space-sm) 0 0; padding: 0; counter-reset: step; }
+.pipeline > li { display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto; column-gap: var(--space-sm); row-gap: var(--space-3xs); align-items: center; padding: var(--space-sm) 0; border-top: 1px solid var(--color-rule); counter-increment: step; }
+.pipeline > li:last-child { border-bottom: 1px solid var(--color-rule); }
+.pipeline > li::before { content: counter(step); grid-row: span 2; align-self: start; display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem; border: 1px solid var(--color-rule-2); border-radius: 50%; color: var(--color-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.pipeline .step-name { font-weight: 600; }
+.pipeline .step-status { color: var(--color-muted); font-size: var(--text-sm); text-align: right; }
+.pipeline .step-detail { grid-column: 2 / -1; color: var(--color-ink-2); font-size: var(--text-sm); line-height: 1.55; overflow-wrap: anywhere; }
+.pipeline .step-done::before { background: var(--color-success); border-color: var(--color-success); color: var(--color-paper); }
+.pipeline .step-working::before { border-color: var(--color-ink-2); color: var(--color-ink); }
+.pipeline .step-stopped::before, .pipeline .step-waiting::before { background: var(--color-warn-wash); border-color: var(--color-warn); color: var(--color-warn); }
+.pipeline .step-stopped .step-status, .pipeline .step-waiting .step-status { color: var(--color-warn); }
+.pipeline .step-todo .step-name { color: var(--color-muted); font-weight: 500; }
+.cost-figure { font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+@media (max-width: 56rem) { .company-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 40rem) {
   .part-body { grid-template-columns: minmax(0, 1fr); }
   .rail { order: -1; top: 0; flex-direction: row; justify-content: flex-end; padding-block: var(--space-xs); background: var(--color-paper); }

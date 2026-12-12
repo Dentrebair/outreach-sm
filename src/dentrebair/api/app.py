@@ -14,6 +14,7 @@ import socket
 import time
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import psycopg
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -41,6 +42,9 @@ from dentrebair.agents.llm import WorkerFailed
 from dentrebair.agents import playbooks as pbk
 from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
+from dentrebair.engine import board, uploads
+from dentrebair.engine.identity import domain_resolves
+from dentrebair.engine.uploads import is_upload_campaign
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
 from dentrebair.persistence.importer import import_file, template_bytes
@@ -80,6 +84,7 @@ def phoenix_up(url: str, ttl: float = 30.0) -> bool:
 def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
+    app.state.resolve = None         # tests: the DNS check for uploaded websites (D-068)
     app.state.engine = None          # the engine runtime (model gateway and task handlers), built on first use
     app.state.outreach_deps = None   # () -> (ReachHunt provider, EngineSender) for the LinkedIn send button
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
@@ -586,11 +591,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             _404()
 
     @app.get("/engine", response_class=HTMLResponse)
-    def engine_home(request: Request, campaign: str | None = None, user: str = Depends(operator)):
+    def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
-        campaigns = db.all("SELECT id, name, status, created_at FROM engine_research_campaigns ORDER BY created_at DESC LIMIT 50")
+        campaigns = db.all("SELECT id, name, status, config, created_at FROM engine_research_campaigns ORDER BY created_at DESC LIMIT 50")
         cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
         if cid and not any(str(c["id"]) == cid for c in campaigns):
             _404()
@@ -600,8 +605,56 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         buyers = {str(b["opportunity_id"]): b for b in db.all(
             "SELECT oc.opportunity_id, ct.full_name, ct.role FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
             "JOIN engine_opportunities o ON o.id=oc.opportunity_id WHERE oc.is_buyer AND o.campaign_id=%s", (cid,))} if cid else {}
+        camp = next((c for c in campaigns if str(c["id"]) == cid), None)
+        upload = None
+        if is_upload_campaign(camp):
+            upload = db.one("SELECT * FROM engine_uploads WHERE campaign_id=%s ORDER BY created_at DESC LIMIT 1", (cid,))
         return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
-                      m=metrics(db, cid) if cid else None)
+                      m=metrics(db, cid) if cid else None, camp=camp,
+                      board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
+                      just_uploaded=bool(uploaded))
+
+    @app.get("/engine/upload", response_class=HTMLResponse)
+    def engine_upload_form(request: Request, user: str = Depends(operator)):
+        return render(request, "engine_upload.html", default_usd=engine_cfg().budgets.upload_company_usd, error=None,
+                      rejected=[], columns=uploads.COLUMN_NOTES, max_contacts=uploads.MAX_CONTACTS)
+
+    @app.post("/engine/upload", dependencies=[Depends(csrf)], response_class=HTMLResponse)
+    async def engine_upload(request: Request, file: UploadFile = File(...), name: str = Form(""),
+                            company_usd: Decimal = Form(...), user: str = Depends(operator)):
+        data = await read_upload(file)
+        cfg = engine_cfg()
+        if not Decimal("0.10") <= company_usd <= Decimal("2.00"):
+            raise HTTPException(400, "the budget per company must be between $0.10 and $2.00")
+        try:
+            res = uploads.import_upload(runtime().db, cfg, filename=file.filename or "upload.xlsx", data=data, campaign_name=name,
+                                        company_usd=company_usd, actor=user, resolve=app.state.resolve or domain_resolves)
+        except uploads.UploadError as exc:
+            resp = render(request, "engine_upload.html", default_usd=company_usd, error=str(exc), rejected=exc.rejected,
+                          columns=uploads.COLUMN_NOTES, max_contacts=uploads.MAX_CONTACTS)
+            resp.status_code = 400
+            return resp
+        return back(f"/engine?campaign={res.campaign_id}&uploaded=1")
+
+    @app.get("/engine/upload-template.xlsx")
+    def engine_upload_template(user: str = Depends(operator)):
+        return Response(uploads.template_xlsx(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="dentrebair-companies-template.xlsx"'})
+
+    @app.get("/engine/companies/{company_id}", response_class=HTMLResponse)
+    def engine_company(request: Request, company_id: str, campaign: str, user: str = Depends(operator)):
+        db = runtime().db
+        cid, company_id = uid(campaign), uid(company_id)
+        camp = db.one("SELECT * FROM engine_research_campaigns WHERE id=%s", (cid,)) or _404()
+        found = board.statuses(db, cid, company_id)
+        if not found:
+            _404()
+        s = found[0]
+        others = db.all("SELECT ct.full_name, ct.role, ct.anchor, oc.fit, oc.closeness, oc.relevance, oc.is_buyer "
+                        "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+                        "WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, oc.closeness DESC NULLS LAST",
+                        (s.opportunity["id"],)) if s.opportunity else []
+        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others)
 
     @app.get("/engine/opportunities/{oid}", response_class=HTMLResponse)
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):

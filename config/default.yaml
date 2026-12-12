@@ -251,6 +251,7 @@ engine:
     campaign_usd: 1.00         # research pool: every stage but sourcing (D-025)
     sourcing_usd: 0.50         # Apify sourcing pool per campaign (D-040)
     company_searches: 6        # web searches per company (D-042)
+    upload_company_usd: 0.45   # D-068: default per-company budget of an uploaded list (the upload form can change it)
     company_reserve_usd: 0.05  # kept back from each company's money for verification and buyer; the playbook stage cannot spend it (AT-54)
     stage_searches: {screening: 0, research: 2, playbook: 2, verification: 1, buyer: 1}
   provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)

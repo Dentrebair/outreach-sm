@@ -163,7 +163,13 @@ def _company_lines(co: dict, today: dt.date) -> list[str]:
             f"Website domain: {co['canonical_domain'] or 'none'}",
             f"Maps categories: {', '.join(co['categories'] or []) or 'none'}",
             f"Industry (inferred from Maps categories, an assumption): {co['industry'] or 'unknown'}",
-            f"Today's date: {today.isoformat()}"]
+            f"Today's date: {today.isoformat()}"] + ([co["operator_note"]] if co.get("operator_note") else [])
+
+
+def with_note(db, co: dict, campaign_id: str) -> dict:
+    """D-068: the company with the operator's uploaded challenge for the model payloads, labelled as a lead, not a fact."""
+    from dentrebair.engine.uploads import note_for, note_line
+    return {**co, "operator_note": note_line(note_for(db, campaign_id, str(co["id"])))}
 
 
 def industry_priorities_line(registry: Registry, industry: str | None) -> str:
@@ -336,6 +342,7 @@ def record(ctx: TaskContext, deps: ResearchDeps, co: dict, *, lenses: list[Lens]
 def make_handlers(deps: ResearchDeps) -> dict[str, Handler]:
     def research(ctx: TaskContext) -> dict[str, Any]:
         co = ctx.db.one("SELECT * FROM engine_companies WHERE id=%s", (ctx.task["company_id"],))
+        co = with_note(ctx.db, co, str(ctx.task["campaign_id"]))
         if co["state"] != CompanyState.SCREENED:
             return {"skipped": f"company is {co['state']}, not screened"}
         if ctx.db.one("SELECT 1 AS x FROM engine_company_research WHERE task_id=%s", (ctx.task["id"],)):

@@ -152,7 +152,8 @@ def test_sql_check_lists_match_enums(db):
         d = db.one("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname=%s", (name,))["d"]
         assert set(re.findall(r"'(L\d)'", d)) == {r.value for r in Readiness}
     assert check_values(db, "engine_drafts_status_check") == {s.value for s in DraftStatus}
-    assert check_values(db, "engine_contacts_anchor_check") == {"company_site", "company_email", "employer_on_profile"}
+    assert check_values(db, "engine_contacts_anchor_check") == {"company_site", "company_email", "employer_on_profile",
+                                                              "operator_upload"}       # D-068
     sql = (ROOT / "migrations" / "017_engine_outreach.sql").read_text()
     assert "LIVE" not in sql.upper().replace("DELIVER", "")             # the migration adds no sending switch
 

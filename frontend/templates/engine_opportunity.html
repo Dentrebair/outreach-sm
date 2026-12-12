@@ -1,7 +1,8 @@
 {% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ opp.title }}{% endblock %}
 {% block content %}
 {% set buyer = (people|selectattr('is_buyer')|first) %}
-<header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ opp.campaign_id }}">Ranked opportunities</a></p>
+<header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ opp.campaign_id }}">Ranked opportunities</a>
+<a href="/engine/companies/{{ opp.company_id }}?campaign={{ opp.campaign_id }}">Company pipeline</a></p>
 <h1>{{ opp.title }}</h1>
 <p class="page-sub"><span class="badge">{{ state(opp.state) }}</span>{% if opp.verdict %}<span class="badge">{{ state(opp.verdict) }}</span>{% endif %}
 {% if opp.readiness %}<span class="badge">{{ opp.readiness }}</span>{% endif %}{% if opp.contact_pending %}<span class="badge b-warn">Email address pending</span>{% endif %}

@@ -18,6 +18,7 @@ class BudgetDefaults(StrictModel):
     company_searches: int = Field(ge=0)
     company_reserve_usd: Decimal = Field(ge=0)
     stage_searches: dict[Stage, int]
+    upload_company_usd: Decimal = Field(default=Decimal("0.45"), gt=0, le=5)   # D-068: default for an upload
 
     @model_validator(mode="after")
     def _ceilings(self) -> "BudgetDefaults":

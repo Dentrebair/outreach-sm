@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 from decimal import Decimal
 from typing import Any, Callable
 
@@ -111,6 +112,33 @@ def collect_homepage(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> tuple[s
     return "homepage: fetched", True
 
 
+def collect_linked(ctx: TaskContext, deps: ScreeningDeps, co: dict) -> str | None:
+    """D-068: the page the operator linked for the company's challenge, stored only when it can be read and names the
+    company (D-038 grounding). LinkedIn pages need a login, so they are not tried."""
+    from dentrebair.engine.uploads import note_for
+    note = note_for(ctx.db, str(ctx.task["campaign_id"]), str(co["id"]))
+    url = note["challenge_url"] if note else None
+    if not url:
+        return None
+    host = (urlparse(url).hostname or "").lower()
+    if host == "lnkd.in" or host == "linkedin.com" or host.endswith(".linkedin.com"):
+        return "your challenge link: LinkedIn pages cannot be read; your note guides research but is not evidence"
+    if deps.fetcher is None:
+        return "your challenge link: no fetcher configured; not read"
+    try:
+        page = deps.fetcher.fetch(url)
+    except Exception as exc:
+        return f"your challenge link: not read ({getattr(exc, 'status', type(exc).__name__)}); your note is a hint only"
+    text = " ".join((page.text or "").split())
+    if len(text) < 80 or not ev.grounded_hit(url=page.final_url or url, text=text, company=co):
+        return "your challenge link: read, but it does not name the company with its city or domain; not used as evidence"
+    _store(ctx, str(co["id"]), [ev.EvidenceIn(source_type="linked_page", url=page.final_url or url,
+                                              publisher=canonical_domain(page.final_url or url), title=page.title or None,
+                                              published_at=None, retrieval_status="fetched",
+                                              excerpt=text[: deps.cfg.screening.homepage_chars], is_mock=page.status == "FIXTURE")])
+    return "your challenge link: read and stored as evidence"
+
+
 def google_reviews_wanted(place: Place | None, min_count: int) -> tuple[bool, str]:
     """D-041 / AT-08: lowest-rated Google reviews only with `min_count`+ reviews and at least one 1 or 2 star."""
     if place is None:
@@ -181,6 +209,10 @@ def record(ctx: TaskContext, deps: ScreeningDeps, co: dict, *, dimensions: dict,
     """Write the assessment and the state change in one transaction. Code, not the model, changes state."""
     cid = str(co["id"])
     today = deps.today()
+    if route_name not in ("research", "inactive", "targeted_search") and ctx.db.one(
+            "SELECT 1 AS x FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s", (ctx.task["campaign_id"], cid)):
+        notes = notes + [f"you uploaded this company, so it is researched although screening routed it to {route_name}"]
+        route_name = "research"                                                # D-068
     with ctx.db.tx() as c:
         state = c.execute("SELECT state FROM engine_companies WHERE id=%s FOR UPDATE", (cid,)).fetchone()["state"]
         if state != CompanyState.NEW:
@@ -276,6 +308,9 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
         if "reviews" not in ctx.partial:
             notes += collect_reviews(ctx, deps, co, place)[0]
             ctx.save_partial(reviews=True, notes=notes)
+        if "linked" not in ctx.partial:
+            notes += [n for n in [collect_linked(ctx, deps, co)] if n]
+            ctx.save_partial(linked=True, notes=notes)
         return assess(ctx, deps, co, notes, followup_done=False)
 
     def screen_followup(ctx: TaskContext) -> dict[str, Any]:

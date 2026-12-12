@@ -1,0 +1,30 @@
+{% extends "base.html" %}{% block title %}Add companies{% endblock %}
+{% block content %}
+<header class="page-head"><div><p class="crumb"><a href="/engine">Ranked opportunities</a></p><h1>Add companies</h1>
+<p class="page-sub">Upload your list. Each upload becomes its own campaign, and every company in it is researched.</p></div>
+<div class="actions"><a class="btn secondary" href="/engine/upload-template.xlsx">Download the template</a></div></header>
+
+{% if error %}<div class="banner warn" role="alert"><p><b>Nothing was imported.</b> {{ error }}</p>
+{% if rejected %}<ul class="points">{% for line, why in rejected %}<li>Row {{ line }}: {{ why }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
+
+<form method="post" action="/engine/upload" class="form-stack" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}">
+<fieldset class="well"><legend>Your list</legend>
+<div class="field"><label for="u-file">File (.xlsx or .csv)</label><input id="u-file" type="file" name="file" accept=".xlsx,.csv" required></div>
+<ul class="points">
+  <li>One row per contact. Repeat the company's columns on each of its rows.</li>
+  <li>Up to {{ max_contacts }} contacts per company. A company with none gets one found for it.</li>
+  <li>Required columns: Company, Website, Country.</li>
+</ul></fieldset>
+
+<fieldset><legend class="visually-hidden">Campaign settings</legend><div class="fields">
+<div class="field"><label for="u-name">Campaign name</label><input id="u-name" type="text" name="name" maxlength="120" placeholder="Left blank: the file's name and today's date"></div>
+<div class="field"><label for="u-budget">Budget per company (USD)</label><input id="u-budget" type="number" name="company_usd" min="0.10" max="2.00" step="0.01" value="{{ '%.2f' % default_usd|float }}" required aria-describedby="u-budget-note">
+<p class="note" id="u-budget-note">Research stops for a company when it reaches this. The board flags it.</p></div>
+</div></fieldset>
+<p><button>Upload and start</button></p>
+</form>
+
+<section><h2>What each column does</h2>
+<dl class="meta">{% for col, what in columns.items() %}<dt>{{ col }}</dt><dd>{{ what }}</dd>{% endfor %}</dl>
+</section>
+{% endblock %}
