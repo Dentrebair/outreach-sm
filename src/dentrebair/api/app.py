@@ -229,7 +229,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             if not host_ok(request):
                 return PlainTextResponse(HOST_REFUSED, status_code=403)
             from urllib.parse import quote
-            return RedirectResponse("/login?next=" + quote(path if request.method == "GET" else "/"), status_code=303)
+            here = path + ("?" + request.url.query if request.url.query else "")    # keep ?campaign=… after sign-in
+            return RedirectResponse("/login?next=" + quote(here if request.method == "GET" else "/", safe="/"),
+                                    status_code=303)
         return await call_next(request)
 
     def login_form(request: Request, nxt: str, error: str = "", status: int = 200) -> HTMLResponse:
@@ -716,6 +718,18 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             raise HTTPException(409, "the next companies can start once every company started so far has its drafts "
                                      "ready or was left out, and only while the list is running")
         return back(f"/engine?campaign={cid}")
+
+    @app.post("/engine/campaigns/{campaign_id}/retry", dependencies=[Depends(csrf)])
+    def engine_retry(campaign_id: str, company: str = Form(""), user: str = Depends(operator)):
+        """Try again: a new task for each failed step of the list, or of one company (`company`)."""
+        from dentrebair.engine.tasks import retry
+        db, cid = runtime().db, uid(campaign_id)
+        found = board.statuses(db, cid, company_ids=[uid(company)] if company else None)
+        for s in found:
+            for st in s.steps:
+                if st.retry_task:
+                    retry(db, st.retry_task, user)
+        return back(f"/engine/companies/{uid(company)}?campaign={cid}" if company else f"/engine?campaign={cid}")
 
     @app.post("/engine/companies/{company_id}/identity", dependencies=[Depends(csrf)])
     def engine_company_identity(company_id: str, campaign: str = Form(...), decision: str = Form(...),

@@ -85,6 +85,16 @@ def test_after_login_redirects_stay_on_this_site(site):
         assert sign_in(client, nxt=bad).headers["location"] == "/"
 
 
+def test_sign_in_returns_to_the_page_with_its_query(site):
+    """The company page needs ?campaign=; signing in must not drop it (a 422 on Railway)."""
+    from urllib.parse import parse_qs, urlparse
+    rt, client = site
+    r = client.get("/engine/companies/abc?campaign=def&x=1", follow_redirects=False)
+    nxt = parse_qs(urlparse(r.headers["location"]).query)["next"][0]
+    assert nxt == "/engine/companies/abc?campaign=def&x=1"
+    assert sign_in(client, nxt=nxt).headers["location"] == nxt
+
+
 @pytest.mark.critical
 def test_other_hosts_are_still_refused_with_login_on(site):
     rt, client = site

@@ -144,3 +144,26 @@ def test_serve_can_run_the_worker_in_the_same_process(monkeypatch):
     cli.main(["serve", "--host", "0.0.0.0", "--with-worker"])
     assert seen["with_worker"] is True and seen["interval"] == 120
     assert (cli.ROOT / "Dockerfile").read_text().count('"--with-worker"') == 1
+
+
+def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, policy):
+    cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
+    db.run("UPDATE engine_research_tasks SET status='failed', termination_reason='provider_unavailable', "
+           "last_error='no model gateway configured', started_at=now(), finished_at=now() WHERE campaign_id=%s", (cid,))
+    st = screened_step(db, cid, "Alpha Fixture")
+    assert st.status == "stopped" and st.retry_task and "Try again" in st.action
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    page = client.get(f"/engine?campaign={cid}")
+    assert "3 companies stopped on an error" in page.text and ">Try again for 3</button>" in page.text
+    token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
+    assert ">Try again</button>" in client.get(f"/engine/companies/{alpha}?campaign={cid}").text
+    queued = lambda: db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE campaign_id=%s AND status='queued'",  # noqa: E731
+                            (cid,))["n"]
+    r = client.post(f"/engine/campaigns/{cid}/retry", data={"csrf": token, "company": str(alpha)}, follow_redirects=False)
+    assert r.status_code == 303 and queued() == 1 and screened_step(db, cid, "Alpha Fixture").status == "working"
+    client.post(f"/engine/campaigns/{cid}/retry", data={"csrf": token})
+    assert queued() == 3                                                          # the other two; Alpha not twice
+    client.post(f"/engine/campaigns/{cid}/retry", data={"csrf": token})
+    assert queued() == 3                                                          # nothing failed any more
+    assert db.one("SELECT count(*) AS n FROM audit_log WHERE action='engine:task_retried'")["n"] == 3

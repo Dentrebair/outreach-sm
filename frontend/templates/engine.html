@@ -23,6 +23,9 @@
 {% elif batches.waiting %}<p class="note">Start the next {{ [batches.size, batches.waiting]|min }} once these all have drafts ready or are left out.</p>{% endif %}{% endif %}
 <progress max="{{ total }}" value="{{ fin }}" aria-label="Companies finished">{{ fin }} of {{ total }}</progress>
 <p class="note">A company is finished when every step is done, or it stopped, or it is waiting for you.</p></div>{% endif %}
+{% set failed = board|selectattr('current.retry_task')|list|length %}
+{% if failed %}<div class="list-progress"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause shown in its Stage column (a missing key, say), then try again.</p>
+<form method="post" action="/engine/campaigns/{{ cid }}/retry" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Try again for {{ failed }}</button></form></div>{% endif %}
 <section><h2>Companies</h2>
 <div class="table-scroll"><table class="board"><thead><tr><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th></tr></thead><tbody>
 {% for s in board %}{% set st = s.current %}

@@ -200,6 +200,24 @@ def recover_stale(db: Database, budget: EngineBudget, actor: str = "engine:recov
     return recovered
 
 
+def retry(db: Database, task_id: str, actor: str) -> str | None:
+    """A new task doing what a failed one did, for the operator's Try again; None unless it failed or dead-lettered.
+    A double click finds the waiting copy (`repeat_key`)."""
+    import re
+    t = db.one("SELECT * FROM engine_research_tasks WHERE id=%s", (task_id,))
+    if t is None or t["status"] not in ("failed", "dead_letter"):
+        return None
+    spec = TaskSpec(campaign_id=str(t["campaign_id"]), company_id=str(t["company_id"]) if t["company_id"] else None,
+                    stage=Stage(t["stage"]), kind=t["kind"], objective=t["objective"], scope=t["scope"] or {},
+                    limits=t["limits"] or {}, max_attempts=t["max_attempts"],
+                    idempotency_key=repeat_key(db, re.sub(r":r\d+$", "", t["idempotency_key"])))
+    new_id, created = enqueue(db, spec)
+    if created:
+        with db.tx() as c:
+            audit(c, actor, "engine:task_retried", "engine_task", task_id, {"new_task": new_id})
+    return new_id
+
+
 def cancel(db: Database, task_id: str, actor: str) -> bool:
     with db.tx() as c:
         row = c.execute("UPDATE engine_research_tasks SET status='cancelled', termination_reason='cancelled_by_operator', "

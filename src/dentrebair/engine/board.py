@@ -29,10 +29,11 @@ VERDICT_ORDER = {"supported": 0, "validation_first": 1, "insufficient_evidence":
 NOTHING = "Nothing: it moves on by itself."
 ACTIONS = {"stopped_budget": "Nothing more runs for this company. To go on, add it again in a new list with a larger budget "
                              "per company.",
-           "failed": "Add the company again in a new list to try once more.",
-           "dead_letter": "Add the company again in a new list to try once more.",
+           "failed": "Fix the cause shown if there is one (a missing key, say), then press Try again.",
+           "dead_letter": "Fix the cause shown if there is one (a missing key, say), then press Try again.",
            "needs_private_info": "Nothing: the public web does not show enough about this company.",
            "stopped_no_progress": "Nothing: there was nothing more to do.", "cancelled": "Nothing: it was cancelled."}
+RETRYABLE = ("failed", "dead_letter")
 ALIVE_MINUTES = 10                     # a heartbeat older than this, with nothing running, means no worker
 
 
@@ -42,6 +43,7 @@ class Step:
     status: str = "todo"
     detail: str = ""
     action: str = ""                   # what the operator has to do; empty when nothing
+    retry_task: str = ""               # a failed task the operator can run again (Try again)
 
 
 @dataclass
@@ -140,6 +142,8 @@ def _task_step(step: Step, task: dict | None, done_detail: str = "", q: Queue | 
     step.status = "stopped"
     step.detail = STOPPED.get(task["status"], task["status"]) + (f": {task['last_error'][:160]}" if task["last_error"] else "")
     step.action = ACTIONS.get(task["status"], NOTHING)
+    if task["status"] in RETRYABLE:
+        step.retry_task = str(task["id"])
     return False
 
 

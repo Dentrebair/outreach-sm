@@ -674,6 +674,8 @@ start, or why it will not start (list paused, no worker). Each stopped or waitin
 steps say "starts by itself after …". The board's **For you** column and the company page's **What you need to do**
 box show the same. An identity question is answered there: **A different business** confirms and screens it, **The
 same business** leaves it out as a duplicate (`POST /engine/companies/{id}/identity`, audited).
+A step whose task failed shows **Try again** (company page; **Try again for N** on the board for the whole list): a
+new task doing the same work (`tasks.retry`, `POST /engine/campaigns/{id}/retry`, D-072).
 
 ## Operator pages
 

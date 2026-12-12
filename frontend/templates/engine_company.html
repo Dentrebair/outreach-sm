@@ -28,6 +28,8 @@
 <input type="hidden" name="campaign" value="{{ cid }}">
 <button name="decision" value="different">A different business: research it</button>
 <button name="decision" value="same" class="secondary">The same business: leave it out</button></form>{% endif %}
+{% if s.current.retry_task %}<form method="post" action="/engine/campaigns/{{ cid }}/retry" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="company" value="{{ s.company.id }}"><button>Try again</button></form>{% endif %}
 {% if s.draft and s.current.name == 'Sent' and s.current.status == 'waiting' %}<p><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></p>{% endif %}
 </section>
 {% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">Your note</h2>
