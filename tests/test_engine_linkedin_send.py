@@ -360,16 +360,18 @@ def test_no_reply_to_the_first_message_in_4_hours_sends_the_email(db, w):
     assert li(db, w.x.oid)["state"] == "emailed" and len(w.t.calls) == 1
 
 
-def test_the_email_waits_for_working_hours(db, w):
-    invited(w, at=dt.datetime(2026, 12, 14, 12, 0, tzinfo=dt.timezone.utc))      # 16:00 Dubai; due 20:00 Dubai
+def _found_address(db, w):
     db.run("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at) "
            "SELECT contact_id, %s, 'VALID', 'pattern', 'fake', now() FROM engine_drafts WHERE id=%s", (SARA_EMAIL, w.x.did))
     em = db.one("SELECT id FROM engine_contact_emails WHERE email=%s", (SARA_EMAIL,))
     dr.use_found_email(db, w.x.rt.cfg, w.x.oid, str(draft_of(db, w.x.oid)["contact_id"]), str(em["id"]), SARA_EMAIL, actor="test")
-    go(w, dt.datetime(2026, 12, 14, 16, 1, tzinfo=dt.timezone.utc))
-    r = li(db, w.x.oid)
-    assert r["state"] == "emailing" and "working hours" in r["waiting_for"] and w.t.calls == []
-    go(w, dt.datetime(2026, 12, 15, 5, 5, tzinfo=dt.timezone.utc))               # 09:05 Dubai next day
+
+
+def test_the_email_goes_as_soon_as_it_is_due_any_hour_any_day(db, w):
+    """D-071: no working-hours or weekend rule for the email."""
+    invited(w, at=dt.datetime(2026, 12, 18, 13, 0, tzinfo=dt.timezone.utc))      # Friday 17:00 Dubai; due 21:00
+    _found_address(db, w)
+    go(w, dt.datetime(2026, 12, 19, 20, 0, tzinfo=dt.timezone.utc))               # Sunday 00:00 Dubai
     assert li(db, w.x.oid)["state"] == "emailed" and len(w.t.calls) == 1
 
 

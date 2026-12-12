@@ -57,3 +57,15 @@ document.addEventListener("change", function (e) {
   var form = e.target.form;
   if (form && form.hasAttribute("data-autosubmit") && !form.dataset.busy) form.requestSubmit();
 });
+
+// D-070: pages showing work in progress reload themselves, unless you are typing or have changed something.
+(function () {
+  var el = document.querySelector("[data-refresh]");
+  if (!el) return;
+  var secs = parseInt(el.getAttribute("data-refresh"), 10) || 30, touched = false;
+  document.addEventListener("input", function () { touched = true; });
+  setInterval(function () {
+    var a = document.activeElement, busy = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+    if (!touched && !busy && !document.hidden) window.location.reload();
+  }, secs * 1000);
+})();

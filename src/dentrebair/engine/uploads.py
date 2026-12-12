@@ -23,7 +23,7 @@ from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.identity import canonical_domain, domain_resolves, find_ambiguous, find_existing
 from dentrebair.engine.registry import load_registry
 from dentrebair.engine.repo import create_campaign
-from dentrebair.engine.sourcing import _insert, _screen_if_new
+from dentrebair.engine.sourcing import _insert, screen_if_ready
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import start_campaign
 from dentrebair.integrations.reachhunt.client import linkedin_handle
@@ -33,8 +33,9 @@ COLUMNS = ["Company", "Website", "Country", "City", "Challenge", "Challenge link
            "Contact name", "Title", "LinkedIn", "Email", "Phone"]
 COLUMN_NOTES = {
     "Company": "Required. The company's name.",
-    "Website": "Required. The company's website; rows with the same website are one company.",
-    "Country": "Required. Two-letter code (IN, AE, SA, GB, US) or the country's name.",
+    "Website": "Optional, but research needs it: a company without one is listed as left out. Rows with the same "
+               "website are one company.",
+    "Country": "Optional. Two-letter code (IN, AE, SA, GB, US) or the country's name.",
     "City": "Optional.",
     "Challenge": "Optional. What you know or suspect the company struggles with. It guides research and is never "
                  "written to the prospect as a fact.",
@@ -91,7 +92,7 @@ class Company:
     name: str
     domain: str
     website: str
-    country: str
+    country: str | None
     city: str | None
     challenge: str | None = None
     challenge_url: str | None = None
@@ -178,13 +179,12 @@ def parse(filename: str, data: bytes) -> Parsed:
         raise UploadError("the file has a header row but no data")
     names = {h: _header(h) for h in raw[0][1]}
     found = set(names.values())
-    missing = [c for c in ("company", "website", "country") if c not in found]
-    if missing:
-        raise UploadError("the first row needs the columns Company, Website and Country; missing: "
-                          + ", ".join(m.title() for m in missing))
+    if "company" not in found:
+        raise UploadError("the first row needs a Company column (the company's name)")
     warnings = [f"column {h!r} is not one the app reads; ignored" for h, k in names.items() if k is None]
     rejected: list[tuple[int, str]] = []
     companies: dict[str, Company] = {}
+    no_site: set[str] = set()
     for line, cells in raw:
         v: dict[str, Any] = {}
         for h, cell in cells.items():
@@ -192,23 +192,25 @@ def parse(filename: str, data: bytes) -> Parsed:
             if key and key not in v:
                 v[key] = cell if key == "challenge_date" else _text(cell)
         name, website, country = v.get("company"), v.get("website"), _country(v.get("country"))
+        if v.get("country") and not country:
+            warnings.append(f"line {line}: country {v['country']!r} is not a two-letter code or a known name; left blank")
         domain = canonical_domain(website if not website or "//" in website else f"https://{website}")
         if not name or len(name) < 2:
             rejected.append((line, "needs the company's name"))
             continue
         if not domain:
-            rejected.append((line, f"{name}: needs the company's website"))
-            continue
-        if not country:
-            rejected.append((line, f"{name}: country {v.get('country')!r} is not a two-letter code or a known name"
-                             if v.get("country") else f"{name}: needs the company's country"))
+            if name.lower() not in no_site:            # one line per company, not one per contact row
+                no_site.add(name.lower())
+                rejected.append((line, f"{name}: no website, so it cannot be researched; add its website and add it again"))
             continue
         co = companies.get(domain)
         if co is None:
             co = companies[domain] = Company(line, name[:200], domain, website if "//" in website else f"https://{website}",
                                              country, v.get("city"))
-        elif co.name.lower() != name.lower() or co.country != country:
-            warnings.append(f"line {line}: {domain} is already listed as {co.name} ({co.country}); kept that")
+        elif co.name.lower() != name.lower() or (country and co.country and co.country != country):
+            warnings.append(f"line {line}: {domain} is already listed as {co.name}{f' ({co.country})' if co.country else ''}; kept that")
+        if country and not co.country:
+            co.country = country
         if v.get("challenge") and not co.challenge:
             co.challenge = v["challenge"][:2000]
             url = v.get("challenge_url")
@@ -267,8 +269,8 @@ class UploadResult:
 def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes, campaign_name: str | None,
                   company_usd: Decimal | None, actor: str, resolve: Callable[[str], bool] = domain_resolves,
                   is_mock: bool = False, campaign_id: str | None = None) -> UploadResult:
-    """Make the upload's campaign and its companies, notes and contacts; queue screening for each new company.
-    `campaign_id`: a pasted list's campaign, made when the text was read (D-069); it is used instead of a new one."""
+    """Make the upload's campaign and its companies, notes and contacts, in the order given; queue screening for the
+    first batch (D-071: the operator starts each next one with `release_next`). `campaign_id`: a pasted list's campaign, made when the text was read (D-069); it is used instead of a new one."""
     parsed = parse(filename, data)
     rejected = list(parsed.rejected)
     companies = []
@@ -299,8 +301,7 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                             "RETURNING id", (cid, filename[:200], sum(1 + len(co.contacts) for co in companies), J({}), actor)
                             ).fetchone()["id"])
     registry = load_registry()
-    queued: list[tuple[str, str]] = []
-    for co in companies:
+    for position, co in enumerate(companies, start=1):
         with db.tx() as c:
             existing = find_existing(c, place_id=None, domain=co.domain)
             if existing:
@@ -314,8 +315,9 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                                      country=co.country, city=co.city, website=co.website, phone=None, identity_note=note,
                                      place=None, search_term=None, registry=registry, is_mock=is_mock)
                 outcome = "needs_review" if amb else "created"
-            c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, challenge_url, challenge_date) "
-                      "VALUES (%s,%s,%s,%s,%s,%s)", (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date))
+            c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, challenge_url, "
+                      "challenge_date, position) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                      (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date, position))
             for pos, ct in enumerate(co.contacts, start=1):
                 _store_contact(c, company_id, uid, pos, ct, is_mock)
             report["contacts"] += len(co.contacts)
@@ -323,12 +325,82 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                   {"campaign_id": cid, "upload_id": uid, "outcome": outcome, "contacts": len(co.contacts),
                    "challenge": bool(co.challenge)})
         report[outcome].append({"line": co.line, "name": co.name, "domain": co.domain, "company_id": company_id})
-        queued.append((company_id, outcome))
-    for company_id, outcome in queued:
-        _screen_if_new(db, cid, company_id, outcome)                               # type: ignore[arg-type]
+    release_next(db, cfg, cid)
     report["rejected"] = sorted(rejected)
     db.run("UPDATE engine_uploads SET report=%s WHERE id=%s", (J(report), uid))
     return UploadResult(cid, uid, report)
+
+
+# ---------------------------------------------------------------- batches (D-071)
+@dataclass
+class Batches:
+    size: int
+    total: int
+    released: int
+    ready: bool = False            # the companies let in so far are all finished: the next batch can start
+
+    @property
+    def count(self) -> int:
+        return -(-self.total // self.size)
+
+    @property
+    def current(self) -> int:
+        """The batch being worked on: the last one let in."""
+        return max(1, -(-self.released // self.size))
+
+    @property
+    def waiting(self) -> int:
+        return self.total - self.released
+
+
+def batches(db: Database, cfg: EngineConfig, campaign_id: str) -> Batches | None:
+    row = db.one("SELECT count(*) AS total, count(released_at) AS released FROM engine_company_notes WHERE campaign_id=%s",
+                 (campaign_id,))
+    if not row or not row["total"]:
+        return None
+    return Batches(cfg.budgets.upload_batch_size, row["total"], row["released"],
+                   row["released"] < row["total"] and batch_ready(db, campaign_id))
+
+
+def batch_ready(db: Database, campaign_id: str) -> bool:
+    """Every company let in so far is finished on the board: drafts waiting for the operator, stopped, or waiting for
+    them."""
+    from dentrebair.engine.board import statuses
+    let_in = [str(r["company_id"]) for r in db.all(
+        "SELECT company_id FROM engine_company_notes WHERE campaign_id=%s AND released_at IS NOT NULL", (campaign_id,))]
+    return not let_in or all(st.finished for st in statuses(db, campaign_id, company_ids=let_in))
+
+
+def release_next(db: Database, cfg: EngineConfig, campaign_id: str, actor: str = "engine:batches") -> list[str]:
+    """Let the list's next `upload_batch_size` companies into the pipeline, in the order given: the first batch on upload,
+    each later one when the operator presses Start the next (D-071), and only once `batch_ready`. Only while the list
+    is running. Returns the companies let in; screening is queued for those still new and confirmed (an identity
+    question is answered on the company page first)."""
+    camp = db.one("SELECT status FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
+    if camp is None or camp["status"] != "running":
+        return []
+    nxt = [str(r["company_id"]) for r in db.all(
+        "SELECT company_id FROM engine_company_notes WHERE campaign_id=%s AND released_at IS NULL ORDER BY position LIMIT %s",
+        (campaign_id, cfg.budgets.upload_batch_size))]
+    if not nxt or not batch_ready(db, campaign_id):
+        return []
+    with db.tx() as c:
+        done = [str(r["company_id"]) for r in c.execute(
+            "UPDATE engine_company_notes SET released_at=now() WHERE campaign_id=%s AND company_id = ANY(%s::uuid[]) "
+            "AND released_at IS NULL RETURNING company_id", (campaign_id, nxt)).fetchall()]
+        if done:
+            audit(c, actor, "engine:batch_released", "engine_research_campaign", campaign_id,
+                  {"companies": len(done)})
+    for company_id in done:
+        screen_if_ready(db, campaign_id, company_id)
+    return done
+
+
+def released(db: Database, campaign_id: str, company_id: str) -> bool:
+    """Not part of an upload, or its batch was let in."""
+    row = db.one("SELECT released_at FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",
+                 (campaign_id, company_id))
+    return row is None or row["released_at"] is not None
 
 
 def _store_contact(c, company_id: str, upload_id: str, position: int, ct: Contact, is_mock: bool) -> None:

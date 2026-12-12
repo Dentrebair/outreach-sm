@@ -295,8 +295,8 @@ controls attestation, no emergency stop):
 - a reply on LinkedIn ends the email path; ReachHunt's paid email search waits while LinkedIn still has its chance
   (`holds_email_search`) and never runs after a reply;
 - no acceptance, or no reply within `reply_wait_hours` (4) of the first message: the address (the draft's own, or a
-  ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, inside
-  working hours. No address found: `no_address`.
+  ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, as soon
+  as it is due, at any hour and any day (D-071). No address found: `no_address`.
 `dentrebair engine linkedin --send` runs one step; `--loop` repeats the checks, lookups and sends every
 `engine.linkedin.send.poll_minutes` (60, operator 2026-12-11) so the 4-hour waits move (`engine work` runs one step when
 its queue empties). Hourly runs mean an acceptance is acted on up to an hour after ReachHunt reports it, and an email
@@ -591,6 +591,13 @@ To make a task survive a restart, a handler should:
 Errors are retried up to `max_attempts`, after which the task goes to `dead_letter`. Invalid model output is retried
 inside the gateway (`models.max_validation_retries`), then the task ends `failed` with `invalid_model_output`.
 
+**Where the worker runs (D-070).** `cli.Worker.tick()` is one pass: mailbox health (hourly), usage alerts, control
+tests, old campaigns, due sends, engine tasks, LinkedIn steps, replies and the ReachHunt sync. `dentrebair worker`
+loops it; `dentrebair serve --with-worker` (the Dockerfile's command) runs it in a background thread every
+`--interval` seconds (default 120), so one Railway service does both. Each pass writes `system_controls`
+`worker_heartbeat` (`at`, `where`, `tasks`, `error`). `board.worker_status` reads it: alive when a task holds an
+unexpired lease or the last pass was within 10 minutes. The board and company pages show a notice when it is not.
+
 ## Tests
 
 `tests/test_engine_foundation.py` covers acceptance tests AT-49 to AT-53, AT-55 to AT-58 and AT-71, plus:
@@ -650,6 +657,23 @@ Name, Title or Role, LinkedIn or Profile…); the template's second sheet says w
 For an upload campaign the Ranked opportunities page shows the **company board** (`engine/board.py`, read-only):
 every company with its contact, channel, current step and cost. A company opens `/engine/companies/{id}?campaign=`:
 the eight steps with their status and reason, your note, the contacts and the spend against the budget.
+
+**Batches (D-071).** A list of any size is worked on `engine.budgets.upload_batch_size` (10) companies at a time, in
+the order of the sheet or text (`engine_company_notes.position`; `released_at` marks the companies started). The upload
+screens the first batch. When every company started so far is finished on the board (`uploads.batch_ready`), the board
+shows **Start the next 10**; pressing it calls `uploads.release_next`. Nothing starts by itself. A company not started
+yet shows "waiting its turn". Lists from before migration 030 count as fully started.
+
+**Progress and what to do (D-070).** Only the company name is required: a missing country is left blank with a
+warning; a company without a website is listed once as left out ("no website, so it cannot be researched"). While a
+list has unfinished companies the board shows "N of M companies finished" with a bar, and refreshes itself every 30
+seconds (`data-refresh`; skipped while you type or the tab is hidden). A company is finished when all eight steps are
+done or its current step is stopped or waiting for you. Each working step says what is happening: running for how
+long against the usual time (median of the last 14 days for that task kind), or its place in line and an estimated
+start, or why it will not start (list paused, no worker). Each stopped or waiting step says what you can do; later
+steps say "starts by itself after …". The board's **For you** column and the company page's **What you need to do**
+box show the same. An identity question is answered there: **A different business** confirms and screens it, **The
+same business** leaves it out as a duplicate (`POST /engine/companies/{id}/identity`, audited).
 
 ## Operator pages
 

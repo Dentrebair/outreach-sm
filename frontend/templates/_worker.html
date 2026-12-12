@@ -1,0 +1,8 @@
+{# D-070: whether anything is taking work from the queue. `worker` comes from board.worker_status. #}
+{% if worker.stopped %}<div class="banner warn" role="status"><p><b>The emergency stop is on, so nothing runs.</b>
+Turn it off on <a href="/mailboxes">Mailboxes &amp; controls</a> to let the work go on.</p></div>
+{% elif not worker.alive %}<div class="banner warn" role="status"><p><b>Nothing is taking work from the queue.</b>
+{% if worker.last %}The worker last ran {{ worker.minutes // 60 ~ ' h ' if worker.minutes >= 60 }}{{ worker.minutes % 60 }} min ago.{% else %}The worker has never run here.{% endif %}
+Steps marked in progress will not start until it runs. On Railway it runs inside the web service; check that the latest deploy is active.</p></div>
+{% else %}<p class="note worker-note">The worker {% if worker.running %}is running {{ worker.running }} task{{ '' if worker.running == 1 else 's' }} now{% else %}last took work {{ 'just now' if worker.minutes == 0 else worker.minutes ~ ' min ago' }}{% endif %}. It checks the queue every 2 minutes; this page refreshes itself while work is going on.</p>{% endif %}
+{% if worker.error %}<p class="note warn">The last pass stopped on an error: {{ worker.error }}</p>{% endif %}

@@ -20,7 +20,8 @@
 <p><button>Read it</button></p></div>
 <aside class="well paste-hint" id="p-hint"><h2>What helps</h2>
 <ul class="points">
-  <li><b>Needed:</b> each company's name and website. A company without a website can't be researched.</li>
+  <li><b>Needed:</b> each company's name.</li>
+  <li><b>Needed for research:</b> its website. A company without one is listed as left out.</li>
   <li><b>Useful:</b> country or city, what the company struggles with, and where you saw it (a link and date).</li>
   <li><b>Contacts:</b> up to {{ max_contacts }} per company, with name and title, and LinkedIn, email or phone if you have them.</li>
 </ul>
@@ -33,7 +34,7 @@
 <ul class="points">
   <li>One row per contact. Repeat the company's columns on each of its rows.</li>
   <li>Up to {{ max_contacts }} contacts per company. A company with none gets one found for it.</li>
-  <li>Required columns: Company, Website, Country.</li>
+  <li>Only Company is required. Add the Website too: a company without one is left out, because research needs it.</li>
 </ul></fieldset>
 
 <fieldset><legend class="visually-hidden">Campaign settings</legend><div class="fields">

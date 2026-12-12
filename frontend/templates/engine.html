@@ -9,22 +9,34 @@
 <a href="/engine?campaign={{ c.id }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name }}</a>{% endfor %}</nav>{% endif %}
 
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
-{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Research has started.</p>
+{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Each company is screened, researched and drafted in turn; the bar below shows how far it has got.</p>
 {% if r.rejected or r.warnings %}<ul class="points">{% for line, why in r.rejected %}<li>Row {{ line }}: {{ why }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
 
 {% if board is not none %}
+{% include "_worker.html" %}
+{% set total = board|length %}{% set fin = board|selectattr('finished')|list|length %}{% set run = board|selectattr('running')|list|length %}
+{% if total and fin < total %}<div class="list-progress" data-refresh="30"><p><b>{{ fin }} of {{ total }} compan{{ 'y' if total == 1 else 'ies' }} finished</b>:
+{{ run }} running now, {{ total - fin - run }} waiting their turn.</p>
+{% if batches and batches.count > 1 %}<p>Batch {{ batches.current }} of {{ batches.count }}: {{ batches.size }} companies at a time, in your list's order{% if batches.waiting %}, {{ batches.waiting }} still to start{% endif %}.</p>
+{% if batches.ready %}<form method="post" action="/engine/campaigns/{{ cid }}/next-batch" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button>Start the next {{ [batches.size, batches.waiting]|min }}</button></form>
+{% elif batches.waiting %}<p class="note">Start the next {{ [batches.size, batches.waiting]|min }} once these all have drafts ready or are left out.</p>{% endif %}{% endif %}
+<progress max="{{ total }}" value="{{ fin }}" aria-label="Companies finished">{{ fin }} of {{ total }}</progress>
+<p class="note">A company is finished when every step is done, or it stopped, or it is waiting for you.</p></div>{% endif %}
 <section><h2>Companies</h2>
-<div class="table-scroll"><table class="board"><thead><tr><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th class="num">Cost</th></tr></thead><tbody>
+<div class="table-scroll"><table class="board"><thead><tr><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th></tr></thead><tbody>
 {% for s in board %}{% set st = s.current %}
 <tr><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ s.company.name.split("|")[0].strip() }}</a>
 <span class="sub">{{ s.note.challenge|truncate(90) if s.note and s.note.challenge else s.company.canonical_domain }}</span></td>
 <td>{% if s.buyer %}{{ s.buyer.full_name }}<span class="sub">{{ s.buyer.role }}</span>{% elif s.contacts %}{{ s.contacts|length }} from your upload<span class="sub">one is chosen after research</span>{% else %}<span class="muted">Found after research</span>{% endif %}</td>
 <td class="nobreak">{{ s.channel }}{% for f in s.flags %}<span class="sub warn">{{ f }}</span>{% endfor %}</td>
-<td>{{ st.name }}<span class="sub{{ ' warn' if st.status in ('stopped', 'waiting') else '' }}">{{ {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'}[st.status] }}{{ ': ' ~ st.detail if st.detail }}</span></td>
+<td>{{ st.name }}<span class="sub{{ ' warn' if st.status in ('stopped', 'waiting') else '' }}">{{ {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'}[st.status] }}{{ ': ' ~ st.detail if st.detail }}</span>
+<span class="sub">{{ s.done_steps }} of {{ s.steps|length }} steps done</span></td>
+<td>{% if not s.finished and (worker.stopped or not worker.alive) %}<span class="warn">Nothing moves until the worker runs: see the notice above.</span>{% elif s.next_for_you.startswith('Nothing') %}<span class="muted">{{ s.next_for_you }}</span>{% else %}{{ s.next_for_you }}{% endif %}</td>
 <td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td></tr>
-{% else %}<tr><td colspan="5" class="empty">No companies in this campaign.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="6" class="empty">No companies in this campaign.</td></tr>{% endfor %}
 </tbody></table></div>
-<p class="note">Stage is the first step not yet done. Open a company to see every step.</p>
+<p class="note">Stage is the first step not yet done. Open a company to see every step and when the next one starts.</p>
 </section>
 {% else %}
 {% if m %}<dl class="stats">

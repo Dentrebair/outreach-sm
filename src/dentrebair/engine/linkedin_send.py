@@ -49,13 +49,18 @@ def prospect_zone(cfg: EngineConfig, country: str | None, default_tz: str) -> Zo
     return ZoneInfo(cfg.linkedin.send.timezones.get((country or "").upper(), default_tz))
 
 
+def is_working_day(cfg: EngineConfig, country: str | None, default_tz: str, now: dt.datetime) -> bool:
+    """Not the weekend in the prospect's country: Saturday and Sunday, or Friday and Saturday where that is the working
+    week (the UAE moved to Saturday and Sunday in 2022)."""
+    local = now.astimezone(prospect_zone(cfg, country, default_tz))
+    return local.weekday() not in ((4, 5) if (country or "").upper() in FRIDAY_SATURDAY else (5, 6))
+
+
 def in_working_hours(cfg: EngineConfig, country: str | None, default_tz: str, now: dt.datetime) -> bool:
-    """Weekdays, work_start_hour to work_end_hour in the prospect's country. The weekend is Saturday and Sunday, or Friday
-    and Saturday where that is the working week (the UAE moved to Saturday and Sunday in 2022)."""
+    """A working day, work_start_hour to work_end_hour in the prospect's country (connection requests)."""
     s = cfg.linkedin.send
     local = now.astimezone(prospect_zone(cfg, country, default_tz))
-    weekend = (4, 5) if (country or "").upper() in FRIDAY_SATURDAY else (5, 6)
-    return local.weekday() not in weekend and s.work_start_hour <= local.hour < s.work_end_hour
+    return is_working_day(cfg, country, default_tz, now) and s.work_start_hour <= local.hour < s.work_end_hour
 
 
 # ---------------------------------------------------------------- the run
@@ -451,8 +456,6 @@ def _emailing(x: Ctx, row: dict) -> None:
         return _wait(x, row, why)
     if not x.live:
         return _wait(x, row, x.why_not)
-    if not x.hours(row):
-        return _wait(x, row, "outside the prospect's working hours; the email goes in the next window")
     s = x.sender
     p = s.preview(str(draft["id"]))
     rep = s.send(str(draft["id"]), mailbox_id=str(p.mailbox["id"]), send_hash=p.send_hash, actor=x.actor)

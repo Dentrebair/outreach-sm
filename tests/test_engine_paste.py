@@ -80,7 +80,7 @@ def test_reading_makes_a_pending_list_that_is_checked_like_a_file(db):
     assert [c.name for c in p.companies] == ["Alpha Fixture Trading"]
     assert [c.name for c in p.companies[0].contacts] == ["Lina Fixture", "Omar Fixture"]
     assert p.companies[0].contacts[0].linkedin == "https://linkedin.com/in/lina-fixture"
-    assert any("Beta Fixture Logistics: needs the company's website" in x for x in p.problems)
+    assert any("Beta Fixture Logistics: no website, so it cannot be researched" in x for x in p.problems)
     again = paste.read(db, rt.cfg, rt.budget, rt.llm, text=TEXT, actor="test", campaign_id=cid)
     assert again == cid and db.one("SELECT count(*) AS n FROM engine_research_campaigns")["n"] == 1
 
@@ -119,7 +119,7 @@ def test_paste_check_and_start_through_the_pages(db, policy):
     cid = r.headers["location"].rsplit("/", 1)[1]
     check = client.get(r.headers["location"])
     assert check.status_code == 200 and "Alpha Fixture Trading" in check.text and "Lina Fixture" in check.text
-    assert "needs the company&#39;s website" in check.text and "Nothing has started yet." in check.text
+    assert "no website, so it cannot be researched" in check.text and "Nothing has started yet." in check.text
     assert cid not in client.get("/engine").text                                      # a pending list is not a campaign yet
     r = client.post(f"/engine/paste/{cid}/start", data={"csrf": token, "name": "Gulf traders (FIXTURE)", "company_usd": "0.45"},
                     follow_redirects=False)

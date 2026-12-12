@@ -1,6 +1,7 @@
-# Dentrebair on Railway (D-065). One image, two services: `dentrebair serve --host 0.0.0.0` (web) and
-# `dentrebair worker` (sending, research tasks, the hourly LinkedIn step). The source stays in /app because the app
-# reads config/, prompts/, frontend/ and migrations/ next to it, and the worker runs tests/ before live sending.
+# Dentrebair on Railway (D-065, D-070). One service: `dentrebair serve --host 0.0.0.0 --with-worker` serves the pages and
+# runs the worker (sending, research tasks, the hourly LinkedIn step) in a thread; `dentrebair worker` still runs it
+# alone. The source stays in /app because the app reads config/, prompts/, frontend/ and migrations/ next to it, and
+# the worker runs tests/ before live sending.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/app/.venv \
@@ -26,4 +27,4 @@ COPY . .
 RUN useradd --create-home --uid 10001 app && chown -R app /app
 USER app
 
-CMD ["dentrebair", "serve", "--host", "0.0.0.0"]
+CMD ["dentrebair", "serve", "--host", "0.0.0.0", "--with-worker"]

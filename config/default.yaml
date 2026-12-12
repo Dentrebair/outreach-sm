@@ -252,6 +252,7 @@ engine:
     sourcing_usd: 0.50         # Apify sourcing pool per campaign (D-040)
     company_searches: 6        # web searches per company (D-042)
     upload_company_usd: 0.45   # D-068: default per-company budget of an uploaded list (the upload form can change it)
+    upload_batch_size: 10      # D-071: the next companies of a list start once these all have drafts ready or are left out
     company_reserve_usd: 0.05  # kept back from each company's money for verification and buyer; the playbook stage cannot spend it (AT-54)
     stage_searches: {screening: 0, research: 2, playbook: 2, verification: 1, buyer: 1}
   provider_attempts: 2         # tries per provider before the next alternative (first try + 1 retry)
@@ -352,8 +353,8 @@ engine:
       max_requests_per_day: 10 # stay well under LinkedIn's weekly invitation limit
       withdraw_after_days: 21  # ReachHunt withdraws a request nobody accepted
       invite_timeout_hours: 48 # ReachHunt never sent the request (limits, account problem): email instead
-      work_start_hour: 9       # requests and emails go 09:00-18:00 in the prospect's country; the first
-      work_end_hour: 18        # message goes whenever they accept
+      work_start_hour: 9       # connection requests go 09:00-18:00 in the prospect's country; the first message
+      work_end_hour: 18        # goes whenever they accept; the email goes as soon as it is due, any day (D-071)
       poll_minutes: 60         # `dentrebair engine linkedin --loop` runs the steps this often (operator, 2026-12-11)
       timezones: {AE: Asia/Dubai, SA: Asia/Riyadh, QA: Asia/Qatar, KW: Asia/Kuwait, BH: Asia/Bahrain, OM: Asia/Muscat,
                   IN: Asia/Kolkata, GB: Europe/London}

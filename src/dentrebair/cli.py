@@ -107,44 +107,95 @@ def cmd_poll(a) -> None:
 
 def cmd_worker(a) -> None:
     """Long-running loop: run active campaigns, send what is due, reconcile, poll mailboxes."""
-    from dentrebair.execution.monitor import MailboxMonitor
-    from dentrebair.execution.service import ExecutionService
-    from dentrebair.orchestrator.runner import Orchestrator
-    rt = _rt()
-    orch, ex, mon = Orchestrator(rt), ExecutionService(rt), MailboxMonitor(rt)
-    engine = EngineLoop(rt.db)
-    last_health = 0.0
+    w = Worker(_rt(), discover=not a.no_discovery, where="worker")
     print(f"worker started (interval {a.interval}s); Ctrl+C to stop")
     while True:
         try:
-            if time.time() - last_health > 3600:
-                mon.check_health()
-                last_health = time.time()
-            if rt.usage is not None:
-                for al in rt.usage.check_all():
-                    print(f"USAGE ALERT: {al['service']} has used {al['percent']}% of its budget "
-                          f"({float(al['used']):,.2f} of {float(al['budget']):,.2f} {al['unit']})")
-            if attestation_due(rt):
-                passed, tail = run_control_tests(rt, "worker")
-                print("controls", "PASSED" if passed else "FAILED (sending paused until they pass)", tail)
-            if not rt.repo.emergency_stopped():
-                for c in rt.db.all("SELECT id FROM campaigns WHERE status='RUNNING' AND name NOT LIKE 'bench:%%'"):
-                    print("campaign", c["id"], orch.run_campaign(str(c["id"]), discover_companies=not a.no_discovery))
-                for r in ex.send_due():
-                    print("send", r.message_id, r.status, r.detail[:120])
-                for line in engine.tick():        # D-065: the new pipeline's tasks, and the hourly LinkedIn step
-                    print(line)
-            print("poll", mon.poll(), ex.reconcile_pending())
-            if rt.enrichment.asynchronous:
-                from dentrebair.execution.reachhunt_sync import sync_all
-                print("reachhunt", sync_all(rt))
+            for line in w.tick():
+                print(line)
         except KeyboardInterrupt:
             raise
-        except Exception as exc:   # keep the loop alive; the error is in the trace and printed here
+        except Exception as exc:   # noqa: BLE001  keep the loop alive
             print("worker error:", type(exc).__name__, exc, file=sys.stderr)
         if a.once:
             break
         time.sleep(a.interval)
+
+
+class Worker:
+    """One pass of the worker: old campaigns, due sends, the new pipeline's tasks and hourly LinkedIn step, mailbox
+    polling. D-070: run by `dentrebair worker` or, on Railway, by a thread inside `dentrebair serve --with-worker`. Each
+    pass records a heartbeat (`system_controls.worker_heartbeat`) so the pages can say when work was last taken."""
+
+    def __init__(self, rt, *, discover: bool = True, where: str = "worker") -> None:
+        from dentrebair.execution.monitor import MailboxMonitor
+        from dentrebair.execution.service import ExecutionService
+        from dentrebair.orchestrator.runner import Orchestrator
+        self.rt, self.discover, self.where = rt, discover, where
+        self.orch, self.ex, self.mon = Orchestrator(rt), ExecutionService(rt), MailboxMonitor(rt)
+        self.engine = EngineLoop(rt.db)
+        self.last_health = 0.0
+
+    def tick(self) -> list[str]:
+        rt, out, error = self.rt, [], None
+        started = datetime.now(timezone.utc)
+        try:
+            if time.time() - self.last_health > 3600:
+                self.mon.check_health()
+                self.last_health = time.time()
+            if rt.usage is not None:
+                for al in rt.usage.check_all():
+                    out.append(f"USAGE ALERT: {al['service']} has used {al['percent']}% of its budget "
+                               f"({float(al['used']):,.2f} of {float(al['budget']):,.2f} {al['unit']})")
+            if attestation_due(rt):
+                passed, tail = run_control_tests(rt, "worker")
+                out.append(f"controls {'PASSED' if passed else 'FAILED (sending paused until they pass)'} {tail}")
+            stopped = rt.repo.emergency_stopped()
+            if not stopped:
+                for c in rt.db.all("SELECT id FROM campaigns WHERE status='RUNNING' AND name NOT LIKE 'bench:%%'"):
+                    out.append(f"campaign {c['id']} {self.orch.run_campaign(str(c['id']), discover_companies=self.discover)}")
+                for r in self.ex.send_due():
+                    out.append(f"send {r.message_id} {r.status} {r.detail[:120]}")
+                out += self.engine.tick()        # D-065: the new pipeline's tasks, and the hourly LinkedIn step
+            out.append(f"poll {self.mon.poll()} {self.ex.reconcile_pending()}")
+            if rt.enrichment.asynchronous:
+                from dentrebair.execution.reachhunt_sync import sync_all
+                out.append(f"reachhunt {sync_all(rt)}")
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:   # keep the loop alive; the error is in the trace and printed here
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            print("worker error:", error, file=sys.stderr)
+        finished = datetime.now(timezone.utc)
+        beat = {"at": finished.isoformat(), "started": started.isoformat(), "where": self.where, "error": error,
+                "tasks": sum(1 for line in out if line.startswith("engine task ")), "emergency_stop": rt.repo.emergency_stopped()}
+        from dentrebair.persistence.db import J
+        try:
+            rt.db.run("INSERT INTO system_controls(key, value, updated_by) VALUES ('worker_heartbeat', %s, %s) ON CONFLICT (key) "
+                      "DO UPDATE SET value=EXCLUDED.value, updated_by=EXCLUDED.updated_by, updated_at=now()",
+                      (J(beat), self.where))
+        except Exception as exc:  # noqa: BLE001  the database may be the thing that is down
+            print("worker heartbeat not saved:", type(exc).__name__, exc, file=sys.stderr)
+        return out
+
+
+def start_background_worker(interval: int) -> None:
+    """D-070: the worker as a daemon thread of the web process, so one Railway service does both."""
+    import threading
+
+    def loop() -> None:
+        time.sleep(5)                     # let the web server come up first
+        w = Worker(_rt(), where="web")
+        while True:
+            try:
+                for line in w.tick():
+                    print(line, flush=True)
+            except Exception as exc:      # noqa: BLE001  never let the thread die
+                print("worker error:", type(exc).__name__, exc, file=sys.stderr, flush=True)
+            time.sleep(interval)
+
+    threading.Thread(target=loop, name="dentrebair-worker", daemon=True).start()
+    print(f"worker running inside the web service (every {interval}s)", flush=True)
 
 
 class EngineLoop:
@@ -307,6 +358,8 @@ def cmd_serve(a) -> None:
     port = a.port or int(os.environ.get("PORT", "8000"))
     if a.host not in ("127.0.0.1", "localhost", "::1") and not rt.settings.operator_password_hash.strip():
         sys.exit("Set OPERATOR_PASSWORD_HASH (dentrebair hash-password) before listening beyond this machine")
+    if a.with_worker:
+        start_background_worker(a.interval)
     uvicorn.run(create_app(), host=a.host, port=port, log_level="info", proxy_headers=True, forwarded_allow_ips="*")
 
 
@@ -406,6 +459,8 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("serve", help="start the operator UI")
     s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 on Railway (needs OPERATOR_PASSWORD_HASH)")
     s.add_argument("--port", type=int, default=0, help="default: $PORT, else 8000")
+    s.add_argument("--with-worker", action="store_true", help="also run the worker in this process (Railway, D-070)")
+    s.add_argument("--interval", type=int, default=120, help="seconds between worker passes with --with-worker")
     s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("hash-password", help="print the OPERATOR_PASSWORD_HASH value for a new operator password")
     s.set_defaults(fn=cmd_hash_password)

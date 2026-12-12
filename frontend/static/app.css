@@ -504,6 +504,15 @@ main:focus { outline: none; }
 .paste-hint h2 { margin: 0; }
 .paste-grid .field > p { margin-top: var(--space-md); }
 .plain { list-style: none; margin: 0; padding: 0; }
+/* D-070: how far a list or a company has got */
+.list-progress { display: grid; gap: var(--space-xs); margin-block: var(--space-lg); }
+.list-progress p { margin: 0; }
+progress { width: 100%; max-width: 40rem; height: 0.75rem; border: 0; border-radius: var(--radius-input); background: var(--color-paper-3); color: var(--color-board); accent-color: var(--color-board); }
+progress::-webkit-progress-bar { background: var(--color-paper-3); border-radius: var(--radius-input); }
+progress::-webkit-progress-value { background: var(--color-board); border-radius: var(--radius-input); }
+progress::-moz-progress-bar { background: var(--color-board); border-radius: var(--radius-input); }
+.step-action { color: var(--color-ink); font-weight: 600; }
+.worker-note { margin-block: var(--space-md); }
 .plain > li + li { margin-top: var(--space-xs); }
 @media (max-width: 56rem) { .company-grid, .paste-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 40rem) {

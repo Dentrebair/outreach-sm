@@ -44,7 +44,7 @@ from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
 from dentrebair.engine import board, uploads
 from dentrebair.engine.identity import domain_resolves
-from dentrebair.engine.uploads import is_upload_campaign
+from dentrebair.engine.uploads import batches, is_upload_campaign
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
 from dentrebair.persistence.importer import import_file, template_bytes
@@ -613,7 +613,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
                       m=metrics(db, cid) if cid else None, camp=camp,
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
-                      just_uploaded=bool(uploaded))
+                      just_uploaded=bool(uploaded), worker=board.worker_status(db),
+                      batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
     def upload_page(request: Request, *, mode: str = "paste", status: int = 200, **ctx):
         cfg = engine_cfg()
@@ -704,7 +705,44 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                         "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
                         "WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, oc.closeness DESC NULLS LAST",
                         (s.opportunity["id"],)) if s.opportunity else []
-        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others)
+        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db))
+
+    @app.post("/engine/campaigns/{campaign_id}/next-batch", dependencies=[Depends(csrf)])
+    def engine_next_batch(campaign_id: str, user: str = Depends(operator)):
+        """D-071: the operator starts the list's next batch once the current one has its drafts ready."""
+        from dentrebair.engine import uploads
+        cid = uid(campaign_id)
+        if not uploads.release_next(runtime().db, engine_cfg(), cid, actor=user):
+            raise HTTPException(409, "the next companies can start once every company started so far has its drafts "
+                                     "ready or was left out, and only while the list is running")
+        return back(f"/engine?campaign={cid}")
+
+    @app.post("/engine/companies/{company_id}/identity", dependencies=[Depends(csrf)])
+    def engine_company_identity(company_id: str, campaign: str = Form(...), decision: str = Form(...),
+                                user: str = Depends(operator)):
+        """D-070: the operator settles a 'may be the same business' flag: a different business is screened; the same
+        one is left out (rejected as a duplicate)."""
+        from dentrebair.engine import uploads
+        from dentrebair.engine.sourcing import _screen_if_new
+        from dentrebair.engine.states import audit
+        db, company_id, cid = runtime().db, uid(company_id), uid(campaign)
+        if decision not in ("different", "same"):
+            raise HTTPException(400, "unknown decision")
+        with db.tx() as c:
+            co = c.execute("SELECT identity_status FROM engine_companies WHERE id=%s FOR UPDATE", (company_id,)).fetchone() or _404()
+            if co["identity_status"] == "confirmed":
+                raise HTTPException(409, "this company has already been settled")
+            if decision == "different":
+                c.execute("UPDATE engine_companies SET identity_status='confirmed', identity_note=COALESCE(identity_note || '; ', '') "
+                          "|| 'operator: a different business', updated_at=now() WHERE id=%s", (company_id,))
+            else:
+                c.execute("UPDATE engine_companies SET identity_status='confirmed', state='rejected', termination_reason='duplicate', "
+                          "identity_note=COALESCE(identity_note || '; ', '') || 'operator: the same business', updated_at=now() "
+                          "WHERE id=%s", (company_id,))
+            audit(c, user, "engine:identity_settled", "engine_company", company_id, {"decision": decision, "campaign_id": cid})
+        if decision == "different" and uploads.released(db, cid, company_id):     # D-071: else its batch screens it
+            _screen_if_new(db, cid, company_id, "created")
+        return back(f"/engine/companies/{company_id}?campaign={cid}")
 
     @app.get("/engine/opportunities/{oid}", response_class=HTMLResponse)
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):

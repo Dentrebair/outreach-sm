@@ -19,6 +19,7 @@ class BudgetDefaults(StrictModel):
     company_reserve_usd: Decimal = Field(ge=0)
     stage_searches: dict[Stage, int]
     upload_company_usd: Decimal = Field(default=Decimal("0.45"), gt=0, le=5)   # D-068: default for an upload
+    upload_batch_size: int = Field(default=10, ge=1, le=100)    # D-071: an upload is worked on this many companies at a time
 
     @model_validator(mode="after")
     def _ceilings(self) -> "BudgetDefaults":
@@ -156,7 +157,7 @@ class LinkedInSendConfig(StrictModel):
     max_requests_per_day: int = Field(ge=0, le=25)      # connection requests started per day
     withdraw_after_days: int = Field(ge=7, le=60)       # ReachHunt withdraws a request nobody accepted
     invite_timeout_hours: float = Field(gt=0, le=168)   # ReachHunt never sent the request: email instead
-    work_start_hour: int = Field(ge=0, le=23)           # requests and emails only in the prospect's working hours
+    work_start_hour: int = Field(ge=0, le=23)           # connection requests only in the prospect's working hours
     work_end_hour: int = Field(ge=1, le=24)
     timezones: dict[str, str]                           # country code -> IANA zone; others use SENDING_TIMEZONE
     poll_minutes: int = Field(ge=5, le=240)             # `engine linkedin --loop`: how often the steps run

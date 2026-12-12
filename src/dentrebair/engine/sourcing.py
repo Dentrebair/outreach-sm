@@ -100,10 +100,16 @@ def _screen_if_new(db: Database, campaign_id: str, company_id: str, outcome: Out
     if outcome == "needs_review":
         return False
     if outcome == "duplicate":
-        row = db.one("SELECT state, identity_status FROM engine_companies WHERE id=%s", (company_id,))
-        queued = db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (company_id,))
-        if row["state"] != "new" or row["identity_status"] != "confirmed" or queued:
-            return False
+        return screen_if_ready(db, campaign_id, company_id)
+    return enqueue(db, screen_task(campaign_id, company_id))[1]
+
+
+def screen_if_ready(db: Database, campaign_id: str, company_id: str) -> bool:
+    """Queue screening for a company that is still new, confirmed and not queued yet."""
+    row = db.one("SELECT state, identity_status FROM engine_companies WHERE id=%s", (company_id,))
+    queued = db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (company_id,))
+    if row["state"] != "new" or row["identity_status"] != "confirmed" or queued:
+        return False
     return enqueue(db, screen_task(campaign_id, company_id))[1]
 
 

@@ -1,10 +1,14 @@
 """D-068: where each company of a campaign stands, step by step, for the company board and the company page.
 
 Read-only: every step is worked out from the tasks, rows and ledger the pipeline already writes. A step is `done`,
-`working` (queued or running), `stopped` (with the reason), `waiting` (on you) or `todo` (not reached).
+`working` (queued or running), `stopped` (with the reason), `waiting` (on you) or `todo` (not reached). D-070: a step
+also says where its task is in the queue, how long that kind of task usually takes, and what, if anything, the operator
+has to do; `worker_status` says when the worker last took work.
 """
 from __future__ import annotations
 
+import datetime as dt
+import math
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -22,11 +26,60 @@ DRAFT_ORDER = {"sent": 0, "approved": 1, "ready": 2, "blocked": 3, "rejected": 4
 VERDICT_ORDER = {"supported": 0, "validation_first": 1, "insufficient_evidence": 2, "contradicted": 3}
 
 
+NOTHING = "Nothing: it moves on by itself."
+ACTIONS = {"stopped_budget": "Nothing more runs for this company. To go on, add it again in a new list with a larger budget "
+                             "per company.",
+           "failed": "Add the company again in a new list to try once more.",
+           "dead_letter": "Add the company again in a new list to try once more.",
+           "needs_private_info": "Nothing: the public web does not show enough about this company.",
+           "stopped_no_progress": "Nothing: there was nothing more to do.", "cancelled": "Nothing: it was cancelled."}
+ALIVE_MINUTES = 10                     # a heartbeat older than this, with nothing running, means no worker
+
+
 @dataclass
 class Step:
     name: str
     status: str = "todo"
     detail: str = ""
+    action: str = ""                   # what the operator has to do; empty when nothing
+
+
+@dataclass
+class Queue:
+    """Where queued tasks stand: tasks ahead of each (only running campaigns' tasks are taken), how long each kind of
+    task usually runs, and whether a worker is taking work."""
+    ahead: dict[str, int]
+    typical: dict[str, float]          # kind -> median seconds of recent completed tasks
+    worker: dict
+
+    def wait_minutes(self, ahead: int) -> int | None:
+        if not self.typical:
+            return None
+        per = sorted(self.typical.values())[len(self.typical) // 2]
+        return max(1, math.ceil(ahead * per / 60))
+
+
+def worker_status(db: Database, now: dt.datetime | None = None) -> dict:
+    """When the worker last finished a pass, and whether one is alive (a recent pass, or a task running on a lease)."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    row = db.one("SELECT value, updated_at FROM system_controls WHERE key='worker_heartbeat'")
+    running = db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE status='running' AND lease_expires_at > now()")["n"]
+    stop = db.one("SELECT value FROM system_controls WHERE key='emergency_stop'")
+    last = row["updated_at"] if row else None
+    minutes = int((now - last).total_seconds() // 60) if last else None
+    return {"last": last, "minutes": minutes, "running": running, "error": (row["value"] or {}).get("error") if row else None,
+            "alive": running > 0 or (minutes is not None and minutes <= ALIVE_MINUTES),
+            "stopped": bool(stop and (stop["value"] or {}).get("active"))}
+
+
+def queue_info(db: Database) -> Queue:
+    rows = db.all("SELECT t.id FROM engine_research_tasks t JOIN engine_research_campaigns k ON k.id=t.campaign_id "
+                  "WHERE t.status='queued' AND k.status='running' ORDER BY t.created_at, t.id")
+    typical = {r["kind"]: float(r["secs"]) for r in db.all(
+        "SELECT kind, percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM finished_at - started_at)) AS secs "
+        "FROM engine_research_tasks WHERE status='completed' AND finished_at > now() - interval '14 days' "
+        "AND started_at IS NOT NULL GROUP BY kind")}
+    return Queue({str(r["id"]): n for n, r in enumerate(rows)}, typical, worker_status(db))
 
 
 @dataclass
@@ -53,20 +106,60 @@ class CompanyStatus:
     def at_budget(self) -> bool:
         return self.cost_usd >= self.budget_usd > 0
 
+    @property
+    def finished(self) -> bool:
+        """Nothing more will happen without the operator: every step done, or one stopped or waiting for them."""
+        return self.current.status in ("waiting", "stopped") or all(s.status == "done" for s in self.steps)
 
-def _task_step(step: Step, task: dict | None, done_detail: str = "") -> bool:
+    @property
+    def running(self) -> bool:
+        return any(s.status == "working" and s.detail.startswith("running") for s in self.steps)
+
+    @property
+    def done_steps(self) -> int:
+        return sum(1 for s in self.steps if s.status == "done")
+
+    @property
+    def next_for_you(self) -> str:
+        st = self.current
+        if st.status in ("waiting", "stopped"):
+            return st.action or NOTHING
+        return "Nothing. Every step is done." if st.status == "done" else NOTHING
+
+
+def _task_step(step: Step, task: dict | None, done_detail: str = "", q: Queue | None = None) -> bool:
     """Fill a step from its task. True when the task completed."""
     if task is None:
         return False
     if task["status"] in ("queued", "running"):
-        step.status, step.detail = "working", "queued" if task["status"] == "queued" else "running now"
+        step.status, step.detail = "working", _working(task, q)
         return False
     if task["status"] == "completed":
         step.status, step.detail = "done", done_detail
         return True
     step.status = "stopped"
     step.detail = STOPPED.get(task["status"], task["status"]) + (f": {task['last_error'][:160]}" if task["last_error"] else "")
+    step.action = ACTIONS.get(task["status"], NOTHING)
     return False
+
+
+def _working(task: dict, q: Queue | None, now: dt.datetime | None = None) -> str:
+    if q is None:
+        return "in line" if task["status"] == "queued" else "running now"
+    typical = q.typical.get(task["kind"])
+    usual = f"; this usually takes about {max(1, round(typical / 60))} min" if typical else ""
+    if task["status"] == "running":
+        now = now or dt.datetime.now(dt.timezone.utc)
+        mins = int((now - (task["started_at"] or now)).total_seconds() // 60)
+        return f"running now, for {mins} min{usual}" if mins else f"running now, just started{usual}"
+    ahead = q.ahead.get(str(task["id"]))
+    if ahead is None:
+        return "in line, but this list is paused, so it will not start"
+    if not q.worker["alive"]:
+        return f"in line ({ahead} ahead), but no worker is running, so it will not start"
+    wait = q.wait_minutes(ahead)
+    return ("next in line" if ahead == 0 else f"in line, {ahead} task{'' if ahead == 1 else 's'} ahead") + \
+        (f"; starts in about {wait} min" if wait and ahead else "")
 
 
 def _pick_opportunity(opps: list[dict], drafts: dict[str, dict]) -> dict | None:
@@ -91,15 +184,17 @@ def channel_label(linkedin: dict | None, buyer: dict | None) -> str:
     return "Email"
 
 
-def statuses(db: Database, campaign_id: str, company_id: str | None = None) -> list[CompanyStatus]:
-    """Every company of the campaign (or one), in the order they were added."""
+def statuses(db: Database, campaign_id: str, company_id: str | None = None,
+             company_ids: list[str] | None = None) -> list[CompanyStatus]:
+    """Every company of the campaign (or one, or some), in the list's order (D-071), else the order they were added."""
     camp = db.one("SELECT company_budget_usd FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
     if camp is None:
         return []
-    companies = db.all("SELECT co.* FROM engine_campaign_companies cc "
-                       "JOIN engine_companies co ON co.id=cc.company_id WHERE cc.campaign_id=%s "
-                       "AND (%s::uuid IS NULL OR co.id=%s::uuid) ORDER BY co.created_at, co.name",
-                       (campaign_id, company_id, company_id))
+    ids = company_ids if company_ids is not None else ([company_id] if company_id else None)
+    companies = db.all("SELECT co.* FROM engine_campaign_companies cc JOIN engine_companies co ON co.id=cc.company_id "
+                       "LEFT JOIN engine_company_notes n ON n.campaign_id=cc.campaign_id AND n.company_id=co.id "
+                       "WHERE cc.campaign_id=%s AND (%s::uuid[] IS NULL OR co.id = ANY(%s::uuid[])) "
+                       "ORDER BY n.position NULLS LAST, co.created_at, co.name", (campaign_id, ids, ids))
     if not companies:
         return []
     ids = [str(c["id"]) for c in companies]
@@ -115,7 +210,7 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None) -> l
     costs = {str(r["engine_company_id"]): Decimal(r["usd"]) for r in db.all(
         "SELECT engine_company_id, COALESCE(sum(amount),0) AS usd FROM budget_ledger WHERE engine_campaign_id=%s "
         "AND kind='cost_usd' AND entry='actual' AND engine_company_id IS NOT NULL GROUP BY 1", (campaign_id,))}
-    out = []
+    q, out = queue_info(db), []
     for co in companies:
         cid = str(co["id"])
         t = {}
@@ -123,7 +218,7 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None) -> l
             t.setdefault(task["kind"], task)                               # newest task of each kind
         opp = _pick_opportunity(opps.get(cid, []), drafts)
         out.append(_status(db, co, notes.get(cid), t, opps.get(cid, []), opp, drafts.get(str(opp["id"])) if opp else None,
-                           assess.get(cid), costs.get(cid, Decimal("0")), Decimal(camp["company_budget_usd"]), campaign_id))
+                           assess.get(cid), costs.get(cid, Decimal("0")), Decimal(camp["company_budget_usd"]), campaign_id, q))
     return out
 
 
@@ -135,7 +230,8 @@ def _group(rows: list[dict], key: str) -> dict[str, list[dict]]:
 
 
 def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps: list[dict], opp: dict | None,
-            draft: dict | None, assessment: dict | None, cost: Decimal, budget: Decimal, campaign_id: str) -> CompanyStatus:
+            draft: dict | None, assessment: dict | None, cost: Decimal, budget: Decimal, campaign_id: str,
+            q: Queue | None = None) -> CompanyStatus:
     from dentrebair.engine.uploads import uploaded_contacts
     contacts = uploaded_contacts(db, campaign_id, str(co["id"])) if note else []
     added = Step("Added", "done", "from your upload" if note else "found by a Maps search or import")
@@ -145,43 +241,55 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
     buyer = linkedin = None
     flags: list[str] = []
 
-    if co["identity_status"] != "confirmed":
-        screened.status, screened.detail = "waiting", "may be the same business as another company; needs your review"
+    if note is not None and note.get("released_at") is None and co["identity_status"] == "confirmed":
+        screened.detail = (f"waiting its turn: number {note['position']} in your list; it starts once the companies "
+                           "before it have their drafts ready or are left out")
+    elif co["identity_status"] != "confirmed":
+        screened.status = "waiting"
+        screened.detail = co["identity_note"] or "may be the same business as another company"
+        screened.action = "Say whether it is the same business as the one named: use the buttons on this company's page."
+    elif co["state"] == "rejected" and co["termination_reason"] == "duplicate":
+        screened.status, screened.detail, screened.action = "stopped", "you marked it as the same business as another", NOTHING
     elif _task_step(screened, t.get("screen"),
-                    f"score {assessment['score']}" if assessment and assessment["score"] is not None else "screened"):
+                    f"score {assessment['score']}" if assessment and assessment["score"] is not None else "screened", q):
         if co["state"] in ("rejected", "monitor") and not t.get("research"):
             screened.status = "stopped"
             screened.detail = f"{co['state']}: {(co['termination_reason'] or (assessment or {}).get('route') or '').replace('_', ' ')}"
+            screened.action = "Nothing: screening found it is not worth researching now."
     elif t.get("screen") is None and co["state"] != "new":
         screened.status, screened.detail = "done", f"already {co['state']} in an earlier campaign"
 
-    if _task_step(researched, t.get("research"), f"{len(opps)} opportunit{'y' if len(opps) == 1 else 'ies'} found"):
+    if _task_step(researched, t.get("research"), f"{len(opps)} opportunit{'y' if len(opps) == 1 else 'ies'} found", q):
         if not opps:
             researched.status, researched.detail = "stopped", "research found no opportunity worth pursuing"
+            researched.action = "Nothing: there is no opportunity to write to them about."
 
-    if opp is not None and _task_step(verified, t.get("verify"), opp["title"]):
+    if opp is not None and _task_step(verified, t.get("verify"), opp["title"], q):
         verified.detail = f"{opp['title']}: {(opp['verdict'] or 'no verdict').replace('_', ' ')}"
         if opp["verdict"] in ("insufficient_evidence", "contradicted") and not t.get("solution"):
             verified.status = "stopped"
+            verified.action = "Nothing: the evidence was not strong enough to write to them about it."
     elif opp is not None and verified.status == "todo" and opp["verdict"]:
         verified.status, verified.detail = "done", f"{opp['title']}: {opp['verdict'].replace('_', ' ')}"
 
     if opp is not None:
         buyer = db.one("SELECT ct.*, oc.selection_reason, oc.fit FROM engine_opportunity_contacts oc "
                        "JOIN engine_contacts ct ON ct.id=oc.contact_id WHERE oc.opportunity_id=%s AND oc.is_buyer", (opp["id"],))
-        if _task_step(contact, t.get("buyer")):
+        if _task_step(contact, t.get("buyer"), "", q):
             if buyer:
                 origin = "from your upload" if buyer["anchor"] == "operator_upload" else "found on the web"
                 contact.detail = f"{buyer['full_name']}, {buyer['role']} ({origin})"
             else:
                 contact.status, contact.detail = "stopped", "nobody suitable found at the company"
+                contact.action = "Add the company again in a new list with a contact's name and title."
 
     if buyer is not None:
         linkedin = db.one("SELECT * FROM engine_linkedin_outreach WHERE opportunity_id=%s ORDER BY created_at DESC LIMIT 1",
                           (opp["id"],))
         label = channel_label(linkedin, buyer)
         if label == "Checking LinkedIn":
-            channel.status, channel.detail = "working", linkedin["reason"] or "checking whether they are on LinkedIn"
+            channel.status = "working"
+            channel.detail = (linkedin["reason"] or "checking whether they are on LinkedIn") + "; the LinkedIn step runs once an hour"
         else:
             channel.status = "done"
             channel.detail = label + (f": {linkedin['reason']}" if linkedin and linkedin["reason"] else "")
@@ -190,18 +298,24 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
 
     if draft is not None:
         drafted.status = "done" if draft["status"] != "rejected" else "stopped"
+        drafted.action = NOTHING if draft["status"] == "rejected" else ""
         drafted.detail = ("you rejected this prospect" if draft["status"] == "rejected" else
                           ("LinkedIn note, first message and email" if draft["linkedin_note"] else "email") + " written"
                           + ("; the email fails a check" if draft["status"] == "blocked" else ""))
     elif buyer is not None:
-        _task_step(drafted, t.get("draft"), "")
+        _task_step(drafted, t.get("draft"), "", q)
 
     li_sent = LINKEDIN_SENT.get(linkedin["state"]) if linkedin else None
     if draft is not None and (draft["status"] == "sent" or li_sent):
         email_sent = draft["status"] == "sent" and not (linkedin and linkedin["state"] == "emailed")
         sent.status, sent.detail = "done", "; ".join(x for x in (li_sent, "email sent" if email_sent else None) if x)
     elif draft is not None and draft["status"] in ("ready", "approved", "blocked"):
-        sent.status, sent.detail = "waiting", "your review: open the drafts and press Send"
+        sent.status, sent.detail = "waiting", "your review"
+        sent.action = ("Open the drafts: the email fails a check, so edit it, then press Send." if draft["status"] == "blocked"
+                       else "Open the drafts, read them and press Send.")
+    for before, step in zip(steps, steps[1:]):
+        if step.status == "todo" and before.status in ("todo", "working"):
+            step.detail = f"starts by itself after {before.name.lower()}"
 
     if cost >= budget > 0:
         flags.append(f"Budget reached (${cost:.2f} of ${budget:.2f})")

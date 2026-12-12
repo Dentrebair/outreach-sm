@@ -9,14 +9,27 @@
 <span class="badge">{{ s.channel }}</span>{% for f in s.flags %}<span class="badge b-warn">{{ f }}</span>{% endfor %}</p></div>
 {% if s.draft %}<div class="actions"><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></div>{% endif %}</header>
 
+{% include "_worker.html" %}
 <div class="company-grid">
-<section aria-labelledby="pipe-head"><h2 id="pipe-head">Pipeline</h2>
+<section aria-labelledby="pipe-head"{% if not s.finished %} data-refresh="30"{% endif %}><h2 id="pipe-head">Pipeline</h2>
+<p class="note">{{ s.done_steps }} of {{ s.steps|length }} steps done. Each step starts by itself when the one before it finishes.</p>
+<progress max="{{ s.steps|length }}" value="{{ s.done_steps }}" aria-label="Steps done">{{ s.done_steps }} of {{ s.steps|length }}</progress>
 <ol class="pipeline">{% for st in s.steps %}
 <li class="step-{{ st.status }}"><span class="step-name">{{ st.name }}</span>
-<span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail }}</span>{% endif %}</li>{% endfor %}
+<span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail }}</span>{% endif %}
+{% if st.action and st.status in ('waiting', 'stopped') %}<span class="step-detail step-action">{{ st.action }}</span>{% endif %}</li>{% endfor %}
 </ol></section>
 
 <div class="company-side">
+<section aria-labelledby="you-head" class="well"><h2 id="you-head">What you need to do</h2>
+<p>{% if not s.finished and (worker.stopped or not worker.alive) %}Nothing on this company, but nothing moves until the worker runs: see the notice above.{% else %}{{ s.next_for_you }}{% endif %}</p>
+{% if s.current.status == 'waiting' and s.company.identity_status != 'confirmed' %}
+<form method="post" action="/engine/companies/{{ s.company.id }}/identity" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="campaign" value="{{ cid }}">
+<button name="decision" value="different">A different business: research it</button>
+<button name="decision" value="same" class="secondary">The same business: leave it out</button></form>{% endif %}
+{% if s.draft and s.current.name == 'Sent' and s.current.status == 'waiting' %}<p><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></p>{% endif %}
+</section>
 {% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">Your note</h2>
 {% if s.note.challenge %}<p>{{ s.note.challenge }}</p>
 <dl class="meta">{% if s.note.challenge_url %}<dt>Seen at</dt><dd><a href="{{ s.note.challenge_url }}" rel="noopener" target="_blank">{{ s.note.challenge_url|truncate(60) }}</a></dd>{% endif %}

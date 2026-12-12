@@ -60,8 +60,10 @@ def test_rows_with_the_same_website_are_one_company_with_up_to_four_contacts():
 
 
 def test_missing_required_columns_import_nothing():
-    with pytest.raises(uploads.UploadError, match="missing: Website, Country"):
-        uploads.parse("list.csv", b"Company,City\nAlpha Fixture,Dubai\n")
+    with pytest.raises(uploads.UploadError, match="needs a Company column"):            # D-070: only Company is required
+        uploads.parse("list.csv", b"Name of firm,City\nAlpha Fixture,Dubai\n")
+    no_site = uploads.parse("list.csv", b"Company,City\nAlpha Fixture,Dubai\n")
+    assert no_site.companies == [] and "no website" in no_site.rejected[0][1]
     with pytest.raises(uploads.UploadError, match=".xlsx or .csv"):
         uploads.parse("list.pdf", b"x")
 
@@ -72,10 +74,10 @@ def test_bad_values_are_reported_row_by_row_and_good_parts_kept():
         "Alpha Fixture,alpha-fixture.example,AE,,,,,Lina Fixture,CFO,https://example.com/lina,not-an-address,+971 4 000",
         "Alpha Fixture,alpha-fixture.example,AE,,,,,Lina Fixture,CFO,,,",                     # listed twice
         "Gamma Fixture,,AE,,,,,,,,,",                                                         # no website
-        "Delta Fixture,delta-fixture.example,Atlantis,,,,,,,,,",                              # unknown country
+        "Delta Fixture,delta-fixture.example,Atlantis,,,,,,,,,",                              # unknown country: kept, left blank
         "Omega Fixture,omega-fixture.example,IN,,Slow invoicing,ftp://x,someday,Ravi Fixture,Partner,linkedin.com/in/ravi-fixture,ravi@omega-fixture.example,"))
-    alpha, omega = p.companies
-    assert alpha.country == "AE" and [c.name for c in alpha.contacts] == ["Lina Fixture"]
+    alpha, delta, omega = p.companies                                       # D-070: only the name is required
+    assert alpha.country == "AE" and [c.name for c in alpha.contacts] == ["Lina Fixture"] and delta.country is None
     lina = alpha.contacts[0]
     assert (lina.linkedin, lina.email, lina.phone) == (None, None, "+971 4 000")
     ravi = omega.contacts[0]
@@ -86,7 +88,8 @@ def test_bad_values_are_reported_row_by_row_and_good_parts_kept():
         reasons[line] = reasons.get(line, "") + why + " | "
     assert "is not an address" in reasons[3]
     assert "a contact needs a name" in reasons[2] and "not a profile link" in reasons[3] and "listed twice" in reasons[4]
-    assert "needs the company's website" in reasons[5] and "'Atlantis'" in reasons[6]
+    assert "no website, so it cannot be researched" in reasons[5] and 6 not in reasons
+    assert any("'Atlantis'" in w and "left blank" in w for w in p.warnings)
     assert any("not a web address" in w for w in p.warnings) and any("not understood" in w for w in p.warnings)
 
 
@@ -197,8 +200,8 @@ def add_upload(db, cid, co, *contacts, challenge=None):
     with db.tx() as c:
         uid = str(c.execute("INSERT INTO engine_uploads(campaign_id, filename, rows, report, created_by) "
                             "VALUES (%s,'list.csv',1,%s,'test') RETURNING id", (cid, J({}))).fetchone()["id"])
-        c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge) VALUES (%s,%s,%s,%s)",
-                  (cid, co, uid, challenge))
+        c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, position, released_at) "
+                  "VALUES (%s,%s,%s,%s,1,now())", (cid, co, uid, challenge))
         for pos, ct in enumerate(contacts, start=1):
             uploads._store_contact(c, co, uid, pos, ct, True)
 
@@ -357,3 +360,68 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
                       files={"file": ("list.csv", b"Company,City\nAlpha,Dubai\n", "text/csv")})
     assert bad.status_code == 400 and "Nothing was imported." in bad.text
     assert client.post("/engine/upload", data={"csrf": client.csrf, "company_usd": "9"}, files=files).status_code == 400
+
+
+# ================================================================ batches (D-071)
+def many(n: int) -> bytes:
+    return csv_bytes(*(f"Co{i:02d} Fixture,co{i:02d}-fixture.example,AE,,,,,,,,," for i in range(1, n + 1)))
+
+
+def screened(db, cid):
+    return [r["name"] for r in db.all("SELECT co.name FROM engine_research_tasks t JOIN engine_companies co ON co.id=t.company_id "
+                                      "WHERE t.campaign_id=%s AND t.kind='screen' ORDER BY co.name", (cid,))]
+
+
+def settle(db, cid, names):
+    """Stand-in for the pipeline: these companies end (screening rejected them), so they are finished on the board."""
+    db.run("UPDATE engine_research_tasks t SET status='completed', termination_reason='completed', finished_at=now(), started_at=now() FROM engine_companies co "
+           "WHERE co.id=t.company_id AND t.campaign_id=%s AND co.name = ANY(%s)", (cid, names))
+    db.run("UPDATE engine_companies SET state='rejected', termination_reason='deprioritised' WHERE name = ANY(%s)", (names,))
+
+
+def test_a_list_is_worked_on_ten_companies_at_a_time_in_its_order(db, cfg_engine):
+    res = upload(db, cfg_engine, many(23))
+    cid = res.campaign_id
+    first = [f"Co{i:02d} Fixture" for i in range(1, 11)]
+    assert screened(db, cid) == first                                             # only the first 10 start
+    b = uploads.batches(db, cfg_engine, cid)
+    assert (b.count, b.current, b.waiting) == (3, 1, 13)
+    later = board.statuses(db, cid)[10]
+    assert later.company["name"] == "Co11 Fixture" and later.current.name == "Screened"
+    assert "number 11 in your list" in later.current.detail and later.current.status == "todo"
+
+    settle(db, cid, first[:9])
+    assert uploads.release_next(db, cfg_engine, cid) == [] and len(screened(db, cid)) == 10   # one still at work
+    settle(db, cid, first[9:])
+    assert len(uploads.release_next(db, cfg_engine, cid)) == 10
+    assert screened(db, cid)[10:] == [f"Co{i:02d} Fixture" for i in range(11, 21)]
+    assert uploads.batches(db, cfg_engine, cid).current == 2
+
+
+def test_a_paused_list_lets_no_batch_in_and_settings_change_the_size(db, cfg_engine):
+    cfg = cfg_engine.model_copy(update={"budgets": cfg_engine.budgets.model_copy(update={"upload_batch_size": 2})})
+    res = upload(db, cfg, many(5))
+    assert len(screened(db, res.campaign_id)) == 2
+    settle(db, res.campaign_id, ["Co01 Fixture", "Co02 Fixture"])
+    db.run("UPDATE engine_research_campaigns SET status='paused' WHERE id=%s", (res.campaign_id,))
+    assert uploads.release_next(db, cfg, res.campaign_id) == []
+    db.run("UPDATE engine_research_campaigns SET status='running' WHERE id=%s", (res.campaign_id,))
+    assert len(uploads.release_next(db, cfg, res.campaign_id)) == 2
+
+
+def test_the_next_batch_starts_when_you_press_the_button(db, policy, cfg_engine):
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    res = upload(db, cfg_engine, many(12))
+    cid = res.campaign_id
+    form = client.get("/engine/upload")
+    client.csrf = form.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    page = client.get(f"/engine?campaign={cid}")
+    assert "Batch 1 of 2" in page.text and "Start the next 2 once these all have drafts ready" in page.text
+    assert client.post(f"/engine/campaigns/{cid}/next-batch", data={"csrf": client.csrf}).status_code == 409
+    settle(db, cid, [f"Co{i:02d} Fixture" for i in range(1, 11)])
+    assert len(screened(db, cid)) == 10                                            # nothing starts by itself
+    page = client.get(f"/engine?campaign={cid}")
+    assert 'action="/engine/campaigns/' in page.text and ">Start the next 2</button>" in page.text
+    r = client.post(f"/engine/campaigns/{cid}/next-batch", data={"csrf": client.csrf}, follow_redirects=False)
+    assert r.status_code == 303 and len(screened(db, cid)) == 12
+    assert db.one("SELECT actor FROM audit_log WHERE action='engine:batch_released' ORDER BY id DESC LIMIT 1")["actor"] != "engine:batches"

@@ -1,0 +1,146 @@
+"""D-070: where each task stands in the queue, whether a worker is taking work, what the operator has to do, the
+list's progress bar, and settling a 'may be the same business' flag. Companies are synthetic fixtures; DNS is a fake.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dentrebair import cli
+from dentrebair.api.app import create_app
+from dentrebair.engine import board
+from dentrebair.engine.config import EngineConfig
+from dentrebair.persistence.db import J
+from tests.conftest import make_settings
+from tests.helpers import make_rt
+from tests.test_engine_uploads import csv_bytes, upload
+
+pytestmark = pytest.mark.critical
+
+ROWS = ("Alpha Fixture,alpha-fixture.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,,",
+        "Beta Fixture,beta-fixture.example,,,,,,,,,",
+        "Gamma Fixture,gamma-fixture.example,IN,,,,,,,,")
+
+
+def beat(db, minutes_ago: int) -> None:
+    db.run("INSERT INTO system_controls(key, value, updated_by, updated_at) VALUES ('worker_heartbeat', %s, 'test', "
+           "now() - make_interval(mins => %s)) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at",
+           (J({"error": None}), minutes_ago))
+
+
+def screened_step(db, cid, name):
+    return next(s for s in board.statuses(db, cid) if s.company["name"] == name).steps[1]
+
+
+def test_queued_steps_say_where_they_stand_and_why_they_may_not_start(db):
+    cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
+    assert "no worker is running" in screened_step(db, cid, "Alpha Fixture").detail      # nothing has ever run
+    beat(db, 1)
+    assert screened_step(db, cid, "Alpha Fixture").detail == "next in line"
+    assert screened_step(db, cid, "Gamma Fixture").detail.startswith("in line, 2 tasks ahead")
+    db.run("UPDATE engine_research_tasks SET status='running', attempts=1, lease_owner='w', started_at=now() - interval '3 minutes', "
+           "lease_expires_at=now() + interval '5 minutes' WHERE company_id=(SELECT id FROM engine_companies WHERE name='Alpha Fixture')")
+    assert screened_step(db, cid, "Alpha Fixture").detail.startswith("running now, for 3 min")
+    assert screened_step(db, cid, "Beta Fixture").detail == "next in line"
+    s = next(x for x in board.statuses(db, cid) if x.company["name"] == "Beta Fixture")
+    assert s.next_for_you.startswith("Nothing") and not s.finished and s.steps[2].detail == "starts by itself after screened"
+    db.run("UPDATE engine_research_campaigns SET status='paused' WHERE id=%s", (cid,))
+    assert "this list is paused" in screened_step(db, cid, "Gamma Fixture").detail
+
+
+def test_worker_status_from_the_heartbeat_or_a_running_task(db):
+    assert board.worker_status(db)["alive"] is False and board.worker_status(db)["last"] is None
+    beat(db, 30)
+    assert board.worker_status(db)["alive"] is False and board.worker_status(db)["minutes"] == 30
+    beat(db, 2)
+    assert board.worker_status(db)["alive"] is True
+
+
+def test_each_worker_pass_records_a_heartbeat(db):
+    w = object.__new__(cli.Worker)                    # the parts a pass calls, faked; the heartbeat write is real
+    rt = SimpleNamespace(db=db, usage=None, enrichment=SimpleNamespace(asynchronous=False),
+                         repo=SimpleNamespace(emergency_stopped=lambda: False))
+    w.rt, w.discover, w.where, w.last_health = rt, False, "web", 1e18
+    w.orch = SimpleNamespace(run_campaign=lambda *a, **k: None)
+    w.ex = SimpleNamespace(send_due=lambda: [], reconcile_pending=lambda: 0)
+    w.mon = SimpleNamespace(poll=lambda: 0)
+    w.engine = SimpleNamespace(tick=lambda: ["engine task t1 completed"])
+    orig = cli.attestation_due
+    cli.attestation_due = lambda rt: False
+    try:
+        w.tick()
+    finally:
+        cli.attestation_due = orig
+    row = db.one("SELECT value, updated_by FROM system_controls WHERE key='worker_heartbeat'")
+    assert row["updated_by"] == "web" and row["value"]["tasks"] == 1 and row["value"]["error"] is None
+    assert board.worker_status(db)["alive"] is True
+
+
+def test_a_possible_duplicate_waits_for_the_operator_who_settles_it(db, policy):
+    cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS[:2])).campaign_id
+    co = db.one("SELECT id FROM engine_companies WHERE name='Beta Fixture'")["id"]
+    db.run("DELETE FROM engine_research_tasks WHERE company_id=%s", (co,))
+    db.run("UPDATE engine_companies SET identity_status='needs_review', identity_note='may be the same business as Beta Ltd' "
+           "WHERE id=%s", (co,))
+    s = next(x for x in board.statuses(db, cid) if str(x.company["id"]) == str(co))
+    assert s.current.status == "waiting" and s.finished and "buttons" in s.next_for_you
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    page = client.get(f"/engine/companies/{co}?campaign={cid}")
+    assert "What you need to do" in page.text and "A different business: research it" in page.text
+    token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    r = client.post(f"/engine/companies/{co}/identity", data={"csrf": token, "campaign": cid, "decision": "different"},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    assert db.one("SELECT identity_status FROM engine_companies WHERE id=%s", (co,))["identity_status"] == "confirmed"
+    assert db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (co,))["n"] == 1
+    assert client.post(f"/engine/companies/{co}/identity", data={"csrf": token, "campaign": cid, "decision": "same"}).status_code == 409
+
+
+def test_the_same_business_is_left_out(db, policy):
+    cid = upload(db, EngineConfig.load(), csv_bytes(ROWS[1])).campaign_id
+    co = db.one("SELECT id FROM engine_companies WHERE name='Beta Fixture'")["id"]
+    db.run("UPDATE engine_companies SET identity_status='needs_review' WHERE id=%s", (co,))
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    token = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    client.post(f"/engine/companies/{co}/identity", data={"csrf": token, "campaign": cid, "decision": "same"})
+    row = db.one("SELECT state, termination_reason FROM engine_companies WHERE id=%s", (co,))
+    assert (row["state"], row["termination_reason"]) == ("rejected", "duplicate")
+    assert screened_step(db, cid, "Beta Fixture").status == "stopped"
+
+
+def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy):
+    cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    home = client.get(f"/engine?campaign={cid}")
+    assert "Nothing is taking work from the queue." in home.text and "The worker has never run here." in home.text
+    assert "0 of 3 companies finished" in home.text and '<progress max="3" value="0"' in home.text
+    assert "For you" in home.text and "Nothing moves until the worker runs" in home.text and 'data-refresh="30"' in home.text
+    beat(db, 0)
+    db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed', finished_at=now(), "
+           "started_at=now() WHERE campaign_id=%s", (cid,))
+    db.run("UPDATE engine_research_tasks SET status='stopped_budget', termination_reason='company_budget_exhausted' WHERE campaign_id=%s",
+           (cid,))
+    home = client.get(f"/engine?campaign={cid}")
+    assert "companies finished" not in home.text and "last took work just now" in home.text
+    assert "a larger budget per company" in home.text
+    page = client.get(f"/engine/companies/{db.one('SELECT id FROM engine_companies WHERE name=%s', ('Alpha Fixture',))['id']}"
+                      f"?campaign={cid}")
+    assert "1 of 8 steps done" in page.text and "a larger budget per company" in page.text
+
+
+def test_country_is_optional_and_a_missing_website_is_flagged_once():
+    from dentrebair.engine import uploads
+    p = uploads.parse("list.csv", csv_bytes("Beta Fixture,beta-fixture.example,,,,,,,,,",
+                                            "Zeta Fixture,,,,,,,Ann Fixture,CEO,,,", "Zeta Fixture,,,,,,,Bo Fixture,CFO,,,"))
+    assert [(c.name, c.country) for c in p.companies] == [("Beta Fixture", None)]
+    assert [why for _, why in p.rejected] == ["Zeta Fixture: no website, so it cannot be researched; add its website and add it again"]
+
+
+def test_serve_can_run_the_worker_in_the_same_process(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "cmd_serve", lambda a: seen.update(vars(a)))
+    cli.main(["serve", "--host", "0.0.0.0", "--with-worker"])
+    assert seen["with_worker"] is True and seen["interval"] == 120
+    assert (cli.ROOT / "Dockerfile").read_text().count('"--with-worker"') == 1
