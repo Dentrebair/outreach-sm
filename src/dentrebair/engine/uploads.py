@@ -200,7 +200,8 @@ def parse(filename: str, data: bytes) -> Parsed:
             rejected.append((line, f"{name}: needs the company's website"))
             continue
         if not country:
-            rejected.append((line, f"{name}: country {v.get('country')!r} is not a two-letter code or a known name"))
+            rejected.append((line, f"{name}: country {v.get('country')!r} is not a two-letter code or a known name"
+                             if v.get("country") else f"{name}: needs the company's country"))
             continue
         co = companies.get(domain)
         if co is None:
@@ -265,8 +266,9 @@ class UploadResult:
 
 def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes, campaign_name: str | None,
                   company_usd: Decimal | None, actor: str, resolve: Callable[[str], bool] = domain_resolves,
-                  is_mock: bool = False) -> UploadResult:
-    """Make the upload's campaign and its companies, notes and contacts; queue screening for each new company."""
+                  is_mock: bool = False, campaign_id: str | None = None) -> UploadResult:
+    """Make the upload's campaign and its companies, notes and contacts; queue screening for each new company.
+    `campaign_id`: a pasted list's campaign, made when the text was read (D-069); it is used instead of a new one."""
     parsed = parse(filename, data)
     rejected = list(parsed.rejected)
     companies = []
@@ -278,8 +280,14 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
     if not companies:
         raise UploadError("no company in the file could be imported", sorted(rejected))
     per = company_usd if company_usd is not None else cfg.budgets.upload_company_usd
-    name = (campaign_name or "").strip()[:120] or f"Upload {filename[:60]} {dt.date.today().isoformat()}"
-    cid = create_campaign(db, name, cfg, actor=actor, config={"upload": True, "filename": filename[:200]})
+    name = (campaign_name or "").strip()[:120]
+    if campaign_id:
+        cid = campaign_id
+        db.run("UPDATE engine_research_campaigns SET name=COALESCE(%s, name), config=config - 'pending', updated_at=now() "
+               "WHERE id=%s", (name or None, cid))
+    else:
+        cid = create_campaign(db, name or f"Upload {filename[:60]} {dt.date.today().isoformat()}", cfg, actor=actor,
+                              config={"upload": True, "filename": filename[:200]})
     reserve = min(cfg.budgets.company_reserve_usd, (per / 3).quantize(Decimal("0.01")))
     db.run("UPDATE engine_research_campaigns SET company_budget_usd=%s, company_reserve_usd=%s, budget_usd=%s WHERE id=%s",
            (per, reserve, per * len(companies), cid))

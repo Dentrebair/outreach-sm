@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}Campaigns{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Campaigns</h1></div>
-<div class="actions"><a class="btn" href="/campaigns/new">New campaign</a></div></header>
+<div class="actions"><a class="btn" href="/engine/upload">Add companies</a></div></header>
 
 <dl class="stats">
   <div class="stat"><dt>Messages that need review</dt><dd class="stat-value">{{ pending }}</dd><dd><a href="/outreach?status=APPROVAL_REQUIRED">Open approvals</a></dd></div>
@@ -13,6 +13,6 @@
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Mode</th><th class="num">Prospects</th><th class="num">Awaiting approval</th><th>Created</th></tr></thead><tbody>
 {% for c in campaigns %}<tr><td><a href="/campaigns/{{ c.id }}">{{ c.name }}</a></td><td>{{ state(c.status) }}</td><td>{{ state(c.mode) }}</td>
 <td class="num">{{ c.prospects }}</td><td class="num">{{ c.awaiting }}</td><td class="nowrap">{{ (c.created_at|day) }}</td></tr>
-{% else %}<tr><td colspan="6" class="empty">No campaigns yet. <a href="/campaigns/new">Create the first one</a> to start researching companies.</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<tr><td colspan="6" class="empty">No campaigns yet. <a href="/engine/upload">Add companies</a> to start researching.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 {% endblock %}

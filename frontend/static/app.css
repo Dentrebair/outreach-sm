@@ -498,7 +498,14 @@ main:focus { outline: none; }
 .pipeline .step-stopped .step-status, .pipeline .step-waiting .step-status { color: var(--color-warn); }
 .pipeline .step-todo .step-name { color: var(--color-muted); font-weight: 500; }
 .cost-figure { font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
-@media (max-width: 56rem) { .company-grid { grid-template-columns: minmax(0, 1fr); } }
+/* D-069: the paste box beside its hint */
+.paste-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-xl); align-items: start; margin-top: var(--space-lg); }
+.paste-grid textarea { min-height: 22rem; }
+.paste-hint h2 { margin: 0; }
+.paste-grid .field > p { margin-top: var(--space-md); }
+.plain { list-style: none; margin: 0; padding: 0; }
+.plain > li + li { margin-top: var(--space-xs); }
+@media (max-width: 56rem) { .company-grid, .paste-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 40rem) {
   .part-body { grid-template-columns: minmax(0, 1fr); }
   .rail { order: -1; top: 0; flex-direction: row; justify-content: flex-end; padding-block: var(--space-xs); background: var(--color-paper); }

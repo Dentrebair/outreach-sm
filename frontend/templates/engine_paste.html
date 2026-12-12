@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block title %}Check the list{% endblock %}
+{% block content %}
+<header class="page-head"><div><p class="crumb"><a href="/engine">Ranked opportunities</a><a href="/engine/upload">Add companies</a></p>
+<h1>Check what was read</h1>
+<p class="page-sub">{{ p.companies|length }} compan{{ 'y' if p.companies|length == 1 else 'ies' }} ready to research. Reading the text cost ${{ '%.3f' % p.cost_usd }}. Nothing has started yet.</p></div></header>
+
+{% if error %}<div class="banner warn" role="alert"><p><b>Nothing was started.</b> {{ error }}</p></div>{% endif %}
+
+{% if p.problems %}<div class="banner warn" role="status"><h2>Left out or needs a fix</h2>
+<ul class="points">{% for why in p.problems %}<li>{{ why }}</li>{% endfor %}</ul>
+<p class="note">Add what's missing to the text below and read it again.</p></div>{% endif %}
+
+{% if p.companies %}
+<div class="table-scroll"><table><thead><tr><th>Company</th><th>Where</th><th>Challenge</th><th>Contacts</th></tr></thead><tbody>
+{% for co in p.companies %}<tr>
+<td>{{ co.name }}<span class="sub">{{ co.domain }}</span></td>
+<td>{{ [co.city, co.country]|select|join(', ') }}</td>
+<td>{% if co.challenge %}{{ co.challenge }}{% if co.challenge_url or co.challenge_date %}<span class="sub">{% if co.challenge_url %}<a href="{{ co.challenge_url }}" target="_blank" rel="noopener noreferrer">Source</a>{% endif %}{% if co.challenge_url and co.challenge_date %}, {% endif %}{% if co.challenge_date %}{{ co.challenge_date.strftime('%-d %b %Y') }}{% endif %}</span>{% endif %}{% else %}<span class="muted">None given: research looks for one</span>{% endif %}</td>
+<td>{% if co.contacts %}<ul class="plain">{% for ct in co.contacts %}<li>{{ ct.name }}{% if ct.title %}, {{ ct.title }}{% endif %}
+<span class="sub">{{ [('LinkedIn' if ct.linkedin), ct.email, ct.phone]|select|join(', ') or 'Name only' }}</span></li>{% endfor %}</ul>
+{% else %}<span class="muted">None given: one is found for you</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+
+<form method="post" action="/engine/paste/{{ cid }}/start" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="fields">
+<div class="field"><label for="s-name">Campaign name</label><input id="s-name" type="text" name="name" maxlength="120" value="{{ p.campaign.name }}"></div>
+<div class="field"><label for="s-budget">Budget per company (USD)</label><input id="s-budget" type="number" name="company_usd" min="0.10" max="2.00" step="0.01" value="{{ '%.2f' % default_usd|float }}" required aria-describedby="s-budget-note">
+<p class="note" id="s-budget-note">Research stops for a company when it reaches this. The board flags it.</p></div>
+</div>
+<p><button>Start researching</button></p></form>
+{% endif %}
+
+<section><h2>Your text</h2>
+<form method="post" action="/engine/paste" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="campaign" value="{{ cid }}">
+<div class="field"><label for="p-text" class="visually-hidden">About the companies</label>
+<textarea id="p-text" name="text" rows="12" required>{{ p.text }}</textarea></div>
+<div class="actions"><button class="secondary">Read it again</button><button class="danger" form="discard">Discard this list</button></div></form>
+<form id="discard" method="post" action="/engine/paste/{{ cid }}/discard"><input type="hidden" name="csrf" value="{{ csrf }}"></form></section>
+{% endblock %}

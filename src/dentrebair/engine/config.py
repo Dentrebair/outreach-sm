@@ -232,6 +232,13 @@ class SendingConfig(StrictModel):
     company_gap_days: int = Field(ge=0, le=365)
 
 
+class PasteConfig(StrictModel):
+    """D-069: reading companies from pasted text."""
+    model_tier: str
+    max_tokens: int = Field(ge=500)
+    max_chars: int = Field(ge=1000, le=100000)     # longer text is refused, not cut
+
+
 class EngineConfig(StrictModel):
     budgets: BudgetDefaults
     screening: ScreeningConfig
@@ -243,6 +250,7 @@ class EngineConfig(StrictModel):
     linkedin: LinkedInConfig
     outreach: OutreachConfig
     sending: SendingConfig
+    paste: PasteConfig
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)

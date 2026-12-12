@@ -111,6 +111,7 @@ class EngineRuntime:
     gateway: ProviderGateway
     handlers: dict[str, Handler]
     providers: dict[str, list[str]]
+    llm: LLMGateway | None = None        # D-069: the pasted-text reader calls it directly, not through a task
 
 
 def build_engine(db: Database, *, settings: Settings | None = None, policy: PolicyConfig | None = None, llm: LLMGateway | None = None,
@@ -190,4 +191,4 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
              "image": ["openrouter_image"] if image else [],
              "places": [x.name for x in places], "jobs": [x.name for x in jobs],
              "reviews": [x.name for x in reviews], "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
-    return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names)
+    return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names, llm=llm)

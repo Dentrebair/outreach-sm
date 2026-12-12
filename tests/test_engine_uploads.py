@@ -336,7 +336,7 @@ def test_a_company_that_reached_its_budget_is_flagged(db, outreach):
 def test_the_pages_show_the_upload_board_and_company(db, policy):
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     client.app.state.resolve = YES
-    page = client.get("/engine/upload")
+    page = client.get("/engine/upload?mode=file")                      # D-069: paste is the default view
     client.csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     assert page.status_code == 200 and 'name="company_usd"' in page.text and 'value="0.45"' in page.text
     assert client.get("/engine/upload-template.xlsx").content[:2] == b"PK"

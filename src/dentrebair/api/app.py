@@ -595,7 +595,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
-        campaigns = db.all("SELECT id, name, status, config, created_at FROM engine_research_campaigns ORDER BY created_at DESC LIMIT 50")
+        campaigns = db.all("SELECT id, name, status, config, created_at FROM engine_research_campaigns "
+                           "WHERE NOT (config ? 'pending') ORDER BY created_at DESC LIMIT 50")      # D-069: a pasted list not yet started
         cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
         if cid and not any(str(c["id"]) == cid for c in campaigns):
             _404()
@@ -614,10 +615,62 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
                       just_uploaded=bool(uploaded))
 
+    def upload_page(request: Request, *, mode: str = "paste", status: int = 200, **ctx):
+        cfg = engine_cfg()
+        base = {"default_usd": cfg.budgets.upload_company_usd, "error": None, "rejected": [], "text": "", "pending": None,
+                "columns": uploads.COLUMN_NOTES, "max_contacts": uploads.MAX_CONTACTS, "max_chars": cfg.paste.max_chars}
+        resp = render(request, "engine_upload.html", mode="file" if mode == "file" else "paste", **{**base, **ctx})
+        resp.status_code = status
+        return resp
+
     @app.get("/engine/upload", response_class=HTMLResponse)
-    def engine_upload_form(request: Request, user: str = Depends(operator)):
-        return render(request, "engine_upload.html", default_usd=engine_cfg().budgets.upload_company_usd, error=None,
-                      rejected=[], columns=uploads.COLUMN_NOTES, max_contacts=uploads.MAX_CONTACTS)
+    def engine_upload_form(request: Request, mode: str = "paste", user: str = Depends(operator)):
+        return upload_page(request, mode=mode)
+
+    @app.post("/engine/paste", dependencies=[Depends(csrf)], response_class=HTMLResponse)
+    def engine_paste(request: Request, text: str = Form(""), campaign: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        ert = engine_rt()
+        try:
+            cid = paste.read(runtime().db, ert.cfg, ert.budget, ert.llm, text=text, actor=user,
+                             campaign_id=uid(campaign) if campaign else None)
+        except paste.PasteError as exc:
+            return upload_page(request, status=400, error=str(exc), text=text, pending=exc.campaign_id or campaign or None)
+        return back(f"/engine/paste/{cid}")
+
+    @app.get("/engine/paste/{cid}", response_class=HTMLResponse)
+    def engine_paste_preview(request: Request, cid: str, user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        p = paste.preview(runtime().db, uid(cid))
+        if p is None:
+            return back(f"/engine?campaign={uid(cid)}")
+        return render(request, "engine_paste.html", p=p, cid=uid(cid), default_usd=engine_cfg().budgets.upload_company_usd,
+                      error=None)
+
+    @app.post("/engine/paste/{cid}/start", dependencies=[Depends(csrf)], response_class=HTMLResponse)
+    def engine_paste_start(request: Request, cid: str, name: str = Form(""), company_usd: Decimal = Form(...),
+                           user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        cid, db = uid(cid), runtime().db
+        p = paste.preview(db, cid) or _404()
+        if not Decimal("0.10") <= company_usd <= Decimal("2.00"):
+            raise HTTPException(400, "the budget per company must be between $0.10 and $2.00")
+        try:
+            uploads.import_upload(db, engine_cfg(), filename=paste.FILENAME, data=p.campaign["config"]["paste"]["csv"].encode(),
+                                  campaign_name=name, company_usd=company_usd, actor=user,
+                                  resolve=app.state.resolve or domain_resolves, campaign_id=cid)
+        except (uploads.UploadError, KeyError) as exc:
+            resp = render(request, "engine_paste.html", p=p, cid=cid, default_usd=company_usd,
+                          error=str(exc) if isinstance(exc, uploads.UploadError) else "nothing was read from the text yet")
+            resp.status_code = 400
+            return resp
+        return back(f"/engine?campaign={cid}&uploaded=1")
+
+    @app.post("/engine/paste/{cid}/discard", dependencies=[Depends(csrf)])
+    def engine_paste_discard(cid: str, user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        paste.discard(runtime().db, uid(cid), user)
+        return back("/engine/upload")
 
     @app.post("/engine/upload", dependencies=[Depends(csrf)], response_class=HTMLResponse)
     async def engine_upload(request: Request, file: UploadFile = File(...), name: str = Form(""),
@@ -630,10 +683,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             res = uploads.import_upload(runtime().db, cfg, filename=file.filename or "upload.xlsx", data=data, campaign_name=name,
                                         company_usd=company_usd, actor=user, resolve=app.state.resolve or domain_resolves)
         except uploads.UploadError as exc:
-            resp = render(request, "engine_upload.html", default_usd=company_usd, error=str(exc), rejected=exc.rejected,
-                          columns=uploads.COLUMN_NOTES, max_contacts=uploads.MAX_CONTACTS)
-            resp.status_code = 400
-            return resp
+            return upload_page(request, mode="file", status=400, default_usd=company_usd, error=str(exc), rejected=exc.rejected)
         return back(f"/engine?campaign={res.campaign_id}&uploaded=1")
 
     @app.get("/engine/upload-template.xlsx")

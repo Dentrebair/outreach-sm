@@ -620,6 +620,12 @@ Every test uses mock providers with synthetic data and runs in the normal suite 
 
 ## Uploaded lists (D-068)
 
+**Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
+many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
+the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or
+contacts until **Start researching**. The pending list is a draft campaign hidden from Ranked opportunities; the read
+is charged to its sourcing pool. **Upload a file** (`/engine/upload?mode=file`) is described below.
+
 Ranked opportunities → **Add companies** (`/engine/upload`, `engine/uploads.py`) takes an .xlsx or .csv, one row per
 contact; rows with the same website are one company, with up to four contacts. Headers are matched loosely (Company or
 Name, Title or Role, LinkedIn or Profile…); the template's second sheet says what goes in each column.
