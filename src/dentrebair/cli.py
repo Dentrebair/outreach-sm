@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import socket
 import subprocess
 import sys
 import time
@@ -200,11 +202,38 @@ def start_background_worker(interval: int) -> None:
 
 class EngineLoop:
     """D-065: the worker runs the new pipeline. Every tick: queued research tasks (budget-bounded, as with
-    `engine work`). Every engine.linkedin.send.poll_minutes (60): LinkedIn checks, email lookups and outreach (as with
-    `engine linkedin --loop`). The caller skips it under the emergency stop."""
+    `engine work`). Every engine.linkedin.send.poll_minutes (2, so every tick, D-080): LinkedIn checks, email lookups and
+    outreach (as with `engine linkedin --loop`). The caller skips it under the emergency stop."""
 
     def __init__(self, db, max_tasks: int = 25) -> None:
         self.db, self.max_tasks, self.rt, self.last_linkedin = db, max_tasks, None, 0.0
+
+    def _run_tasks(self, run_one) -> list[str]:
+        """D-079: up to cfg.parallel_tasks tasks at once, max_tasks in all. Claims use FOR UPDATE SKIP LOCKED and spending
+        takes a per-campaign lock, so parallel runs never share a task or overspend."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        lock, left, out = threading.Lock(), [self.max_tasks], []
+        base = f"{socket.gethostname()}:{os.getpid()}"
+
+        def lane(n: int) -> None:
+            while True:
+                with lock:
+                    if left[0] <= 0:
+                        return
+                    left[0] -= 1
+                done = run_one(self.db, self.rt.gateway, self.rt.handlers, owner=f"{base}:{n}",
+                               lease_seconds=self.rt.cfg.lease_seconds)
+                if done is None:
+                    return
+                with lock:
+                    out.append(f"engine task {done[0]} {done[1].value}")
+
+        lanes = max(1, min(self.rt.cfg.parallel_tasks, self.max_tasks))
+        with ThreadPoolExecutor(max_workers=lanes) as pool:
+            for f in [pool.submit(lane, n) for n in range(lanes)]:
+                f.result()
+        return out
 
     def tick(self, now: float | None = None) -> list[str]:
         import json
@@ -219,11 +248,7 @@ class EngineLoop:
         recovered = recover_stale(self.db, self.rt.budget)
         if recovered:
             out.append(f"engine: recovered {len(recovered)} stale task(s)")
-        for _ in range(self.max_tasks):
-            done = run_one(self.db, self.rt.gateway, self.rt.handlers, lease_seconds=self.rt.cfg.lease_seconds)
-            if done is None:
-                break
-            out.append(f"engine task {done[0]} {done[1].value}")
+        out += self._run_tasks(run_one)
         minutes = EngineConfig.load(get_policy()).linkedin.send.poll_minutes
         if now - self.last_linkedin >= minutes * 60:
             self.last_linkedin = now

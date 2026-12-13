@@ -270,9 +270,14 @@ def _verify_email(deps: BuyerDeps, db: Database, person: Person, co: dict, notes
     return {"email": r.email.lower(), "status": r.status.value, "source": "pattern", "provider": r.provider, "note": r.failure_reason}, r
 
 
+def usable(email: dict) -> bool:
+    """An address the draft may go to: confirmed by the mail server, or the one you uploaded."""
+    return email["status"] == "VALID" or email["source"] == "operator"
+
+
 def third_step(deps: BuyerDeps, person: Person, co: dict, email: dict | None, answer: Any, notes: list[str]) -> str | None:
     """D-062: the reason ReachHunt may look for this buyer, or None (with a note saying why not)."""
-    if email and (email["status"] == "VALID" or email["source"] == "operator"):
+    if email and usable(email):
         return None
     ok, why = escalation(person.email, deps.email, co["canonical_domain"], answer)
     if not ok:
@@ -283,6 +288,33 @@ def third_step(deps: BuyerDeps, person: Person, co: dict, email: dict | None, an
         return None
     notes.append(f"steps 1 and 2 failed ({why}); ReachHunt will look for the address")
     return why
+
+
+MAX_ADDRESSED = 4      # D-080: contacts per company whose addresses are looked up (the sheet holds at most 4)
+
+
+def addresses(deps: BuyerDeps, db: Database, people: list[Person], buyer_p: Person | None, co: dict,
+              notes: list[str]) -> dict[str, tuple[dict | None, str | None]]:
+    """D-080: steps 1 and 2 for every contact at once (the buyer first, at most MAX_ADDRESSED), side by side. Returns
+    {person key: (address or None, the reason ReachHunt may look, or None)}."""
+    from concurrent.futures import ThreadPoolExecutor
+    order = ([buyer_p] if buyer_p else []) + [p for p in people if buyer_p is None or person_key(p.name) != person_key(buyer_p.name)]
+    order = order[:MAX_ADDRESSED]
+
+    def one(p: Person) -> tuple[dict | None, str | None, list[str]]:
+        own: list[str] = []
+        email, answer = _verify_email(deps, db, p, co, own)
+        if co["canonical_domain"] and is_suppressed(db, email=f"x@{co['canonical_domain']}"):
+            return email, None, own                        # a suppressed domain is never looked up
+        return email, third_step(deps, p, co, email, answer, own), own
+
+    with ThreadPoolExecutor(max_workers=max(1, len(order))) as pool:
+        results = list(pool.map(one, order))
+    found: dict[str, tuple[dict | None, str | None]] = {}
+    for p, (email, lookup, own) in zip(order, results):
+        found[person_key(p.name)] = (email, lookup)
+        notes += [f"{p.name}: {n}" for n in own]
+    return found
 
 
 def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
@@ -349,10 +381,8 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
                                                           "your contacts as owning this outcome", None)
             people.append(buyer_p)
             why = f"none of your contacts clearly owns this outcome; the first one you listed: {first['full_name']}"
-        email, answer = _verify_email(deps, ctx.db, buyer_p, co, notes) if buyer_p else (None, None)
-        lookup = third_step(deps, buyer_p, co, email, answer, notes) if buyer_p else None
-        result = record(ctx, opp, co, people, buyer_p, email, notes, model, version, why, lookup=lookup,
-                        linkedin=deps.linkedin)
+        found = addresses(deps, ctx.db, people, buyer_p, co, notes)
+        result = record(ctx, opp, co, people, buyer_p, found, notes, model, version, why, linkedin=deps.linkedin)
         if deps.on_found:
             result["draft"] = deps.on_found(str(ctx.task["campaign_id"]), str(co["id"]), oid)
         return result
@@ -360,11 +390,14 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
     return {"buyer": buyer}
 
 
-def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p: Person | None, email: dict | None,
-           notes: list[str], model: str | None, version: str | None, why: str | None = None, *,
-           lookup: str | None = None, linkedin: bool = False) -> dict[str, Any]:
+def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p: Person | None,
+           found: dict[str, tuple[dict | None, str | None]], notes: list[str], model: str | None, version: str | None,
+           why: str | None = None, *, linkedin: bool = False) -> dict[str, Any]:
+    """`found`: each contact's address and ReachHunt reason (addresses()); the buyer's decides contact_pending."""
     oid = str(opp["id"])
-    pending = not (email and (email["status"] == "VALID" or email["source"] == "operator"))
+    email, lookup = found.get(person_key(buyer_p.name), (None, None)) if buyer_p else (None, None)
+    pending = not (email and usable(email))
+    queued = 0
     with ctx.db.tx() as c:
         ids: dict[str, str] = {}
         for p in people:
@@ -379,25 +412,26 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
                       "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (opportunity_id, contact_id) DO UPDATE SET fit=EXCLUDED.fit, "
                       "relevance=EXCLUDED.relevance, task_id=EXCLUDED.task_id, closeness=EXCLUDED.closeness",
                       (oid, row["id"], p.fit, p.relevance, False, ctx.task["id"], p.closeness))
+        for key, (em, reason) in found.items():
+            if em:
+                c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at, note) "
+                          "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (contact_id, email) DO UPDATE SET status=EXCLUDED.status, "
+                          "provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note",
+                          (ids[key], em["email"], em["status"], em["source"], em["provider"],
+                           dt.datetime.now(dt.timezone.utc) if em["provider"] else None, em["note"]))
+            if reason and not (em and usable(em)):
+                queued += queue_lookup(c, ids[key], oid, reason)
         if buyer_p:
             bid = ids[person_key(buyer_p.name)]
             c.execute("UPDATE engine_opportunity_contacts SET is_buyer = (contact_id=%s), "
                       "selection_reason = CASE WHEN contact_id=%s THEN %s ELSE NULL END WHERE opportunity_id=%s",
                       (bid, bid, why, oid))
-            if email:
-                c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at, note) "
-                          "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (contact_id, email) DO UPDATE SET status=EXCLUDED.status, "
-                          "provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note",
-                          (bid, email["email"], email["status"], email["source"], email["provider"],
-                           dt.datetime.now(dt.timezone.utc) if email["provider"] else None, email["note"]))
-            if lookup and pending:
-                queue_lookup(c, bid, oid, lookup)
             if linkedin:
                 queue_linkedin(c, oid, bid)
         c.execute("UPDATE engine_opportunities SET contact_pending=%s, updated_at=now() WHERE id=%s", (pending, oid))
         audit(c, "engine:buyers", "engine:buyer_found" if buyer_p else "engine:buyer_not_found", "engine_opportunity", oid,
               {"people": len(people), "buyer": buyer_p.name if buyer_p else None, "why": why,
-               "email_status": email["status"] if email else None, "reachhunt_queued": bool(lookup and pending),
+               "email_status": email["status"] if email else None, "reachhunt_queued": bool(lookup and pending), "reachhunt_lookups": queued,
                "linkedin_check_queued": bool(buyer_p and linkedin),
                "notes": notes[-10:], "model": model, "prompt_version": version})
     ctx.save_partial(recorded=True)

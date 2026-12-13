@@ -103,16 +103,17 @@ def test_an_unconfirmed_published_address_also_sends_the_buyer_to_reachhunt(db, 
     assert "published address sara.haddad@" in lookup(db, x.oid)["reason"]
 
 
-def test_no_reachhunt_when_reacher_could_not_reach_the_mail_server(db, outreach):
+def test_reachhunt_looks_at_once_when_reacher_cannot_reach_the_mail_server(db, outreach):
+    """D-080: a blocked port 25 no longer stalls the lookup."""
     x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
-    assert lookup(db, x.oid) is None and x.tasks["buyer"]["result"]["reachhunt"] is False
-    assert any("port 25" in n for n in x.tasks["buyer"]["result"]["notes"])
+    assert lookup(db, x.oid)["status"] == "queued" and x.tasks["buyer"]["result"]["reachhunt"] is True
+    assert "port 25" in lookup(db, x.oid)["reason"]
 
 
-def test_no_reachhunt_without_reacher(db, outreach):
+def test_reachhunt_looks_at_once_without_reacher(db, outreach):
     x = outreach(email=None, people=SARA_ONLY, reachhunt=True)
-    assert lookup(db, x.oid) is None and x.tasks["buyer"]["status"] == "completed"
-    assert any("Reacher is not configured" in n for n in x.tasks["buyer"]["result"]["notes"])
+    assert lookup(db, x.oid)["status"] == "queued" and x.tasks["buyer"]["status"] == "completed"
+    assert "Reacher is not configured" in lookup(db, x.oid)["reason"]
 
 
 def test_no_reachhunt_when_reacher_confirmed_an_address(db, outreach):
@@ -133,8 +134,8 @@ def test_escalation_rules():
     assert escalation(None, v, DOMAIN, r("INVALID", "server rejected every common pattern"))[0] is True
     assert escalation(None, v, DOMAIN, r("INVALID", "domain does not accept mail"))[0] is True
     assert escalation(None, v, DOMAIN, r("UNKNOWN", "mail server did not give a clear answer"))[0] is True
-    assert escalation(None, v, DOMAIN, r("UNKNOWN", NO_CONNECT))[0] is False
-    assert escalation(None, None, DOMAIN, None)[0] is False
+    assert escalation(None, v, DOMAIN, r("UNKNOWN", NO_CONNECT))[0] is True          # D-080: port 25 blocked
+    assert escalation(None, None, DOMAIN, None)[0] is True                            # D-080: no checker here
     assert escalation(None, v, None, r("INVALID"))[0] is False
     assert escalation(None, v, DOMAIN, r("VALID", email=f"a@{DOMAIN}"))[0] is False
 
@@ -249,7 +250,7 @@ def test_switched_off_does_nothing(db, queued):
 
 # ---------------------------------------------------------------- after deploying: steps 1 and 2 again
 def test_retry_after_port_25_opens_sets_the_recipient(db, outreach):
-    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=False)     # no lookup queued by the pipeline
     assert lookup(db, x.oid) is None
     out = retry_pending(db, x.rt.cfg, FakeVerifier(found=f"s.haddad@{DOMAIN}"), reachhunt=True)
     assert out[0]["recipient_set"] is True and out[0]["reachhunt_queued"] is False
@@ -257,7 +258,7 @@ def test_retry_after_port_25_opens_sets_the_recipient(db, outreach):
 
 
 def test_retry_that_gets_a_real_no_queues_reachhunt_once(db, outreach):
-    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=False)
     out = retry_pending(db, x.rt.cfg, FakeVerifier(find_status="INVALID"), reachhunt=True)
     assert out[0]["reachhunt_queued"] is True and lookup(db, x.oid)["status"] == "queued"
     assert retry_pending(db, x.rt.cfg, FakeVerifier(find_status="INVALID"), reachhunt=True) == []
@@ -270,21 +271,27 @@ def press(db, x, rh, verifier):
 
 
 def test_find_email_uses_reachhunt_when_the_mail_server_cannot_be_reached(db, outreach):
-    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
-    assert lookup(db, x.oid) is None                     # the pipeline alone never uses ReachHunt here
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=False)
+    assert lookup(db, x.oid) is None                     # ReachHunt switched off for the pipeline here
     rh = FakeReachHunt()
     press(db, x, rh, NoConnectVerifier())
     row = lookup(db, x.oid)
-    assert row["status"] == "adding" and row["reason"].startswith("Find email pressed") and "import" in kinds(rh)
+    assert row["status"] == "adding" and "port 25" in row["reason"] and "import" in kinds(rh)
     press(db, x, rh, NoConnectVerifier())                # the next click moves it on one step
     assert lookup(db, x.oid)["status"] == "finding"
 
 
-def test_find_email_goes_ahead_while_linkedin_has_its_turn(db, queued, monkeypatch):
-    monkeypatch.setattr("dentrebair.engine.linkedin_send.holds_email_search", lambda *a: True)
+def test_find_email_goes_ahead_after_a_linkedin_reply(db, queued, monkeypatch):
+    monkeypatch.setattr("dentrebair.engine.linkedin_send.replied_on_linkedin", lambda *a: True)
     rh = FakeReachHunt()
     assert run_lookups(db, queued.rt.cfg, rh)["held"] == 1 and lookup(db, queued.oid)["status"] == "queued"
     press(db, queued, rh, FakeVerifier(find_status="INVALID"))
+    assert lookup(db, queued.oid)["status"] == "adding"
+
+
+def test_the_search_is_not_held_while_linkedin_has_its_turn(db, queued):
+    """D-080: lookups start at once; only a LinkedIn reply holds them."""
+    run_lookups(db, queued.rt.cfg, FakeReachHunt())
     assert lookup(db, queued.oid)["status"] == "adding"
 
 
@@ -298,7 +305,22 @@ def test_find_email_starts_a_lookup_that_found_nothing_again(db, queued):
 
 
 def test_find_email_takes_a_confirmed_address_without_reachhunt(db, outreach):
-    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=True)
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=False)
     rh = FakeReachHunt()
     assert press(db, x, rh, FakeVerifier(found=f"s.haddad@{DOMAIN}")) == {"found": True}
     assert draft_of(db, x.oid)["recipient"] == f"s.haddad@{DOMAIN}" and rh.client.calls == [] and lookup(db, x.oid) is None
+
+
+def test_every_contact_is_looked_up_at_once_and_only_the_buyers_address_reaches_the_draft(db, outreach):
+    """D-080: the buyer step checks every contact (up to 4) side by side and queues ReachHunt for each one the mail
+    server could not confirm; another contact's address never clears the buyer's contact-pending."""
+    x = outreach(email=FakeVerifier(verify="INVALID", find_status="INVALID"), reachhunt=True)
+    rows = db.all("SELECT l.status, oc.is_buyer FROM engine_email_lookups l JOIN engine_opportunity_contacts oc "
+                  "ON oc.contact_id=l.contact_id AND oc.opportunity_id=l.opportunity_id WHERE l.opportunity_id=%s", (x.oid,))
+    assert len(rows) == 2 and sorted(r["is_buyer"] for r in rows) == [False, True]
+    other = db.one("SELECT oc.contact_id FROM engine_opportunity_contacts oc WHERE oc.opportunity_id=%s AND NOT oc.is_buyer",
+                   (x.oid,))["contact_id"]
+    from dentrebair.engine.drafts import use_found_email
+    assert use_found_email(db, x.rt.cfg, x.oid, str(other), "00000000-0000-0000-0000-000000000000", "o@x.example",
+                           actor="test") is False
+    assert opp_row(db, x.oid)["contact_pending"] is True

@@ -1,8 +1,8 @@
-{% extends "base.html" %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs, in_link %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
 {% block content %}
 {% set co = s.company %}
 {% set labels = {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'} %}
-<header class="page-head"><div><p class="crumb"><a href="/engine?campaign={{ cid }}">{{ camp.name }}</a></p>
+<header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine'), (camp.name|list_label, '/engine?campaign=' ~ cid)]) }}
 <h1>{{ co.name.split("|")[0].strip() }}</h1>
 <p class="page-sub">{{ [co.city, co.country]|select|join(', ') }}
 {% if co.website %}<a href="{{ co.website }}" rel="noopener" target="_blank">{{ co.canonical_domain }}</a>{% else %}{{ co.canonical_domain }}{% endif %}
@@ -16,7 +16,8 @@
 <progress max="{{ s.steps|length }}" value="{{ s.done_steps }}" aria-label="Steps done">{{ s.done_steps }} of {{ s.steps|length }}</progress>
 <ol class="pipeline">{% for st in s.steps %}
 <li class="step-{{ st.status }}"><span class="step-name">{{ st.name }}</span>
-<span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail }}</span>{% endif %}
+<span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail|first_upper }}</span>{% endif %}
+{% if st.why %}<details class="step-why"><summary>Why</summary><p>{{ st.why }}</p></details>{% endif %}
 {% if st.action and st.status in ('waiting', 'stopped') %}<span class="step-detail step-action">{{ st.action }}</span>{% endif %}</li>{% endfor %}
 </ol></section>
 
@@ -62,17 +63,16 @@
 
 <section aria-labelledby="contacts-head"><h2 id="contacts-head">Contacts</h2>
 {% if s.contacts %}
-<div class="table-scroll"><table><thead><tr><th>Name</th><th>LinkedIn</th><th>Email</th><th>Phone</th></tr></thead><tbody>
+<div class="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th></tr></thead><tbody>
 {% for c in s.contacts %}{% set chosen = s.buyer and s.buyer.id == c.id %}
-<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}{{ c.full_name }}<span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}; chosen for this opportunity{% endif %}</span></td>
-<td>{% if c.profile_url %}<a href="{{ c.profile_url }}" rel="noopener" target="_blank">Profile</a>{% else %}<span class="muted">None</span>{% endif %}</td>
+<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ c.full_name }}{{ in_link(c.profile_url, c.full_name) }}</span><span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}; chosen for this opportunity{% endif %}</span></td>
 <td>{{ c.email or '' }}{% if not c.email %}<span class="muted">None</span>{% endif %}</td>
 <td>{{ c.phone or '' }}{% if not c.phone %}<span class="muted">None</span>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 {% if s.buyer and s.buyer.selection_reason %}<p class="note">Why {{ s.buyer.full_name }}: {{ s.buyer.selection_reason }}</p>{% endif %}
 {% elif people %}
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>How close to the problem</th></tr></thead><tbody>
-{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}{{ p.full_name }}<span class="sub">{{ p.role }}{% if p.is_buyer %}; chosen{% endif %}</span></td>
+{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name) }}</span><span class="sub">{{ p.role }}{% if p.is_buyer %}; chosen{% endif %}</span></td>
 <td>{{ p.closeness ~ ' of 5' if p.closeness else 'Not rated' }}<span class="sub">{{ p.relevance }}</span></td></tr>{% endfor %}
 </tbody></table></div>
 {% else %}<p class="muted">{{ 'None yet. One is found after research.' if not s.opportunity else 'Nobody suitable was found.' }}</p>{% endif %}

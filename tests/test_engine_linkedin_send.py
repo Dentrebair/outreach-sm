@@ -17,7 +17,7 @@ import pytest
 
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.email_lookup import run_lookups
-from dentrebair.engine.linkedin_send import campaign_problem, holds_email_search, in_working_hours, run_outreach, targets_problem
+from dentrebair.engine.linkedin_send import campaign_problem, replied_on_linkedin, run_outreach, targets_problem
 from dentrebair.engine.sending import EngineSender
 from dentrebair.execution.suppression import suppress
 from tests.conftest import make_settings
@@ -241,29 +241,29 @@ def test_a_started_campaign_with_anyone_else_in_it_is_deleted(db, policy, writte
     assert ("delete_campaigns", ("camp-1",)) in w.rh.client.calls and li(db, w.x.oid)["state"] == "emailing"
 
 
-def test_requests_wait_for_the_prospects_working_hours_and_the_daily_limit(db, w):
-    night = dt.datetime(2026, 12, 14, 20, 0, tzinfo=dt.timezone.utc)            # midnight in Dubai
-    go(w, night)
-    assert "working hours" in li(db, w.x.oid)["waiting_for"] and not w.rh.client.campaigns
+def test_requests_wait_only_for_the_daily_limit(db, w):
     w.x.rt.cfg.linkedin.send.max_requests_per_day = 0
     go(w, MONDAY_10_DUBAI)
-    assert "connection requests are used" in li(db, w.x.oid)["waiting_for"]
-    cfg = w.x.rt.cfg
-    assert in_working_hours(cfg, "AE", "UTC", dt.datetime(2026, 12, 18, 6, 0, tzinfo=dt.timezone.utc))      # UAE Friday
-    assert not in_working_hours(cfg, "SA", "UTC", dt.datetime(2026, 12, 18, 7, 0, tzinfo=dt.timezone.utc))  # Saudi Friday
+    assert "connection requests are used" in li(db, w.x.oid)["waiting_for"] and not w.rh.client.campaigns
+
+
+def test_a_request_goes_at_any_hour(db, w):
+    """D-080: Send sends the connection request at once, even at midnight in the prospect's country."""
+    go(w, dt.datetime(2026, 12, 14, 20, 0, tzinfo=dt.timezone.utc))            # midnight in Dubai
+    assert li(db, w.x.oid)["state"] == "inviting" and w.rh.client.campaigns
 
 
 # ---------------------------------------------------------------- accepted: the first message at once
 def test_accepted_within_the_wait_sends_the_first_message_at_once_at_any_hour(db, w):
     invited(w)
     r = li(db, w.x.oid)
-    assert r["accept_due_at"] == MONDAY_10_DUBAI + dt.timedelta(hours=4)
+    assert r["accept_due_at"] == MONDAY_10_DUBAI + dt.timedelta(hours=3)
     w.rh.client.target["inviteState"] = "accepted"
-    late = MONDAY_10_DUBAI + dt.timedelta(hours=3, minutes=59)
+    late = MONDAY_10_DUBAI + dt.timedelta(hours=2, minutes=59)
     go(w, late)
     assert w.rh.client.sent == [] and w.rh.client.rh_sent == 1                 # ReachHunt's campaign sent it, not the app
     r = li(db, w.x.oid)
-    assert r["state"] == "messaged" and r["reply_due_at"] == late + dt.timedelta(hours=4)
+    assert r["state"] == "messaged" and r["reply_due_at"] == late + dt.timedelta(hours=3)
     go(w, late + dt.timedelta(minutes=5))
     assert w.rh.client.sent == [] and w.rh.client.rh_sent == 1                 # never twice
 
@@ -307,20 +307,20 @@ def test_a_reply_on_linkedin_ends_the_email_path(db, w):
                                  "createdAt": iso(MONDAY_10_DUBAI + dt.timedelta(hours=2))})
     go(w, MONDAY_10_DUBAI + dt.timedelta(hours=2, minutes=5))
     r = li(db, w.x.oid)
-    assert r["state"] == "replied" and holds_email_search(db, str(r["contact_id"]))
+    assert r["state"] == "replied" and replied_on_linkedin(db, str(r["contact_id"]))
     go(w, MONDAY_10_DUBAI + dt.timedelta(hours=9))
     assert li(db, w.x.oid)["state"] == "replied" and w.t.calls == []
 
 
 # ---------------------------------------------------------------- no answer: find the address, send the email
-def test_not_accepted_in_4_hours_finds_the_address_and_sends_the_approved_email(db, w):
+def test_not_accepted_in_3_hours_finds_the_address_and_sends_the_approved_email(db, w):
     invited(w)
     ap = dr.active_approval(db, w.x.did)
-    assert holds_email_search(db, str(li(db, w.x.oid)["contact_id"]))
-    due = MONDAY_10_DUBAI + dt.timedelta(hours=4)
+    assert not replied_on_linkedin(db, str(li(db, w.x.oid)["contact_id"]))       # D-080: the search is not held
+    due = MONDAY_10_DUBAI + dt.timedelta(hours=3)
     go(w, due)
     r = li(db, w.x.oid)
-    assert r["state"] == "emailing" and not holds_email_search(db, str(r["contact_id"]))
+    assert r["state"] == "emailing" and not replied_on_linkedin(db, str(r["contact_id"]))
     lk = db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s", (r["contact_id"],))
     assert lk["status"] == "queued" and "LinkedIn got no answer" in lk["reason"]
     w.rh.client.lead_row.update(foundEmail=SARA_EMAIL, emailStatus="valid")
@@ -337,12 +337,12 @@ def test_not_accepted_in_4_hours_finds_the_address_and_sends_the_approved_email(
 
 def test_a_found_address_off_the_company_domain_is_not_used(db, w):
     invited(w)
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=4))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3))
     w.rh.client.lead_row.update(foundEmail="sara.haddad@gmail.example", emailStatus="valid")
     run_lookups(db, w.x.rt.cfg, w.rh)
     run_lookups(db, w.x.rt.cfg, w.rh)
     assert draft_of(db, w.x.oid)["recipient"] is None
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=4, minutes=10))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3, minutes=10))
     assert li(db, w.x.oid)["state"] == "no_address" and w.t.calls == []
 
 

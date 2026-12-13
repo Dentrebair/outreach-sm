@@ -705,7 +705,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         if not found:
             _404()
         s = found[0]
-        others = db.all("SELECT ct.full_name, ct.role, ct.anchor, oc.fit, oc.closeness, oc.relevance, oc.is_buyer "
+        others = db.all("SELECT ct.full_name, ct.role, ct.anchor, ct.profile_url, oc.fit, oc.closeness, oc.relevance, oc.is_buyer "
                         "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
                         "WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, oc.closeness DESC NULLS LAST",
                         (s.opportunity["id"],)) if s.opportunity else []
@@ -732,6 +732,28 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except uploads.UploadError as exc:
             raise HTTPException(409, str(exc))
         return back("/engine")
+
+    @app.post("/engine/campaigns/{campaign_id}/run", dependencies=[Depends(csrf)])
+    def engine_run(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),
+                   user: str = Depends(operator)):
+        """D-078: Run on the list page, for the ticked companies or one row's button: a failed step is tried again; a
+        company waiting for its batch starts now. Companies with nothing to run are left as they are."""
+        from dentrebair.engine.tasks import retry
+        from dentrebair.engine.uploads import release_companies
+        db, cid = runtime().db, uid(campaign_id)
+        ids = [uid(only)] if only else [uid(c) for c in companies]
+        if not ids:
+            raise HTTPException(400, "tick at least one company, or use the Run button on its row")
+        start = []
+        for s in board.statuses(db, cid, company_ids=ids):
+            if s.runnable == "retry":
+                for st in s.steps:
+                    if st.retry_task:
+                        retry(db, st.retry_task, user)
+            elif s.runnable == "start":
+                start.append(str(s.company["id"]))
+        release_companies(db, cid, start, user)
+        return back(f"/engine?campaign={cid}")
 
     @app.post("/engine/campaigns/{campaign_id}/retry", dependencies=[Depends(csrf)])
     def engine_retry(campaign_id: str, company: str = Form(""), user: str = Depends(operator)):
@@ -939,7 +961,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         """D-063: on the LinkedIn route the email goes only once LinkedIn got no answer in time."""
         from dentrebair.engine.linkedin_send import BEFORE_EMAIL
         li = db.one("SELECT route, state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (opportunity_id,))
-        return li is not None and li["route"] == "linkedin" and li["state"] in BEFORE_EMAIL and li["state"] != "replied"
+        return li is not None and li["route"] == "linkedin" and li["state"] in BEFORE_EMAIL
 
     @app.post("/engine/drafts/{did}/send", dependencies=[Depends(csrf)])
     def engine_draft_send(did: str, seen: str = Form(""), email: str = Form(""), jurisdiction_ack: str = Form(""),
@@ -1065,6 +1087,17 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 why = res.get("stopped") or res.get("skipped") or res.get("error") or res.get("deferred")
                 if why:
                     raise HTTPException(409, f"no address yet: {why}")
+            elif action == "check_linkedin":       # D-078: move this buyer's LinkedIn check on by one step, now
+                from dentrebair.engine.linkedin import run_checks
+                rh = reachhunt()
+                if rh is None:
+                    raise HTTPException(409, "ReachHunt is not set up on this server (ENRICHMENT_PROVIDER=reachhunt and "
+                                             "REACHHUNT_API_KEY), so LinkedIn cannot be checked")
+                contact = db.one("SELECT contact_id FROM engine_drafts WHERE id=%s", (did,))["contact_id"]
+                res = run_checks(db, engine_cfg(), rh, contact_id=str(contact), actor=user)
+                why = res.get("stopped") or res.get("error") or res.get("deferred") or res.get("skipped")
+                if why:
+                    raise HTTPException(409, f"LinkedIn check: {why}")
             elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
             elif action == "sent_elsewhere":       # D-066: recording it approves the version on screen

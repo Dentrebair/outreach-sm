@@ -1,6 +1,6 @@
-{% extends "base.html" %}{% block title %}Check the list{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs %}{% block title %}Check the list{% endblock %}
 {% block content %}
-<header class="page-head"><div><p class="crumb"><a href="/engine">Ranked opportunities</a><a href="/engine/upload">Add companies</a></p>
+<header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine'), ('Add companies', '/engine/upload')]) }}
 <h1>Check what was read</h1>
 <p class="page-sub">{{ p.companies|length }} compan{{ 'y' if p.companies|length == 1 else 'ies' }} ready to research. Reading the text cost ${{ '%.3f' % p.cost_usd }}. Nothing has started yet.</p></div></header>
 

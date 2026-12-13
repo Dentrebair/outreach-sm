@@ -39,17 +39,17 @@ OPEN = ("queued", "adding", "finding")
 
 # ---------------------------------------------------------------- when ReachHunt may be used
 def escalation(published: str | None, verifier: Any, domain: str | None, result: Any) -> tuple[bool, str]:
-    """Whether steps 1 and 2 failed with a real answer (ReachHunt may run), and why. `result` is Reacher's answer for
-    the published address or the pattern search, or None when Reacher did not run."""
-    if verifier is None:
-        return False, "Reacher is not configured, so the address patterns were never checked; ReachHunt not used"
+    """Whether steps 1 and 2 failed (ReachHunt may run), and why. `result` is Reacher's answer for the published address
+    or the pattern search, or None when Reacher did not run. D-080: a checker that is missing or cannot reach mail
+    servers (port 25 blocked) no longer stops the lookup; ReachHunt runs at once."""
     if not domain:
         return False, "the company has no domain to check addresses on; ReachHunt not used"
+    if verifier is None:                                   # D-080: no checker here, so ReachHunt looks at once
+        return True, "Reacher is not configured, so the address patterns could not be checked"
+    if result is not None and result.failure_reason == NO_CONNECT:
+        return True, "Reacher could not reach the mail server from this machine (outbound port 25 is probably blocked)"
     if result is None:
         return False, "no answer from Reacher to act on (suppressed, or not checked); ReachHunt not used"
-    if result.failure_reason == NO_CONNECT:
-        return False, ("Reacher could not reach the mail server from this machine (outbound port 25 is probably blocked); "
-                       "ReachHunt not used. Run `dentrebair engine emails --retry` where port 25 is open")
     if result.email and result.status.value == "VALID":
         return False, "confirmed by the mail server"
     what = f"published address {published}" if published else "the common address patterns"
@@ -125,7 +125,8 @@ def find_added_lead(client: Any, list_id: str, member_id: str, full_name: str) -
 def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = None, now: dt.datetime | None = None,
                 actor: str = ACTOR, contact_id: str | None = None, asked: bool = False) -> dict[str, Any]:
     """Move every open lookup on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id). `contact_id`: that
-    person's lookup only; `asked`: the operator pressed Find email, so LinkedIn's turn does not hold the search (D-067)."""
+    person's lookup only; `asked`: the operator pressed Find email, which runs even after a LinkedIn reply (D-067).
+    D-080: lookups start at once, for every contact, and the worker moves them on every run (2 minutes)."""
     conf = cfg.buyers.reachhunt
     now = now or dt.datetime.now(dt.timezone.utc)
     stats: dict[str, Any] = {"searched": 0, "added": 0, "finding": 0, "found": 0, "not_found": 0, "failed": 0, "waiting": 0,
@@ -138,10 +139,10 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                   "ORDER BY l.created_at", (list(OPEN), contact_id, contact_id))
     started_today = int(db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= date_trunc('day', %s::timestamptz)",
                                (now,))["n"])
-    from dentrebair.engine.linkedin_send import holds_email_search
+    from dentrebair.engine.linkedin_send import replied_on_linkedin
     for row in rows:
         try:
-            if not asked and holds_email_search(db, str(row["contact_id"])):   # D-063: LinkedIn first; the paid search waits
+            if not asked and replied_on_linkedin(db, str(row["contact_id"])):     # D-080: they answered on LinkedIn
                 stats["held"] = stats.get("held", 0) + 1
                 continue
             if row["status"] == "queued":
@@ -312,8 +313,8 @@ def find_now(db: Database, cfg: EngineConfig, rh: Any, verifier: Any, *, opportu
              actor: str) -> dict[str, Any]:
     """D-067 (operator, 2026-12-12): Find email on the review page, for a buyer with no address. Steps 1 and 2 run first
     (the published address, then the common patterns checked with the mail server). When they give no confirmed address,
-    or cannot run here (outbound port 25 blocked), the click is the operator's go-ahead for ReachHunt, even while LinkedIn
-    still has its turn. ReachHunt's lookup takes time (it adds the person, then searches): each click moves it on by one
+    or cannot run here (outbound port 25 blocked), the click is the operator's go-ahead for ReachHunt, even after a LinkedIn
+    reply. ReachHunt's lookup takes time (it adds the person, then searches): each click moves it on by one
     step, within the daily lookup limit; the worker moves it on too. A lookup that found nothing is started again."""
     found = retry_pending(db, cfg, verifier, reachhunt=rh is not None, contact_id=contact_id, actor=actor)
     if any(f["recipient_set"] for f in found):

@@ -1,6 +1,6 @@
-{% extends "base.html" %}{% block title %}Add companies{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs %}{% block title %}Add companies{% endblock %}
 {% block content %}
-<header class="page-head"><div><p class="crumb"><a href="/engine">Ranked opportunities</a></p><h1>Add companies</h1>
+<header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine')]) }}<h1>Add companies</h1>
 <p class="page-sub">One company or many. Each list becomes its own campaign, and every company in it is researched.</p></div>
 {% if mode == 'file' %}<div class="actions"><a class="btn secondary" href="/engine/upload-template.xlsx">Download the template</a></div>{% endif %}</header>
 

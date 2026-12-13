@@ -45,6 +45,7 @@ class Step:
     action: str = ""                   # what the operator has to do; empty when nothing
     retry_task: str = ""               # a failed task the operator can run again (Try again)
     verify_anyway: str = ""            # D-075: a below-threshold opportunity the operator can send to verification
+    why: str = ""                      # D-078: the longer reason, shown folded under the short detail
 
 
 @dataclass
@@ -114,6 +115,15 @@ class CompanyStatus:
     def finished(self) -> bool:
         """Nothing more will happen without the operator: every step done, or one stopped or waiting for them."""
         return self.current.status in ("waiting", "stopped") or all(s.status == "done" for s in self.steps)
+
+    @property
+    def runnable(self) -> str:
+        """D-078: what Run does for this company: 'retry' a failed step, 'start' it ahead of its batch, or '' (nothing)."""
+        if any(s.retry_task for s in self.steps):
+            return "retry"
+        if self.note is not None and self.note.get("released_at") is None and self.company["identity_status"] == "confirmed":
+            return "start"
+        return ""
 
     @property
     def running(self) -> bool:
@@ -292,15 +302,15 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
 
     if _task_step(researched, t.get("research"), f"{len(opps)} opportunit{'y' if len(opps) == 1 else 'ies'} found", q):
         if not opps:
-            researched.status, researched.detail = "stopped", "research found no opportunity worth pursuing"
+            researched.status, researched.detail = "stopped", "no opportunity worth pursuing"
             researched.action = "Nothing: there is no opportunity to write to them about."
             why = db.one("SELECT nothing_solid FROM engine_company_research WHERE company_id=%s AND campaign_id=%s "
                          "ORDER BY version DESC LIMIT 1", (str(co["id"]), campaign_id))
             if why and why["nothing_solid"] and why["nothing_solid"].get("reason"):
-                researched.detail += f": {why['nothing_solid']['reason']}"
+                researched.why = why["nothing_solid"]["reason"]
             if note is not None and not any(p["status"] in EVIDENCED for p in pains):
-                researched.action = ("None of your pain points could be used as evidence. Give each one the page's link and a "
-                                     "sentence copied from it, then delete this list and upload it again.")
+                researched.detail = "no opportunity: none of your pain points had checkable evidence"
+                researched.action = "Add a link and a quote to each pain point, then upload the list again."
 
     if opp is not None and _task_step(verified, t.get("verify"), opp["title"], q):
         verified.detail = f"{opp['title']}: {(opp['verdict'] or 'no verdict').replace('_', ' ')}"
@@ -329,7 +339,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
         label = channel_label(linkedin, buyer)
         if label == "Checking LinkedIn":
             channel.status = "working"
-            channel.detail = (linkedin["reason"] or "checking whether they are on LinkedIn") + "; the LinkedIn step runs once an hour"
+            channel.detail = (linkedin["reason"] or "checking whether they are on LinkedIn") + "; the LinkedIn step runs every 2 minutes"
         else:
             channel.status = "done"
             channel.detail = label + (f": {linkedin['reason']}" if linkedin and linkedin["reason"] else "")

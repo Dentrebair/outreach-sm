@@ -604,7 +604,9 @@ def use_found_email(db: Database, cfg: EngineConfig, opportunity_id: str, contac
     D-063: a LinkedIn-route draft approved without an address keeps its approval: the address is attached to the
     approved version, and only when it is rated valid, on the company's domain and not suppressed."""
     with db.tx() as c:
-        c.execute("UPDATE engine_opportunities SET contact_pending=false, updated_at=now() WHERE id=%s", (opportunity_id,))
+        c.execute("UPDATE engine_opportunities SET contact_pending=false, updated_at=now() WHERE id=%s AND EXISTS ("
+                  "SELECT 1 FROM engine_opportunity_contacts WHERE opportunity_id=%s AND contact_id=%s AND is_buyer)",
+                  (opportunity_id, opportunity_id, contact_id))      # D-080: another contact's address leaves it as it was
         row = c.execute("SELECT * FROM engine_drafts WHERE opportunity_id=%s FOR UPDATE", (opportunity_id,)).fetchone()
         if row is None or row["recipient"] or str(row["contact_id"]) != contact_id or \
                 row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):

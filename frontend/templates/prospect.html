@@ -1,7 +1,7 @@
-{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ p.company_name }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, crumbs %}{% block title %}{{ p.company_name }}{% endblock %}
 {% macro cls(c) %}<span class="badge {{ 'b-ok' if c in ('VERIFIED_FACT','REPORTED_EXPERIENCE') else 'b-warn' if c == 'SUPPORTED_INFERENCE' else 'b-bad' }}">{{ c }}</span>{% endmacro %}
 {% block content %}
-<header class="page-head"><div><p class="crumb"><a href="/campaigns/{{ p.campaign_id }}">Campaign</a></p><h1>{{ p.company_name }}</h1>
+<header class="page-head"><div>{{ crumbs([('Campaigns', '/'), ('Campaign', '/campaigns/' ~ p.campaign_id)]) }}<h1>{{ p.company_name }}</h1>
 <p class="page-sub"><span class="badge">{{ state(p.state) }}</span><span>{{ p.website }}</span>{% if p.country %}<span>{{ p.country }}</span>{% endif %}<span>Identity {{ 'verified' if p.identity_verified else 'unverified' }}</span></p></div></header>
 {% if p.status_reason %}<div class="well"><b>Status reason:</b> {{ p.status_reason }}</div>{% endif %}
 

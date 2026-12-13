@@ -344,7 +344,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--send", action="store_true",
                    help="L3: move approved prospects on one step (request, first message on acceptance, email when no answer)")
     s.add_argument("--loop", action="store_true",
-                   help="repeat the checks, email lookups and --send until stopped, every engine.linkedin.send.poll_minutes (60)")
+                   help="repeat the checks, email lookups and --send until stopped, every engine.linkedin.send.poll_minutes (2)")
     s.add_argument("--every", type=int, default=0, metavar="MINUTES", help="with --loop: another interval, at least 5 minutes")
     s.set_defaults(fn=cmd_linkedin)
     s = es.add_parser("status", help="campaign spend, tasks and screened companies")

@@ -157,10 +157,7 @@ class LinkedInSendConfig(StrictModel):
     max_requests_per_day: int = Field(ge=0, le=25)      # connection requests started per day
     withdraw_after_days: int = Field(ge=7, le=60)       # ReachHunt withdraws a request nobody accepted
     invite_timeout_hours: float = Field(gt=0, le=168)   # ReachHunt never sent the request: email instead
-    work_start_hour: int = Field(ge=0, le=23)           # connection requests only in the prospect's working hours
-    work_end_hour: int = Field(ge=1, le=24)
-    timezones: dict[str, str]                           # country code -> IANA zone; others use SENDING_TIMEZONE
-    poll_minutes: int = Field(ge=5, le=240)             # `engine linkedin --loop`: how often the steps run
+    poll_minutes: int = Field(ge=1, le=240)             # `engine linkedin --loop`: how often the steps run
 
 
 class LinkedInConfig(StrictModel):
@@ -255,6 +252,7 @@ class EngineConfig(StrictModel):
     provider_attempts: int = Field(ge=1, le=5)    # tries per provider before moving to an alternative
     task_attempts: int = Field(ge=1, le=10)       # runs per task before dead letter
     lease_seconds: int = Field(ge=30)
+    parallel_tasks: int = Field(default=1, ge=1, le=8)   # D-079: tasks run at the same time by the worker
 
     @classmethod
     def load(cls, policy: PolicyConfig | None = None) -> "EngineConfig":

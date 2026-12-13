@@ -370,6 +370,12 @@ def assess(ctx: TaskContext, deps: ScreeningDeps, co: dict, notes: list[str], *,
                   prompt_version=result.prompt_version)
 
 
+def from_sheet(ctx: TaskContext, co: dict) -> bool:
+    """D-079: the company came from an uploaded list in this campaign."""
+    return ctx.db.one("SELECT 1 AS x FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",
+                      (ctx.task["campaign_id"], str(co["id"]))) is not None
+
+
 # ---------------------------------------------------------------- handlers
 def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
     def screen(ctx: TaskContext) -> dict[str, Any]:
@@ -382,6 +388,10 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
             return record(ctx, deps, co, dimensions=_empty_dimensions(), score=None, coverage=Decimal("0"), route_name="inactive",
                           notes=["Maps lists the business as permanently closed"])
         notes = list(ctx.partial.get("notes") or [])
+        sheet = from_sheet(ctx, co)               # D-079: your sheet carries the pain points; no job or review pulls
+        if sheet and "jobs" not in ctx.partial:
+            notes.append("jobs and reviews: not pulled, the uploaded sheet carries the pain points")
+            ctx.save_partial(jobs=True, reviews=True, notes=notes)
         if "jobs" not in ctx.partial:
             notes.append(collect_jobs(ctx, deps, co)[0])
             ctx.save_partial(jobs=True, notes=notes)

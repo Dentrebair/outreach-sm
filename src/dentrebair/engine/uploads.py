@@ -443,6 +443,22 @@ def release_next(db: Database, cfg: EngineConfig, campaign_id: str, actor: str =
     return done
 
 
+def release_companies(db: Database, campaign_id: str, company_ids: list[str], actor: str) -> list[str]:
+    """D-078: let chosen companies into the pipeline now, ahead of their batch (the operator pressed Run on them)."""
+    camp = db.one("SELECT status FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
+    if camp is None or camp["status"] != "running" or not company_ids:
+        return []
+    with db.tx() as c:
+        done = [str(r["company_id"]) for r in c.execute(
+            "UPDATE engine_company_notes SET released_at=now() WHERE campaign_id=%s AND company_id = ANY(%s::uuid[]) "
+            "AND released_at IS NULL RETURNING company_id", (campaign_id, company_ids)).fetchall()]
+        if done:
+            audit(c, actor, "engine:companies_released", "engine_research_campaign", campaign_id, {"companies": done})
+    for company_id in done:
+        screen_if_ready(db, campaign_id, company_id)
+    return done
+
+
 # ---------------------------------------------------------------- deleting a list (D-073)
 CONTACTED = ("inviting", "invited", "accepted", "messaged", "replied", "emailing", "emailed")   # LinkedIn states that reached a person
 

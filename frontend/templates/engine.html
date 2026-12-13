@@ -26,23 +26,29 @@
 <progress max="{{ total }}" value="{{ fin }}" aria-label="Companies finished">{{ fin }} of {{ total }}</progress>
 <p class="note">A company is finished when every step is done, or it stopped, or it is waiting for you.</p></div>{% endif %}
 {% set failed = board|selectattr('current.retry_task')|list|length %}
-{% if failed %}<div class="list-progress"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause, then try again.</p>
+{% if failed %}<div class="list-progress"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause, then run them again.</p>
 <ul class="points">{% for detail, group in board|selectattr('current.retry_task')|groupby('current.detail') %}{% if loop.index <= 3 %}
 <li>{{ group[0].current.name }}, {{ group|length }} compan{{ 'y' if group|length == 1 else 'ies' }}: {{ detail }}</li>{% endif %}{% endfor %}</ul>
-<form method="post" action="/engine/campaigns/{{ cid }}/retry" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Try again for {{ failed }}</button></form></div>{% endif %}
+</div>{% endif %}
+{% set runnable = board|selectattr('runnable')|list|length %}
 <section><h2>Companies</h2>
-<div class="table-scroll"><table class="board"><thead><tr><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th></tr></thead><tbody>
-{% for s in board %}{% set st = s.current %}
-<tr><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ s.company.name.split("|")[0].strip() }}</a>
+<form method="post" action="/engine/campaigns/{{ cid }}/run" id="run-form"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if runnable %}<div class="run-bar"><label class="check"><input type="checkbox" data-select-all="companies"> Select all ({{ runnable }})</label>
+<button class="secondary">{{ icon('play') }} Run selected</button>
+<span class="note">Run tries a stopped step again, or starts a company waiting for its batch.</span></div>{% endif %}
+<div class="table-scroll"><table class="board"><thead><tr>{% if runnable %}<th class="pick"><span class="visually-hidden">Select</span></th>{% endif %}<th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th>{% if runnable %}<th class="pick"><span class="visually-hidden">Run</span></th>{% endif %}</tr></thead><tbody>
+{% for s in board %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
+<tr>{% if runnable %}<td class="pick">{% if s.runnable %}<input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}">{% endif %}</td>{% endif %}<td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ s.company.name.split("|")[0].strip() }}</a>
 <span class="sub">{{ s.note.challenge|truncate(90) if s.note and s.note.challenge else s.company.canonical_domain }}</span></td>
 <td>{% if s.buyer %}{{ s.buyer.full_name }}<span class="sub">{{ s.buyer.role }}</span>{% elif s.contacts %}{{ s.contacts|length }} from your upload<span class="sub">one is chosen after research</span>{% else %}<span class="muted">Found after research</span>{% endif %}</td>
 <td class="nobreak">{{ s.channel }}{% for f in s.flags %}<span class="sub warn">{{ f }}</span>{% endfor %}</td>
 <td>{{ st.name }}<span class="sub{{ ' warn' if st.status in ('stopped', 'waiting') else '' }}">{{ {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'}[st.status] }}{{ ': ' ~ st.detail if st.detail }}</span>
 <span class="sub">{{ s.done_steps }} of {{ s.steps|length }} steps done</span></td>
 <td>{% if not s.finished and (worker.stopped or not worker.alive) %}<span class="warn">Nothing moves until the worker runs: see the notice above.</span>{% elif s.next_for_you.startswith('Nothing') %}<span class="muted">{{ s.next_for_you }}</span>{% else %}{{ s.next_for_you }}{% endif %}</td>
-<td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td></tr>
-{% else %}<tr><td colspan="6" class="empty">No companies in this campaign.</td></tr>{% endfor %}
-</tbody></table></div>
+<td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td>
+{% if runnable %}<td class="pick">{% if s.runnable %}<button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="{{ 'Try again' if s.runnable == 'retry' else 'Start' }}: {{ cname }}" title="{{ 'Try the stopped step again' if s.runnable == 'retry' else 'Start it now, ahead of its batch' }}">{{ icon('play') }}</button>{% endif %}</td>{% endif %}</tr>
+{% else %}<tr><td colspan="8" class="empty">No companies in this campaign.</td></tr>{% endfor %}
+</tbody></table></div></form>
 <p class="note">Stage is the first step not yet done. Open a company to see every step and when the next one starts.{% if cid %}
 <a href="/engine/export.csv?campaign={{ cid }}">Export approved drafts as CSV</a>{% endif %}</p>
 </section>

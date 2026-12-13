@@ -69,3 +69,10 @@ document.addEventListener("change", function (e) {
     if (!touched && !busy && !document.hidden) window.location.reload();
   }, secs * 1000);
 })();
+
+// D-078: Select all on the company list ticks every row that can be run.
+document.addEventListener("change", function (e) {
+  var name = e.target.getAttribute && e.target.getAttribute("data-select-all");
+  if (!name || !e.target.form) return;
+  e.target.form.querySelectorAll('input[name="' + name + '"]').forEach(function (b) { b.checked = e.target.checked; });
+});

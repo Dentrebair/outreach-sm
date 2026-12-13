@@ -1,8 +1,8 @@
-{% extends "base.html" %}{% block title %}{{ pb.name }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs %}{% block title %}{{ pb.name }}{% endblock %}
 {% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
 {% macro section(title, text) %}<section class="pb-section"><h3>{{ title }}</h3>{% if text %}{{ text|readable }}{% else %}<p class="muted">No change: this step keeps its base prompt.</p>{% endif %}</section>{% endmacro %}
 {% block content %}
-<header class="page-head"><div><p class="crumb"><a href="/playbooks">Playbooks</a></p><h1>{{ pb.name }}</h1>
+<header class="page-head"><div>{{ crumbs([('Playbooks', '/playbooks')]) }}<h1>{{ pb.name }}</h1>
 <p class="page-sub"><span class="badge {{ 'b-ok' if pb.status == 'ACTIVE' else 'b-warn' }}">{{ pb.status|capitalize }}</span><span>v{{ v.version }}</span></p></div></header>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 {% if saved %}<div class="banner good">Saved as v{{ v.version }}. Companies researched from now on can use it; emails already drafted keep the version that shaped them.</div>{% endif %}

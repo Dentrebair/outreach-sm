@@ -1,6 +1,6 @@
-{% extends "base.html" %}{% block title %}New playbook{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs %}{% block title %}New playbook{% endblock %}
 {% block content %}
-<header class="page-head"><div><p class="crumb"><a href="/playbooks">Playbooks</a></p><h1>New playbook</h1></div></header>
+<header class="page-head"><div>{{ crumbs([('Playbooks', '/playbooks')]) }}<h1>New playbook</h1></div></header>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 <form method="post" action="/playbooks/generate" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="pb-instructions">Your instruction</label>

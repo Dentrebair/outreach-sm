@@ -58,8 +58,9 @@ def queue_existing(db: Database, *, campaign_id: str | None = None) -> int:
 
 
 def run_checks(db: Database, cfg: EngineConfig, rh: Any, *, now: dt.datetime | None = None,
-               actor: str = ACTOR) -> dict[str, Any]:
-    """Move every open check on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id)."""
+               actor: str = ACTOR, contact_id: str | None = None) -> dict[str, Any]:
+    """Move every open check on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id). `contact_id`
+    (D-078, Check now on the drafts page): that person's check only."""
     now = now or dt.datetime.now(dt.timezone.utc)
     stats: dict[str, Any] = {"searched": 0, "added": 0, "linkedin": 0, "email": 0, "failed": 0, "waiting": 0, "credits": 0}
     if not cfg.linkedin.enabled:
@@ -69,7 +70,8 @@ def run_checks(db: Database, cfg: EngineConfig, rh: Any, *, now: dt.datetime | N
                   "THEN ct.profile_url END AS uploaded_profile "
                   "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "JOIN engine_opportunities o ON o.id=l.opportunity_id JOIN engine_companies co ON co.id=o.company_id "
-                  "WHERE l.state = ANY(%s) ORDER BY l.created_at", (list(OPEN),))
+                  "WHERE l.state = ANY(%s) AND (%s::uuid IS NULL OR l.contact_id=%s::uuid) ORDER BY l.created_at",
+                  (list(OPEN), contact_id, contact_id))
     started_today = int(db.one("SELECT count(*) AS n FROM engine_linkedin_outreach WHERE started_at >= date_trunc('day', %s::timestamptz)",
                                (now,))["n"])
     for row in rows:

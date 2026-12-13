@@ -106,7 +106,6 @@ def test_the_page_has_no_approve_button(db, policy, written):
 
 
 def test_the_linkedin_send_approves_the_texts_on_screen(db, policy, written, monkeypatch):
-    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
     w = build(db, policy, written, approve=False)
     client, html, csrf = page(w)
     r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
@@ -124,7 +123,7 @@ def test_the_linkedin_send_approves_the_texts_on_screen(db, policy, written, mon
 
 
 def test_the_linkedin_send_icon_reports_why_nothing_went(db, policy, written, monkeypatch):
-    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: False)
+    monkeypatch.setattr("dentrebair.engine.linkedin_send.live_permitted", lambda sender: (False, "live sending is off"))
     w = build(db, policy, written)
     client, html, csrf = page(w)
     r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
@@ -196,7 +195,6 @@ def test_a_failed_regenerate_can_be_asked_again(db, written):
 
 
 def test_the_page_locks_the_linkedin_texts_once_the_request_has_gone(db, policy, written, monkeypatch):
-    monkeypatch.setattr("dentrebair.engine.linkedin_send.in_working_hours", lambda *a: True)
     w = build(db, policy, written)
     client, html, csrf = page(w)
     client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})

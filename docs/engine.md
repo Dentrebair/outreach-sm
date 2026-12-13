@@ -225,11 +225,14 @@ status but never used as the recipient (AT-41). Without a verified address the o
 draft is still written (AT-40). Tests and scripts never make SMTP checks: only the CLI passes the verifier.
 
 **ReachHunt, the third way** (D-062, `email_lookup.py`). Only when the published address and Reacher's patterns both got
-a real answer and neither was confirmed. "Could not connect to the mail server" (outbound port 25 blocked) is not an
-answer, so ReachHunt is not paid for it; run `dentrebair engine emails --retry` once Reacher can reach mail servers.
+a real answer and neither was confirmed. Since D-080, "could not connect to the mail server" (outbound port 25 blocked) or no Reacher at all also sends the
+contact to ReachHunt at once, so a blocked port never stalls the lookup.
 The review page's **Find email** button (D-067, `find_now`) runs the first two ways for that buyer and, when they give no
 confirmed address or cannot run (port 25 blocked), starts ReachHunt at once, even while LinkedIn still has its turn: the
 operator's click is the go-ahead. Each click ("Check again") moves the lookup on one step; the daily limit still applies.
+Since D-080 every lookup starts at once and the worker moves it on every run (2 minutes); Find email also runs after a
+LinkedIn reply. The review page shows its step (1 to 3), when it was last checked and when next. The
+LinkedIn activity check shows its step (1 or 2 of 2) and a **Check now** button that runs it for that buyer at once.
 ReachHunt's free people search (by the company's name, then its first word, then the person's name alone) must find
 exactly one member whose company website is the company's domain and whose first name matches; a first-name field
 holding only a title ("CA") passes, and the full name decides once the person is added. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
@@ -264,8 +267,8 @@ texts for LinkedIn-route drafts that have none. The review page (D-066) has a Li
 section; each shows its text with an action rail beside it that follows the scroll: send, edit, regenerate, reject
 (with a reason). There is no approve button: Send approves the version on screen (`approve_seen`, refused when the
 draft changed since the page was opened) and then sends. The LinkedIn Send starts the connection request now
-(`run_outreach(opportunity_id=...)`) with every rule in force and says why when nothing went (working hours, limits,
-live sending off). The email Send sends now (a dry run while live sending is off); with no address it first asks for
+(`run_outreach(opportunity_id=...)`) with every rule in force and says why when nothing went (limits, live sending off).
+It goes at any hour (D-080). The email Send sends now (a dry run while live sending is off); with no address it first asks for
 one, and nothing is tried without it; on the LinkedIn route before the email is due it approves the email, which goes
 on its own when the wait ends. Edit opens that part's texts in place (`?edit=email` or `?edit=linkedin`; the email's
 form also holds its recipient). Regenerate runs at once on the page (no worker needed) and asks the model for clearly
@@ -287,20 +290,19 @@ controls attestation, no emergency stop):
   containing `{` or `}` wait (ReachHunt spin syntax). Once the request has gone, the note and message are locked (an
   edit or regenerate is refused); rejecting the LinkedIn DM before the message goes deletes the campaign and starts
   the email path.
-  At most `engine.linkedin.send.max_requests_per_day` (10) a day, inside the prospect's working hours (09:00-18:00 in
-  their country, `engine.linkedin.send.timezones`);
-- accepted at any time before `accept_wait_hours` (4) from the request: ReachHunt sends the approved first message on
+  At most `engine.linkedin.send.max_requests_per_day` (10) a day, at any hour (D-080);
+- accepted at any time before `accept_wait_hours` (3, D-080) from the request: ReachHunt sends the approved first message on
   acceptance, at any hour (operator, 2026-12-11); the app only watches the conversation for that message and never
   sends it itself, so it cannot go twice. A late acceptance still gets the message from ReachHunt;
-- a reply on LinkedIn ends the email path; ReachHunt's paid email search waits while LinkedIn still has its chance
-  (`holds_email_search`) and never runs after a reply;
-- no acceptance, or no reply within `reply_wait_hours` (4) of the first message: the address (the draft's own, or a
+- a reply on LinkedIn ends the email path; ReachHunt's email search starts at once for every contact (D-080) and stops
+  only once they reply on LinkedIn (`replied_on_linkedin`);
+- no acceptance, or no reply within `reply_wait_hours` (3, D-080) of the first message: the address (the draft's own, or a
   ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, as soon
   as it is due, at any hour and any day (D-071). No address found: `no_address`.
 `dentrebair engine linkedin --send` runs one step; `--loop` repeats the checks, lookups and sends every
-`engine.linkedin.send.poll_minutes` (60, operator 2026-12-11) so the 4-hour waits move (`engine work` runs one step when
-its queue empties). Hourly runs mean an acceptance is acted on up to an hour after ReachHunt reports it, and an email
-can go up to an hour after its wait ends. Webhooks and replies are L4.
+`engine.linkedin.send.poll_minutes` (2, D-080); the worker in the web service does the same every run, so an acceptance
+or a due email is acted on within about 2 minutes. These runs read ReachHunt's stored copy of LinkedIn, so they add no
+LinkedIn activity. Webhooks and replies are L4.
 
 **Desire, Urgency, Trust and readiness** are set by code (D-052). Urgency is never invented: it is evidenced,
 absent or unknown. Readiness follows the evidence gates:
@@ -674,8 +676,14 @@ start, or why it will not start (list paused, no worker). Each stopped or waitin
 steps say "starts by itself after …". The board's **For you** column and the company page's **What you need to do**
 box show the same. An identity question is answered there: **A different business** confirms and screens it, **The
 same business** leaves it out as a duplicate (`POST /engine/companies/{id}/identity`, audited).
-A step whose task failed shows **Try again** (company page; **Try again for N** on the board for the whole list): a
-new task doing the same work (`tasks.retry`, `POST /engine/campaigns/{id}/retry`, D-072).
+Screening a company from an uploaded list skips the Indeed and review pulls (D-079): your sheet carries the pain
+points, so it reads the homepage, checks each pain point's link and quote, and makes one model call, in seconds. The
+worker runs up to `engine.parallel_tasks` (4) tasks at once.
+A step whose task failed shows **Try again** on the company page: a new task doing the same work (`tasks.retry`,
+`POST /engine/campaigns/{id}/retry`, D-072). On the board, each company with something to run has a tick box and a play
+button at the end of its row; **Select all** and **Run selected** do the same for many (`POST /engine/campaigns/{id}/run`,
+D-078). Run tries every stopped step again, or starts a company still waiting for its batch. A research stop is one
+short line; the model's longer reason is folded under **Why**.
 The trash icon beside the title deletes an uploaded list after one confirmation: its companies (those in no other
 list), research, drafts and tasks go, so the sheet can be uploaded again from scratch; spending rows stay, unlinked.
 A list where anyone was already contacted cannot be deleted (`uploads.delete_list`, D-073).

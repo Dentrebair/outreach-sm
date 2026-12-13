@@ -3,7 +3,7 @@
 For a buyer on the LinkedIn route (linkedin.py) whose note, first message and email the operator approved together
 (linkedin_texts.py, drafts.approve), `run_outreach` moves the row on, one step per run:
 
-  planned   -> LinkedIn texts approved, live sending permitted, inside the prospect's working hours, under the daily request limit:
+  planned   -> LinkedIn texts approved (Send), live sending permitted, under the daily request limit, at once (D-080):
                a one-person ReachHunt campaign is created with the approved note, read back (the note word for word,
                exactly one person), then started -> inviting. Anything ReachHunt did not keep: the campaign is deleted
                and the email path starts.
@@ -16,7 +16,7 @@ For a buyer on the LinkedIn route (linkedin.py) whose note, first message and em
   emailing  -> a LinkedIn reply still cancels the email. Otherwise the address: the draft's own, or ReachHunt's email
                search (now released for this buyer, D-062's lookup), attached to the approved draft only when rated
                valid and on the company's domain. The approved email then goes through the normal sender (every send
-               check runs again) inside working hours -> emailed. No address found -> no_address.
+               check runs again) -> emailed. No address found -> no_address.
 
 Nothing goes to LinkedIn or the mailbox unless live sending is permitted (LIVE_SENDING_ENABLED, the controls
 attestation, no emergency stop). Every send is bound to the operator's approval of the exact text. The LinkedIn DM
@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.config import EngineConfig
@@ -39,28 +38,8 @@ from dentrebair.persistence.db import Database
 
 ACTOR = "engine:linkedin_send"
 ACTIVE = ("planned", "inviting", "invited", "accepted", "messaged", "emailing")
-BEFORE_EMAIL = ("planned", "inviting", "invited", "accepted", "messaged", "replied")   # ReachHunt's paid email search waits
+BEFORE_EMAIL = ("planned", "inviting", "invited", "accepted", "messaged")    # LinkedIn still has its turn; the email waits
 ACCEPTED_STATES = ("accepted", "connected")       # ReachHunt's inviteState once the request is accepted
-FRIDAY_SATURDAY = ("SA", "QA", "KW", "BH", "OM")
-
-
-# ---------------------------------------------------------------- working hours
-def prospect_zone(cfg: EngineConfig, country: str | None, default_tz: str) -> ZoneInfo:
-    return ZoneInfo(cfg.linkedin.send.timezones.get((country or "").upper(), default_tz))
-
-
-def is_working_day(cfg: EngineConfig, country: str | None, default_tz: str, now: dt.datetime) -> bool:
-    """Not the weekend in the prospect's country: Saturday and Sunday, or Friday and Saturday where that is the working
-    week (the UAE moved to Saturday and Sunday in 2022)."""
-    local = now.astimezone(prospect_zone(cfg, country, default_tz))
-    return local.weekday() not in ((4, 5) if (country or "").upper() in FRIDAY_SATURDAY else (5, 6))
-
-
-def in_working_hours(cfg: EngineConfig, country: str | None, default_tz: str, now: dt.datetime) -> bool:
-    """A working day, work_start_hour to work_end_hour in the prospect's country (connection requests)."""
-    s = cfg.linkedin.send
-    local = now.astimezone(prospect_zone(cfg, country, default_tz))
-    return is_working_day(cfg, country, default_tz, now) and s.work_start_hour <= local.hour < s.work_end_hour
 
 
 # ---------------------------------------------------------------- the run
@@ -101,9 +80,6 @@ class Ctx:
     def __init__(self, db, cfg, rh, sender, now, stats, actor, live, why_not):
         self.db, self.cfg, self.rh, self.sender, self.now, self.stats, self.actor = db, cfg, rh, sender, now, stats, actor
         self.live, self.why_not = live, why_not
-
-    def hours(self, row: dict) -> bool:
-        return in_working_hours(self.cfg, row["country"], self.sender.rt.settings.sending_timezone, self.now)
 
 
 def live_permitted(sender: Any) -> tuple[bool, str]:
@@ -224,8 +200,6 @@ def _planned(x: Ctx, row: dict) -> None:
         return _move(x, row, "withdrawn", "the person or their domain is on the suppression list")
     if not x.live:
         return _wait(x, row, x.why_not)
-    if not x.hours(row):
-        return _wait(x, row, "outside the prospect's working hours; the request goes in the next window")
     today = x.db.one("SELECT count(*) AS n FROM engine_linkedin_outreach WHERE inviting_at >= date_trunc('day', %s::timestamptz)",
                      (x.now,))["n"]
     if today >= x.cfg.linkedin.send.max_requests_per_day:
@@ -469,7 +443,7 @@ def _emailing(x: Ctx, row: dict) -> None:
 
 
 # ---------------------------------------------------------------- for the email lookup and the page
-def holds_email_search(db: Database, contact_id: str) -> bool:
-    """ReachHunt's paid email search waits while LinkedIn still has its chance, and never runs after a LinkedIn reply."""
-    return db.one("SELECT 1 AS x FROM engine_linkedin_outreach WHERE contact_id=%s AND route='linkedin' AND state = ANY(%s) LIMIT 1",
-                  (contact_id, list(BEFORE_EMAIL))) is not None
+def replied_on_linkedin(db: Database, contact_id: str) -> bool:
+    """D-080: the email search starts at once for every contact; it stops only once they replied on LinkedIn."""
+    return db.one("SELECT 1 AS x FROM engine_linkedin_outreach WHERE contact_id=%s AND route='linkedin' AND state='replied' LIMIT 1",
+                  (contact_id,)) is not None

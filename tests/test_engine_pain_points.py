@@ -60,6 +60,9 @@ def test_screening_checks_each_quote_on_its_page_and_takes_a_linkedin_quote_as_y
     tid = db.one("SELECT id FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (co,))["id"]
     run_one(db, rt.gateway, rt.handlers, owner="test", task_id=str(tid))
     assert fetcher.calls.count(NEWS) == 1 and not any("linkedin" in u for u in fetcher.calls)   # each page opened once
+    notes = db.one("SELECT notes FROM engine_company_assessments WHERE company_id=%s", (co,))["notes"]
+    assert "jobs and reviews: not pulled, the uploaded sheet carries the pain points" in notes          # D-079
+    assert not any(n.startswith(("jobs:", "trustpilot", "google lowest")) for n in notes)
     points = uploads.pain_points(db, res.campaign_id, co)
     assert [p["status"] for p in points] == ["found", "not_found", "pasted", "no_link"]
     page = db.one("SELECT * FROM engine_evidence WHERE id=%s", (points[0]["evidence_id"],))

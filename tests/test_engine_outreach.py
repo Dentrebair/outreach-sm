@@ -326,7 +326,7 @@ def test_at41_catch_all_address_is_never_verified_and_the_draft_waits(db, outrea
     v = FakeVerifier(verify="ACCEPT_ALL")
     x = outreach(email=v)
     done(x, "buyer", "draft")
-    assert v.calls == [("verify", f"sara.haddad@{DOMAIN}")]
+    assert sorted(v.calls) == [("find", "Omar Khalil", DOMAIN), ("verify", f"sara.haddad@{DOMAIN}")]   # D-080: every contact
     assert [(e["email"], e["status"], e["source"]) for e in emails_of(db, x.oid)] == [(f"sara.haddad@{DOMAIN}", "ACCEPT_ALL", "published")]
     assert x.tasks["buyer"]["result"]["contact_pending"] is True and x.tasks["buyer"]["result"]["email"] == "ACCEPT_ALL"
     assert opp_row(db, x.oid)["contact_pending"] is True and draft_of(db, x.oid)["recipient"] is None

@@ -1,6 +1,6 @@
-{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ m.subject }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, crumbs %}{% block title %}{{ m.subject }}{% endblock %}
 {% block content %}
-<header class="page-head"><div><p class="crumb"><a href="/outreach?status=APPROVAL_REQUIRED">Approvals</a></p><h1>{{ m.subject }}</h1>
+<header class="page-head"><div>{{ crumbs([('Approvals', '/outreach?status=APPROVAL_REQUIRED')]) }}<h1>{{ m.subject }}</h1>
 <p class="page-sub"><span class="badge">{{ state(m.status) }}</span>Version {{ m.version }}<a href="/prospects/{{ m.prospect_id }}">Opportunity &amp; evidence</a></p></div></header>
 {% if dry %}<div class="banner warn">Dry run: sending records the message but does not contact the recipient.</div>{% endif %}
 

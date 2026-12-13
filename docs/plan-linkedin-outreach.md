@@ -20,9 +20,9 @@ buyer chosen
            -> email only, as today
        one profile on the company's domain that posted recently
            -> 1. connection request with a note (text only)
-              2. not accepted within 4 hours         -> find the email address, send the email
-                 accepted within 4 hours             -> first LinkedIn message (text only)
-              3. no reply to that message in 4 hours -> find the email address, send the email
+              2. not accepted within 3 hours         -> find the email address, send the email
+                 accepted within 3 hours             -> first LinkedIn message (text only)
+              3. no reply to that message in 3 hours -> find the email address, send the email
                  they reply                          -> the conversation continues on LinkedIn; no email
 ```
 
@@ -56,10 +56,10 @@ point, even after the email went, moves the conversation to LinkedIn and stops f
    "withdrawAfterDays"}`. In the older `sequence` format ReachHunt accepts the note and silently drops it (seen
    2026-12-10), so the app reads the campaign back and refuses to start it unless the note is there word for word.
    Campaign names are limited to 60 characters.
-5. **Accepted within 4 hours.** The app sends the approved first message through ReachHunt's conversation API as soon
+5. **Accepted within 3 hours** (4 until D-080). The app sends the approved first message through ReachHunt's conversation API as soon
    as it sees the acceptance, at any hour, not at the end of the wait (operator, 2026-12-11), and starts a second
-   4-hour wait for a reply. Both waits are settings (`engine.linkedin.accept_wait_hours`,
-   `engine.linkedin.reply_wait_hours`, default 4).
+   3-hour wait for a reply. Both waits are settings (`engine.linkedin.accept_wait_hours`,
+   `engine.linkedin.reply_wait_hours`, 3 since D-080).
 6. **No answer in time: find the address, then email.** Only now does the paid email search run:
    - the free steps (address on the website, Reacher patterns) already ran when the buyer was chosen, as today; if one
      of them found a confirmed address, it is used at once;
@@ -76,15 +76,15 @@ point, even after the email went, moves the conversation to LinkedIn and stops f
    If no address is found, the email stays unsent and the opportunity is marked "no address"; the LinkedIn request
    stays open until it is withdrawn.
 7. **Replies, on either channel.** LinkedIn replies arrive by webhook (`message.received`) and, as a safety net, by
-   polling the conversation every hour (`engine.linkedin.send.poll_minutes`, 60; operator 2026-12-11), because ReachHunt only fires that webhook for messages under 10
+   polling the conversation every 2 minutes (`engine.linkedin.send.poll_minutes`, 2 since D-080; was 60), because ReachHunt only fires that webhook for messages under 10
    minutes old when it picks them up. The poll reads ReachHunt's stored copy of the conversation (its API returns a
    `syncedAt` time for its own last refresh from LinkedIn), so it adds no LinkedIn activity; it runs only for prospects
-   inside a wait, and only during working hours. Email replies arrive through the existing mailbox monitor. For each reply the
+   inside a wait. Email replies arrive through the existing mailbox monitor. For each reply the
    app drafts an answer from the research and the conversation; the operator edits or approves it with one click;
    the app sends it on that channel. "Not interested" or "stop" on either channel suppresses the person everywhere.
 8. **Limits.** At most 10 connection requests a day (setting), under ReachHunt's account limits, which should be
-   lowered to about 60 to 70 a week (now 120). Requests, first messages and emails go only during the prospect's
-   working hours (09:00 to 18:00 in their country); a wait that ends outside them sends at the next 09:00.
+   lowered to about 60 to 70 a week (now 120). Since D-080 the request goes when the operator presses
+   Send, at any hour; first messages and emails go as soon as they are due (the working-hours window is removed).
 
 ## Webhooks
 

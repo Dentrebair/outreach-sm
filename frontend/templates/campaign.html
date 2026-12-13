@@ -1,8 +1,8 @@
-{% extends "base.html" %}{% from "_ui.html" import state %}{% block title %}{{ c.name }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, crumbs %}{% block title %}{{ c.name }}{% endblock %}
 {% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
 {% block content %}
 <header class="page-head">
-  <div><p class="crumb"><a href="/">Campaigns</a></p><h1>{{ c.name }}</h1>
+  <div>{{ crumbs([('Campaigns', '/')]) }}<h1>{{ c.name }}</h1>
     <p class="page-sub"><span class="badge">{{ state(c.status) }}</span><span class="badge">{{ state(c.mode) }}</span></p></div>
   <div class="actions">
     {% for s in ['RUNNING','PAUSED','STOPPED'] %}<form method="post" action="/campaigns/{{ c.id }}/status"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ s }}"><button class="{{ 'secondary' if s != 'RUNNING' else '' }}">{{ {'RUNNING':'Start / resume','PAUSED':'Pause','STOPPED':'Stop'}[s] }}</button></form>{% endfor %}
