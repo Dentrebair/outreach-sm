@@ -2,14 +2,13 @@
 {% block content %}
 <header class="page-head"><div><h1>Ranked opportunities</h1>
 <p class="page-sub">{% if board is not none %}Every company you uploaded, where it stands now. Open one to see each step.{% else %}Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.{% endif %}</p></div>
-<div class="actions"><a class="btn" href="/engine/upload">Add companies</a>{% if cid %}
-<a class="btn secondary" href="/engine/export.csv?campaign={{ cid }}">Export approved drafts (CSV)</a>{% endif %}
+<div class="actions"><a class="btn" href="/engine/upload">Add companies</a>
 {% if board is not none %}<details class="delete-list"><summary class="icon-btn" aria-label="Delete this list" title="Delete this list">{{ icon('delete') }}</summary>
 <div class="delete-list-box"><p><b>Delete this list?</b> Its companies, their research and drafts are removed, so you can add them again from scratch. What was spent stays in Usage. A list where anyone was already contacted cannot be deleted.</p>
 <form method="post" action="/engine/campaigns/{{ cid }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Delete the list</button></form></div></details>{% endif %}</div></header>
 
-{% if campaigns %}<nav class="filters" aria-label="Campaign">{% for c in campaigns %}
-<a href="/engine?campaign={{ c.id }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name }}</a>{% endfor %}</nav>{% endif %}
+{% if campaigns %}<nav class="list-tabs" aria-label="Lists">{% for c in campaigns %}
+<a href="/engine?campaign={{ c.id }}" title="{{ c.name }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name|list_label }}</a>{% endfor %}</nav>{% endif %}
 
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
 {{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Each company is screened, researched and drafted in turn; the bar below shows how far it has got.</p>
@@ -27,7 +26,9 @@
 <progress max="{{ total }}" value="{{ fin }}" aria-label="Companies finished">{{ fin }} of {{ total }}</progress>
 <p class="note">A company is finished when every step is done, or it stopped, or it is waiting for you.</p></div>{% endif %}
 {% set failed = board|selectattr('current.retry_task')|list|length %}
-{% if failed %}<div class="list-progress"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause shown in its Stage column (a missing key, say), then try again.</p>
+{% if failed %}<div class="list-progress"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause, then try again.</p>
+<ul class="points">{% for detail, group in board|selectattr('current.retry_task')|groupby('current.detail') %}{% if loop.index <= 3 %}
+<li>{{ group[0].current.name }}, {{ group|length }} compan{{ 'y' if group|length == 1 else 'ies' }}: {{ detail }}</li>{% endif %}{% endfor %}</ul>
 <form method="post" action="/engine/campaigns/{{ cid }}/retry" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Try again for {{ failed }}</button></form></div>{% endif %}
 <section><h2>Companies</h2>
 <div class="table-scroll"><table class="board"><thead><tr><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th></tr></thead><tbody>
@@ -42,7 +43,8 @@
 <td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td></tr>
 {% else %}<tr><td colspan="6" class="empty">No companies in this campaign.</td></tr>{% endfor %}
 </tbody></table></div>
-<p class="note">Stage is the first step not yet done. Open a company to see every step and when the next one starts.</p>
+<p class="note">Stage is the first step not yet done. Open a company to see every step and when the next one starts.{% if cid %}
+<a href="/engine/export.csv?campaign={{ cid }}">Export approved drafts as CSV</a>{% endif %}</p>
 </section>
 {% else %}
 {% if m %}<dl class="stats">

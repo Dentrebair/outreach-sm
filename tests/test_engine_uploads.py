@@ -357,6 +357,8 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     home = client.get(r.headers["location"])
     assert "Uploaded list.csv." in home.text and "Alpha Fixture" in home.text and "Quotes take days" in home.text
     assert "1 from your upload" in home.text and "of $0.45" in home.text
+    assert 'class="list-tabs"' in home.text and ">Board (FIXTURE)</a>" in home.text              # D-077: a quiet tab
+    assert "Export approved drafts as CSV" in home.text and "Export approved drafts (CSV)" not in home.text
     cid = r.headers["location"].split("campaign=")[1].split("&")[0]
     co = db.one("SELECT id FROM engine_companies WHERE canonical_domain='alpha-fixture.example'")["id"]
     page = client.get(f"/engine/companies/{co}?campaign={cid}")

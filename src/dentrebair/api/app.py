@@ -95,6 +95,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         templates.env.filters[_name] = getattr(presentable, _name)
     _css = FRONTEND / "static" / "app.css"
     templates.env.globals["asset_v"] = lambda: str(int(_css.stat().st_mtime))   # a changed stylesheet is always reloaded
+    templates.env.filters["list_label"] = presentable.list_label   # D-077: a list's short name for its tab
+    templates.env.globals["app_version"] = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7]   # which commit is deployed
     templates.env.filters["first_upper"] = lambda v: (str(v)[:1].upper() + str(v)[1:]) if v else ""   # keeps "LinkedIn"
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
         r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +

@@ -69,3 +69,13 @@ def qty(value) -> str:
     except (TypeError, ValueError):
         return str(value)
     return f"{f:,.0f}" if f == int(f) else f"{f:,.2f}".rstrip("0").rstrip(".") if abs(f) >= 0.01 else f"{f:.4f}"
+
+
+def list_label(name: str | None, limit: int = 32) -> str:
+    """D-077: a list's tab name: an upload's file name without 'Upload', the date, the extension or underscores,
+    cut to `limit` characters. The full name goes in the tab's title."""
+    text = re.sub(r"^Upload\s+", "", (name or "").strip())
+    text = re.sub(r"\s+\d{4}-\d{2}-\d{2}$", "", text)
+    text = re.sub(r"\.(xlsx|csv)$", "", text, flags=re.I)
+    text = " ".join(text.replace("_", " ").split()) or "Untitled list"
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

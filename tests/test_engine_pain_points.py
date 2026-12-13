@@ -162,3 +162,32 @@ def test_a_failed_playbook_shows_on_the_verification_step_with_try_again():
     step = Step("Opportunity verified")
     _not_verified(step, {"id": "t-1", "status": "failed", "last_error": "model timed out (FIXTURE)"}, [], 40, None)
     assert step.status == "stopped" and step.retry_task == "t-1" and step.detail.startswith("first testing a gap")
+
+
+# ================================================================ D-077: the list page
+def test_a_list_tab_shows_a_short_name():
+    from dentrebair.api.presentable import list_label
+    assert list_label("Upload US_SMB_Leads_Company_Website_Country_Dec2026.xlsx 2026-12-12") == "US SMB Leads Company Website Co…"
+    assert list_label("Upload leads.csv 2026-12-12") == "leads" and list_label("Pasted list, 12 Dec") == "Pasted list, 12 Dec"
+
+
+def test_the_error_banner_lists_each_error_once_with_how_many_companies_it_stopped(db, policy):
+    from fastapi.testclient import TestClient
+
+    from dentrebair.api.app import create_app
+    from tests.conftest import make_settings
+    from tests.helpers import make_rt
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    client.app.state.resolve = lambda d: True
+    page = client.get("/engine/upload?mode=file")
+    csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    data = csv_bytes("Alpha Fixture,alpha-fixture.example,AE,,,,,,,,,,,,", "Beta Fixture,beta-fixture.example,AE,,,,,,,,,,,,")
+    r = client.post("/engine/upload", data={"csrf": csrf, "company_usd": "0.45"}, files={"file": ("list.csv", data, "text/csv")},
+                    follow_redirects=False)
+    cid = r.headers["location"].split("campaign=")[1].split("&")[0]
+    db.run("UPDATE engine_research_tasks SET status='failed', termination_reason='provider_unavailable', "
+           "last_error='OPENROUTER_API_KEY is not set (FIXTURE)' "
+           "WHERE campaign_id=%s AND kind='screen'", (cid,))
+    home = client.get(f"/engine?campaign={cid}")
+    assert "2 companies stopped on an error." in home.text
+    assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Screened, 2 companies:" in home.text

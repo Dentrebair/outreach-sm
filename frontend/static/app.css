@@ -534,3 +534,10 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .pain-points > li > p { margin: 0 0 var(--space-xs); font-weight: 600; }
 .pain-ok { color: var(--color-success); }
 .pain-hint { color: var(--color-muted); }
+
+/* D-077: the lists as quiet tabs, not buttons; the full name is in the title */
+.list-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-lg); border-bottom: 1px solid var(--color-rule); margin-bottom: var(--space-lg); }
+.list-tabs a { display: inline-block; padding: var(--space-xs) 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--color-muted); text-decoration: none; white-space: nowrap; transition: color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out); }
+.list-tabs a:hover { color: var(--color-ink); }
+.list-tabs a[aria-current="true"] { color: var(--color-ink); border-bottom-color: var(--color-ink); font-weight: 600; }
+.list-tabs a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
