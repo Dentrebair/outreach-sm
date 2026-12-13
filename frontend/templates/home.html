@@ -5,7 +5,6 @@
 
 <dl class="stats">
   <div class="stat"><dt>Messages that need review</dt><dd class="stat-value">{{ pending }}</dd><dd><a href="/outreach?status=APPROVAL_REQUIRED">Open approvals</a></dd></div>
-  <div class="stat"><dt>Critical controls</dt><dd>{% if attestation and attestation.value.passed %}<span class="badge b-ok">Passed {{ (attestation.updated_at|day) }}</span>{% else %}<span class="badge b-bad">Not attested</span>{% endif %}</dd></div>
   <div class="stat"><dt>Auto send</dt><dd>{% if auto and auto.value.active %}<span class="badge b-warn">Activated</span>{% else %}<span class="badge">Off</span>{% endif %}</dd></div>
 </dl>
 

@@ -18,8 +18,8 @@ For a buyer on the LinkedIn route (linkedin.py) whose note, first message and em
                valid and on the company's domain. The approved email then goes through the normal sender (every send
                check runs again) -> emailed. No address found -> no_address.
 
-Nothing goes to LinkedIn or the mailbox unless live sending is permitted (LIVE_SENDING_ENABLED, the controls
-attestation, no emergency stop). Every send is bound to the operator's approval of the exact text. The LinkedIn DM
+Nothing goes to LinkedIn or the mailbox unless live sending is permitted (LIVE_SENDING_ENABLED, a live mailbox,
+no emergency stop). Every send is bound to the operator's approval of the exact text. The LinkedIn DM
 (note and first message) and the email are approved separately (operator, 2026-12-11): the request and the first
 message need the LinkedIn approval, the email its own; each must still be active and match the stored text.
 """

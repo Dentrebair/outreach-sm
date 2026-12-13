@@ -26,7 +26,6 @@ createdb dentrebair && createdb dentrebair_test
 cp .env.example .env                      # fill in what you have; keep LIVE_SENDING_ENABLED=false
 .venv/bin/dentrebair init                 # migrations + register the three mailboxes
 .venv/bin/python -m pytest                # 217 tests, ~14 s
-.venv/bin/dentrebair verify-controls      # runs the 87 critical tests, records the attestation
 .venv/bin/dentrebair serve                 # http://127.0.0.1:8000 (no login, local only)
 ```
 

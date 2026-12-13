@@ -22,7 +22,7 @@ from dentrebair.policies.estimates import savings_estimate
 from dentrebair.policies.outreach_rules import check_draft
 from dentrebair.schemas.outreach import EmailDraft, ImageEvaluation, InfographicBrief
 from tests.conftest import make_settings
-from tests.helpers import FakeTransport, attest_controls
+from tests.helpers import FakeTransport
 from tests.test_pipeline import gateway, setup
 
 
@@ -207,7 +207,6 @@ def test_swapping_or_tampering_image_invalidates_approval(db, policy):
     from dentrebair.orchestrator.tools import ToolRegistry
     rt.tools = ToolRegistry()
     register_tools(rt)
-    attest_controls(rt)
     Orchestrator(rt).process_prospect(pid)
     m = rt.db.one("SELECT * FROM messages")
     msg.approve(rt.db, str(m["id"]), "operator")
@@ -226,7 +225,6 @@ def test_inline_image_is_sent_exactly_as_approved(db, policy):
     from dentrebair.orchestrator.tools import ToolRegistry
     rt.tools = ToolRegistry()
     register_tools(rt)
-    attest_controls(rt)
     for mb in rt.db.all("SELECT id FROM mailboxes"):
         rt.db.run("UPDATE mailboxes SET provider_ref='AC'||key, health='{\"ok\": true}', last_health_check_at=now() WHERE id=%s", (mb["id"],))
     Orchestrator(rt).process_prospect(pid)

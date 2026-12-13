@@ -21,7 +21,7 @@ from dentrebair.engine.linkedin_send import campaign_problem, replied_on_linkedi
 from dentrebair.engine.sending import EngineSender
 from dentrebair.execution.suppression import suppress
 from tests.conftest import make_settings
-from tests.helpers import FakeTransport, attest_controls, make_rt
+from tests.helpers import FakeTransport, make_rt
 from tests.test_engine_email_lookup import SARA_ONLY, FakeReachHunt
 from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
 from tests.test_engine_linkedin_texts import MESSAGE, NOTE, planned, run_texts  # noqa: F401
@@ -122,7 +122,6 @@ def build(db, policy, x, *, live=True, keep_note=True, approve=True):
     transport = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=live), policy, transport=transport)
     ready_mailboxes(rt)
-    attest_controls(rt)
     db.run("UPDATE engine_contacts SET is_mock=false")   # stand-ins for real people; FakeTransport sends nothing anywhere
     if approve:                                          # the LinkedIn DM and the email are approved separately
         dr.approve(db, x.rt.cfg, x.did, actor="operator", part="linkedin")

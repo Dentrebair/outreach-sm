@@ -182,9 +182,5 @@ def seed_sendable(rt, *, email_status="VALID", is_mock=False, scope=(72.0, 64.0)
             "mailbox_id": mailbox_id, "company_id": company_id}
 
 
-def attest_controls(rt):
-    rt.repo.set_control("controls_attestation", {"passed": True, "tests": "critical"}, "test")
-
-
 def days_ago(n: int) -> date:
     return date.today() - timedelta(days=n)

@@ -280,8 +280,8 @@ itself when changed. Once sent, the email's rail is gone; "Reject this prospect"
 address is known: the email approval then binds the email but not the recipient (`engine_drafts.recipient_bound`
 false). An address found later is attached to the approved version without a new one, only when rated valid, on the
 company's own domain and not suppressed; an address the operator types always needs a new approval. `run_outreach`
-moves each approved prospect one step per run, and only while live sending is permitted (LIVE_SENDING_ENABLED, the
-controls attestation, no emergency stop):
+moves each approved prospect one step per run, and only while live sending is permitted (LIVE_SENDING_ENABLED, a live
+mailbox, no emergency stop):
 - the connection request: a one-person ReachHunt campaign in the `workflow` format: a connect step with the note,
   then an `invite_accepted` condition whose yes branch holds the approved first message (ReachHunt refuses to start a
   campaign without a message step, verified live 2026-12-11). It is read back before it starts (the note and the
@@ -375,7 +375,7 @@ with more other open opportunities.
 - the shared `outbox` ledger, where a row is either a legacy message or an engine draft;
 - the mailbox counters, so the per-mailbox (20) and global (60) daily limits cover both pipelines;
 - the transport behind the `execution` tool principal, the renderer, the unsubscribe footer, suppression, the
-  jurisdiction table, the controls attestation and the emergency stop.
+  jurisdiction table and the emergency stop.
 
 **Send step.** On `/engine/opportunities/{id}`, once the draft is approved, the page shows the email exactly as it
 will leave: sender mailbox, recipient, subject, body, signature and footer. The button carries a hash of that email,
@@ -396,7 +396,7 @@ across the authorised, active mailboxes, sharing the rotation with the legacy pi
 - the email is the one shown;
 - the mailbox, global and campaign limits (`engine.sending.campaign_daily_limit`);
 - the mailbox is authorised, active and passed a health check in the last 24 hours (live only);
-- no emergency stop; for live sends, `LIVE_SENDING_ENABLED=true`, a live transport and a recent controls attestation;
+- no emergency stop; for live sends, `LIVE_SENDING_ENABLED=true`, and a live transport (D-083: no safety-test run);
 - not a duplicate: this draft already sent, the address already emailed by either pipeline, or someone at the company
   emailed within `engine.sending.company_gap_days`;
 - the country rule: `block` refuses, `review` needs the operator's tick; the footer names the sender and the opt-out,

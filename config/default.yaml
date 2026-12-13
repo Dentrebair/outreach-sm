@@ -208,7 +208,6 @@ sending:
   consecutive_failures_pause: 3
   reconcile_grace_minutes: 10         # Hostinger: "dispatched within a few seconds, then saved to the sent folder"
   max_send_attempts: 3
-  controls_attestation_max_age_days: 1    # critical control tests must have passed within the last day
   mailboxes:
     - {key: info, address: info@dentrebair.in, env_id: HOSTINGER_INFO_MAILBOX_ID, display_name: "Dentrebair"}
     - {key: deepak, address: deepak@dentrebair.in, env_id: HOSTINGER_DEEPAK_MAILBOX_ID, display_name: "Deepak, Dentrebair"}

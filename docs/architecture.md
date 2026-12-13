@@ -128,7 +128,6 @@ Effective mode is the most restrictive of the environment and the campaign setti
 - `OUTREACH_MODE=AUTO_SEND`
 - campaign mode `AUTO_SEND`
 - an operator activation record
-- a critical-controls attestation less than 1 day old (the worker re-runs the tests daily; live sending needs it too)
 
 AUTO_SEND only auto-approves recipients in countries whose policy is `allow`.
 

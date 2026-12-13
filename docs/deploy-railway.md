@@ -4,8 +4,8 @@ One GitHub repo, one Docker image, one Railway project with two parts:
 
 | Part | What it runs | Public address |
 |---|---|---|
-| **web** | `dentrebair serve --host 0.0.0.0 --with-worker` (the Dockerfile's command): the review pages behind the password login, plus the worker in the background (sending, mailbox checks, research tasks, the hourly LinkedIn step, the daily control tests), which takes work from the queue every 2 minutes | yes |
-| **Postgres** | the database (`railway`) plus a test database (`dentrebair_test`) for the control tests | no |
+| **web** | `dentrebair serve --host 0.0.0.0 --with-worker` (the Dockerfile's command): the review pages behind the password login, plus the worker in the background (sending, mailbox checks, research tasks, the LinkedIn steps), which takes work from the queue every 2 minutes | yes |
+| **Postgres** | the database (`railway`) | no |
 
 There is no separate worker service (D-070). Run only one copy of the web service: two copies would each take
 work from the queue. The queue's leases keep a task from running twice, but sending and LinkedIn steps are meant to
@@ -42,7 +42,6 @@ In the web service's Variables tab, add every line from your `.env.local` except
 | Variable | Value |
 |---|---|
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (use the Postgres service's real name if Railway gave it a suffix) |
-| `TEST_DATABASE_URL` | the same address with `/railway` at the end changed to `/dentrebair_test` |
 | `OPERATOR_PASSWORD_HASH` | the `scrypt:` line from step 1.2, never the password itself |
 | `SESSION_SECRET` | any long random string (keeps you signed in across restarts) |
 | `LIVE_SENDING_ENABLED` | `false` for now |
@@ -57,9 +56,8 @@ Type the values into Railway yourself; never paste them into a chat.
 3. In Railway, open Postgres > Connect > Public Network and copy the connection address (it must show a real
    `….proxy.rlwy.net:<port>`, not `${{…}}`).
 4. Restore: `pg_restore --no-owner --no-acl -d "<public address>" dentrebair-for-railway.dump`.
-5. Create the test database: `psql "<public address>" -c "CREATE DATABASE dentrebair_test"`.
-6. Check the counts match (drafts, budget ledger, audit log) before going further.
-7. Remove the Postgres public address again (Settings > Networking). The app uses the private network.
+5. Check the counts match (drafts, budget ledger, audit log) before going further.
+6. Remove the Postgres public address again (Settings > Networking). The app uses the private network.
 
 ## 6. First start and checks
 
@@ -67,8 +65,7 @@ Type the values into Railway yourself; never paste them into a chat.
    domain: the sign-in page appears; sign in.
 2. Ranked opportunities shows no "Nothing is taking work from the queue" notice within a few minutes of starting.
 3. Mailboxes & controls > Mailbox health > Check now: every mailbox healthy.
-4. The log shows `controls PASSED` within a few minutes (the control tests against `dentrebair_test`).
-5. Only then set `LIVE_SENDING_ENABLED=true` on the web service, and redeploy.
+4. Only then set `LIVE_SENDING_ENABLED=true` on the web service, and redeploy. No safety-test run is needed (D-083).
 
 ## 7. Stopping and starting
 

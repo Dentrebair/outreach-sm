@@ -25,7 +25,7 @@ from dentrebair.execution.suppression import is_suppressed, suppress
 from dentrebair.integrations.hostinger.transport import InboundMessage
 from dentrebair.persistence.db import J
 from tests.conftest import make_settings
-from tests.helpers import FakeTransport, attest_controls, make_rt, seed_sendable
+from tests.helpers import FakeTransport, make_rt, seed_sendable
 from tests.test_engine_outreach import (BODY_L1, DOMAIN, SUBJECT, FakeVerifier, draft_of, drafted, opp_row,  # noqa: F401
                                         outreach)
 from tests.test_engine_research import make  # noqa: F401
@@ -48,7 +48,6 @@ def build(db, policy, drafted, *, live=True, verifier=None, llm=None, approve=Tr
     transport = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=live), policy, transport=transport, llm=llm)
     ready_mailboxes(rt)
-    attest_controls(rt)
     db.run("UPDATE engine_contacts SET is_mock=false")   # stand-ins for real people; FakeTransport sends nothing anywhere
     if approve:
         dr.approve(db, x.rt.cfg, x.did, actor="operator")
@@ -222,13 +221,10 @@ def test_mailbox_global_and_campaign_limits(w):
     assert "sending_limits" in failed(rep) and "campaign 0/0" in rep.detail and w.t.calls == []
 
 
-def test_live_needs_health_attestation_and_no_emergency_stop(w):
+def test_live_needs_health_and_no_emergency_stop(w):
     w.db.run("UPDATE mailboxes SET last_health_check_at=now() - interval '2 days'")
     assert "mailbox_ready" in failed(send(w))
     w.db.run("UPDATE mailboxes SET last_health_check_at=now()")
-    w.rt.repo.set_control("controls_attestation", {"passed": False}, "test")
-    assert "controls_permit" in failed(send(w))
-    attest_controls(w.rt)
     w.rt.repo.set_control("emergency_stop", {"active": True}, "test")
     assert "controls_permit" in failed(send(w)) and w.t.calls == []
 

@@ -67,12 +67,7 @@ def test_each_worker_pass_records_a_heartbeat(db):
     w.ex = SimpleNamespace(send_due=lambda: [], reconcile_pending=lambda: 0)
     w.mon = SimpleNamespace(poll=lambda: 0)
     w.engine = SimpleNamespace(tick=lambda: ["engine task t1 completed"])
-    orig = cli.attestation_due
-    cli.attestation_due = lambda rt: False
-    try:
-        w.tick()
-    finally:
-        cli.attestation_due = orig
+    w.tick()
     row = db.one("SELECT value, updated_by FROM system_controls WHERE key='worker_heartbeat'")
     assert row["updated_by"] == "web" and row["value"]["tasks"] == 1 and row["value"]["error"] is None
     assert board.worker_status(db)["alive"] is True

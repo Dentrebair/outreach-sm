@@ -12,7 +12,7 @@ from dentrebair.execution.service import ExecutionService
 from dentrebair.execution.suppression import is_opt_out, is_suppressed
 from dentrebair.integrations.hostinger.transport import InboundMessage
 from tests.conftest import make_settings
-from tests.helpers import FakeTransport, attest_controls, make_rt, seed_sendable
+from tests.helpers import FakeTransport, make_rt, seed_sendable
 
 pytestmark = pytest.mark.critical
 
@@ -21,7 +21,6 @@ pytestmark = pytest.mark.critical
 def live(db, policy):
     transport = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=True), policy, transport=transport)
-    attest_controls(rt)
     return rt, transport, ExecutionService(rt)
 
 
@@ -185,7 +184,6 @@ def test_global_limit_of_60_applies_across_mailboxes(live):
 
 def test_lower_configured_limits_apply(db, policy):
     rt = make_rt(db, make_settings(live_sending_enabled=True, daily_limit_per_mailbox=5), policy, transport=FakeTransport())
-    attest_controls(rt)
     ex = ExecutionService(rt)
     w = seed_sendable(rt, mailbox_key="info")
     _fill_counter(rt, w["mailbox_id"], 5)
@@ -232,6 +230,7 @@ def test_scenario_16_opt_out_suppresses_across_mailboxes_and_channels(live):
 def test_opt_out_detection_ignores_quoted_footer():
     assert is_opt_out("Please remove me from your list")
     assert is_opt_out("STOP emailing me")
+    assert is_opt_out("Thanks, but we're not interested.") and is_opt_out("No interest at the moment")
     assert not is_opt_out("Sounds interesting, let's talk Tuesday.\n\nOn Mon wrote:\n> reply \"unsubscribe\" and we will not contact you")
     assert not is_opt_out("Call me Tuesday.\n\nOn Mon wrote:\n> Prefer not to hear from us? Reply \"unsubscribe\" and we won't contact you again.")
 
@@ -324,11 +323,12 @@ def test_jurisdiction_block_and_review(live):
     assert ex.send(w2["message_id"]).status == "SENT"
 
 
-def test_live_send_requires_controls_attestation(db, policy):
-    rt = make_rt(db, make_settings(live_sending_enabled=True), policy, transport=FakeTransport())
+def test_live_send_needs_no_safety_test_run(db, policy):
+    t = FakeTransport()
+    rt = make_rt(db, make_settings(live_sending_enabled=True), policy, transport=t)
     ex = ExecutionService(rt)
     w = seed_sendable(rt)
-    assert "controls_permit" in failed(ex.send(w["message_id"]))
+    assert ex.send(w["message_id"]).status == "SENT" and len(t.calls) == 1
 
 
 def test_dry_run_never_calls_provider(db, policy):
@@ -345,14 +345,13 @@ def test_dry_run_never_calls_provider(db, policy):
 def test_dry_run_campaign_mode_overrides_live_env(db, policy):
     t = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=True), policy, transport=t)
-    attest_controls(rt)
     ex = ExecutionService(rt)
     w = seed_sendable(rt)
     rt.db.run("UPDATE campaigns SET mode='DRY_RUN' WHERE id=%s", (w["campaign_id"],))
     assert ex.send(w["message_id"]).status == "DRY_RUN_RECORDED" and t.calls == []
 
 
-def test_auto_send_requires_activation_and_attestation(db, policy):
+def test_auto_send_requires_activation(db, policy):
     t = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=True, outreach_mode="AUTO_SEND"), policy, transport=t)
     ex = ExecutionService(rt)
@@ -362,8 +361,6 @@ def test_auto_send_requires_activation_and_attestation(db, policy):
     assert ex.auto_send_permitted(camp)[0] is False
     assert ex.send_due() == [] and t.calls == []
     rt.repo.set_control("auto_send_activation", {"active": True}, "operator")
-    assert ex.auto_send_permitted(camp)[0] is False                  # still needs attestation
-    attest_controls(rt)
     reports = ex.send_due()
     assert [r.status for r in reports] == ["SENT"] and len(t.calls) == 1
 
@@ -371,7 +368,6 @@ def test_auto_send_requires_activation_and_attestation(db, policy):
 def test_auto_send_never_auto_approves_review_jurisdictions(db, policy):
     t = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=True, outreach_mode="AUTO_SEND"), policy, transport=t)
-    attest_controls(rt)
     rt.repo.set_control("auto_send_activation", {"active": True}, "operator")
     w = seed_sendable(rt, approve=False, country="FR")
     rt.db.run("UPDATE campaigns SET mode='AUTO_SEND' WHERE id=%s", (w["campaign_id"],))
@@ -381,7 +377,6 @@ def test_auto_send_never_auto_approves_review_jurisdictions(db, policy):
 def test_env_approval_mode_caps_campaign_auto_send(db, policy):
     t = FakeTransport()
     rt = make_rt(db, make_settings(live_sending_enabled=True, outreach_mode="APPROVAL_REQUIRED"), policy, transport=t)
-    attest_controls(rt)
     rt.repo.set_control("auto_send_activation", {"active": True}, "operator")
     w = seed_sendable(rt, approve=False)
     rt.db.run("UPDATE campaigns SET mode='AUTO_SEND' WHERE id=%s", (w["campaign_id"],))

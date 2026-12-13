@@ -7,7 +7,7 @@ from dentrebair.persistence.db import Database
 
 OPT_OUT_RE = re.compile(
     r"\b(unsubscribe|opt[\s-]?out|remove me|take me off|stop (emailing|contacting|sending)|do not (contact|email)|"
-    r"don'?t (contact|email)|no more emails|not interested,? (please )?(stop|remove))\b", re.IGNORECASE)
+    r"don'?t (contact|email)|no more emails|not interested|no interest)\b", re.IGNORECASE)
 
 
 def is_opt_out(text: str) -> bool:

@@ -3,7 +3,7 @@
 One email at a time, started by the operator; nothing here runs on a schedule, sends in batches or follows up.
 The legacy send path is reused, not copied: the shared `outbox` ledger and mailbox counters (so the per-mailbox and
 global daily limits cover both pipelines), the Hostinger transport behind the `execution` tool principal, rendering,
-the unsubscribe footer, suppression, jurisdiction rules, the controls attestation and the emergency stop.
+the unsubscribe footer, suppression, jurisdiction rules and the emergency stop.
 
 Protocol, as in the legacy service (execution/service.py):
   1. `preview` shows the complete email as it will leave: sender mailbox, recipient, subject, body, signature and

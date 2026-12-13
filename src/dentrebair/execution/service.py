@@ -76,27 +76,15 @@ class ExecutionService:
         act = self.rt.repo.get_control("auto_send_activation")
         if not act or not act["value"].get("active"):
             return False, "operator has not activated AUTO_SEND"
-        ok, why = self.attestation_current()
-        return (True, "AUTO_SEND permitted") if ok else (False, why)
-
-    def attestation_current(self) -> tuple[bool, str]:
-        """The critical control tests passed recently enough (`dentrebair verify-controls`; the worker renews it daily)."""
-        att = self.rt.repo.get_control("controls_attestation")
-        max_age = int(self.rt.policy.get("sending.controls_attestation_max_age_days", 1))
-        if not att or not att["value"].get("passed"):
-            return False, "critical control tests have not passed (run `dentrebair verify-controls`)"
-        if att["updated_at"] < datetime.now(timezone.utc) - timedelta(days=max_age):
-            return False, f"critical control attestation older than {max_age} day(s) (run `dentrebair verify-controls`)"
-        return True, "critical control tests passed"
+        return True, "AUTO_SEND permitted"
 
     def live_permitted(self) -> tuple[bool, str]:
-        """Live sending requires the env switch, a live transport and a recent passing controls attestation."""
+        """Live sending requires the env switch and a live transport (D-083: no safety-test run is required)."""
         if not self.rt.settings.live_sending_enabled:
             return False, "LIVE_SENDING_ENABLED=false"
         if not self.rt.transport.is_live:
             return False, "mail transport is not live"
-        ok, why = self.attestation_current()
-        return (True, "live sending permitted") if ok else (False, why)
+        return True, "live sending permitted"
 
     # ------------------------------------------------------------------ checks
     def limits(self, mailbox: dict, campaign: dict) -> tuple[int, int, int]:

@@ -7,7 +7,7 @@ A single host is enough: PostgreSQL, one `dentrebair worker` process, the operat
 ```bash
 uv sync --python 3.12          # or a 3.12 venv + pip install -e .
 createdb dentrebair            # production database
-createdb dentrebair_test       # used by `verify-controls`; must contain "test" in its name
+createdb dentrebair_test       # used by `pytest`; must contain "test" in its name
 cp .env.example .env && chmod 600 .env
 ```
 
@@ -49,9 +49,8 @@ All of these must be true:
 
 1. `ENRICHMENT_PROVIDER=reachhunt` with `REACHHUNT_API_KEY`, and `dentrebair reachhunt check` passes. Mock-verified addresses are refused for live sending.
 2. `SENDER_POSTAL_ADDRESS` is set. It appears in every footer, and live sending refuses without it.
-3. `dentrebair verify-controls` passes. It records the attestation that live sending and AUTO_SEND require.
-4. `LIVE_SENDING_ENABLED=true` is set and the worker restarted.
-5. Mailbox health checks pass (the worker runs them hourly).
+3. `LIVE_SENDING_ENABLED=true` is set and the worker restarted.
+4. Mailbox health checks pass (the worker runs them hourly).
 
 Start with lower limits (Mailboxes → Set limit) and `APPROVAL_REQUIRED`.
 
@@ -67,4 +66,4 @@ AUTO_SEND additionally requires `OUTREACH_MODE=AUTO_SEND`, campaign mode `AUTO_S
 | Back up | `pg_dump dentrebair`. PostgreSQL is authoritative; Excel exports are copies |
 | Benchmark | `dentrebair bench --models a,b --datasets dev,heldout` |
 
-Re-run `verify-controls` after every code change. The attestation expires after 1 day; `dentrebair worker` re-runs the critical tests automatically about every 20 hours (hourly after a failure), and sending pauses while they fail.
+Run the full test suite (`pytest`) before every push. Since D-083 the app no longer re-runs the critical tests itself or holds sending for them.

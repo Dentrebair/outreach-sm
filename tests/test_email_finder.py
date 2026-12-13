@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from dentrebair.cli import attestation_due
 from dentrebair.execution.reachhunt_sync import sync_enrichment
 from dentrebair.execution.service import ExecutionService
 from dentrebair.integrations.email_finder.reacher import ReacherCheck, ReacherFinder, candidate_addresses, name_parts
@@ -205,25 +203,12 @@ def test_auto_find_can_be_switched_off(db, policy):
     assert sync_enrichment(rt)["pending"] == 1 and not any(c[0] == "find" for c in rh.calls)
 
 
-# ---------------------------------------------------------------- daily safety check
+# ---------------------------------------------------------------- live switch (D-083)
 @pytest.mark.critical
-def test_live_sending_needs_a_control_attestation_from_the_last_day(db, policy):
+def test_live_sending_needs_only_the_switch_and_a_live_mailbox(db, policy):
     rt, rh, cid, pid = world(db, policy, live=True)
     ex = ExecutionService(rt)
+    rt.transport.is_live = False
+    assert ex.live_permitted() == (False, "mail transport is not live")
     rt.transport.is_live = True
-    rt.repo.set_control("controls_attestation", {"passed": True, "summary": "ok"}, "test")
-    assert ex.attestation_current()[0]
-    rt.db.run("UPDATE system_controls SET updated_at = now() - interval '25 hours' WHERE key='controls_attestation'")
-    ok, why = ex.live_permitted()
-    assert not ok and "older than 1 day" in why
-
-
-def test_worker_renews_attestation_before_it_lapses(db, policy):
-    rt, rh, cid, pid = world(db, policy)
-    assert attestation_due(rt)                                   # never run
-    rt.repo.set_control("controls_attestation", {"passed": True, "summary": "ok"}, "test")
-    now = datetime.now(timezone.utc)
-    assert not attestation_due(rt, now + timedelta(hours=19))
-    assert attestation_due(rt, now + timedelta(hours=21))
-    rt.repo.set_control("controls_attestation", {"passed": False, "summary": "1 failed"}, "test")
-    assert not attestation_due(rt, now + timedelta(minutes=30)) and attestation_due(rt, now + timedelta(minutes=70))
+    assert ex.live_permitted()[0]                                # no safety-test run is asked for

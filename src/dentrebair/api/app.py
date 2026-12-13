@@ -318,9 +318,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                              "(SELECT COUNT(*) FROM prospects p WHERE p.campaign_id=c.id AND p.state='AWAITING_APPROVAL') AS awaiting "
                              "FROM campaigns c WHERE c.name NOT LIKE 'bench:%%' ORDER BY created_at DESC")
         pending = r.db.one("SELECT COUNT(*) AS n FROM messages WHERE status IN ('APPROVAL_REQUIRED','NEEDS_OPERATOR')")["n"]
-        att = r.repo.get_control("controls_attestation")
         auto = r.repo.get_control("auto_send_activation")
-        return render(request, "home.html", campaigns=campaigns, pending=pending, attestation=att, auto=auto)
+        return render(request, "home.html", campaigns=campaigns, pending=pending, auto=auto)
 
     @app.get("/campaigns/new", response_class=HTMLResponse)
     def new_campaign(request: Request, user: str = Depends(operator)):
@@ -1286,7 +1285,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         live, dry = mbx.counts_today(r.db, day, False), mbx.counts_today(r.db, day, True)
         rows = [dict(m, live_today=live.get(str(m["id"]), 0), dry_today=dry.get(str(m["id"]), 0)) for m in mbx.list_mailboxes(r.db)]
         return render(request, "mailboxes.html", rows=rows, day=day, global_limit=r.settings.daily_global_email_limit,
-                      global_live=sum(live.values()), attestation=r.repo.get_control("controls_attestation"),
+                      global_live=sum(live.values()),
                       auto=r.repo.get_control("auto_send_activation"),
                       suppressions=r.db.all("SELECT * FROM suppressions ORDER BY created_at DESC LIMIT 100"))
 

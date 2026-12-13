@@ -5,10 +5,9 @@ import argparse
 import json
 import os
 import socket
-import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dentrebair.config import ROOT, get_policy, get_settings
@@ -149,9 +148,6 @@ class Worker:
                 for al in rt.usage.check_all():
                     out.append(f"USAGE ALERT: {al['service']} has used {al['percent']}% of its budget "
                                f"({float(al['used']):,.2f} of {float(al['budget']):,.2f} {al['unit']})")
-            if attestation_due(rt):
-                passed, tail = run_control_tests(rt, "worker")
-                out.append(f"controls {'PASSED' if passed else 'FAILED (sending paused until they pass)'} {tail}")
             stopped = rt.repo.emergency_stopped()
             if not stopped:
                 for c in rt.db.all("SELECT id FROM campaigns WHERE status='RUNNING' AND name NOT LIKE 'bench:%%'"):
@@ -264,36 +260,6 @@ class EngineLoop:
             step = {"checks": ecli._linkedin_checks(self.db), "lookups": ecli._lookups(self.db), "outreach": ecli._outreach(self.db)}
             out.append("linkedin " + json.dumps(step, default=str))
         return out
-
-
-def run_control_tests(rt, actor: str) -> tuple[bool, str]:
-    """Run every critical control test; record the result as the attestation required for live/auto sending."""
-    proc = subprocess.run([sys.executable, "-m", "pytest", "-m", "critical", "-p", "no:cacheprovider"], cwd=ROOT,
-                          capture_output=True, text=True)
-    import re
-    lines = [ln for ln in proc.stdout.splitlines() if re.search(r"\d+ (passed|failed|error)", ln)]
-    tail = lines[-1].strip("= ") if lines else (proc.stdout + proc.stderr)[-300:]
-    passed = proc.returncode == 0 and bool(lines) and "failed" not in tail and "error" not in tail
-    rt.repo.set_control("controls_attestation", {"passed": passed, "summary": tail}, actor)
-    rt.db.run("INSERT INTO eval_runs(kind, config, summary, passed) VALUES ('controls_attestation','{}'::jsonb, %s, %s)",
-              (json.dumps({"summary": tail}), passed))
-    return passed, tail
-
-
-def attestation_due(rt, now: datetime | None = None) -> bool:
-    """The worker re-runs the control tests before the daily attestation lapses (hourly after a failure)."""
-    att = rt.repo.get_control("controls_attestation")
-    if not att:
-        return True
-    age = (now or datetime.now(timezone.utc)) - att["updated_at"]
-    max_age = timedelta(days=int(rt.policy.get("sending.controls_attestation_max_age_days", 1)))
-    return age > (max_age - timedelta(hours=4) if att["value"].get("passed") else timedelta(hours=1))
-
-
-def cmd_verify_controls(a) -> None:
-    passed, tail = run_control_tests(_rt(), a.actor)
-    print(("PASSED: " if passed else "FAILED: ") + tail)
-    sys.exit(0 if passed else 1)
 
 
 def cmd_bench(a) -> None:
@@ -469,9 +435,6 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--no-discovery", action="store_true")
     s.set_defaults(fn=cmd_worker)
 
-    s = sub.add_parser("verify-controls", help="run critical control tests and record the attestation")
-    s.add_argument("--actor", **actor)
-    s.set_defaults(fn=cmd_verify_controls)
     s = sub.add_parser("bench", help="benchmark models/prompts on labelled cases (no live web or sending)")
     s.add_argument("--cases", default=str(ROOT / "evals" / "cases"))
     s.add_argument("--models", help="comma-separated OpenRouter model ids; one variant per model")
