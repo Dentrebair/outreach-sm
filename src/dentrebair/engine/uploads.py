@@ -27,7 +27,7 @@ from typing import Any
 
 from dentrebair.engine.buyers import person_key
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.identity import canonical_domain, find_ambiguous, find_existing
+from dentrebair.engine.identity import canonical_domain, find_existing
 from dentrebair.engine.registry import load_registry
 from dentrebair.engine.repo import create_campaign
 from dentrebair.engine.sourcing import _insert, screen_if_ready
@@ -446,18 +446,17 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
     registry = load_registry()
     for position, co in enumerate(companies, start=1):
         with db.tx() as c:
-            existing = find_existing(c, place_id=None, domain=co.domain)
+            existing = find_existing(c, place_id=None, domain=co.domain) if co.domain else _same_name(c, co)
             if existing:
                 company_id, outcome = str(existing["id"]), "duplicate"
                 c.execute("INSERT INTO engine_campaign_companies(campaign_id, company_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
                           (cid, company_id))
+                _fresh_pass(c, company_id, cid, actor)
             else:
-                amb = find_ambiguous(c, name=co.name, city=co.city, country=co.country, phone=None)
-                note = f"may be the same business as '{amb['name']}' ({amb['id']}): {amb['why']}" if amb else None
                 company_id = _insert(c, cid, name=co.name, discovery_mode="csv", place_id=None, domain=co.domain,
-                                     country=co.country, city=co.city, website=co.website, phone=None, identity_note=note,
+                                     country=co.country, city=co.city, website=co.website, phone=None, identity_note=None,
                                      place=None, search_term=None, registry=registry, is_mock=is_mock)
-                outcome = "needs_review" if amb else "created"
+                outcome = "created"
             c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, challenge_url, "
                       "challenge_date, position, extra) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                       (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date, position,
@@ -479,6 +478,36 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
     report["rejected"] = sorted(rejected)
     db.run("UPDATE engine_uploads SET report=%s WHERE id=%s", (J(report), uid))
     return UploadResult(cid, uid, report)
+
+
+CONTACTED = ("inviting", "invited", "accepted", "messaged", "replied", "emailing", "emailed")   # LinkedIn states that reached a person
+
+
+def _same_name(c, co: Company) -> dict | None:
+    """D-091: a company without a website is the one already known by exactly that name, city and country (also
+    without a website); a similar name is a new company, never a question for the operator."""
+    return c.execute("SELECT * FROM engine_companies WHERE canonical_domain IS NULL AND lower(name)=lower(%s) "
+                     "AND country IS NOT DISTINCT FROM %s AND lower(COALESCE(city,''))=lower(COALESCE(%s,'')) "
+                     "ORDER BY created_at LIMIT 1", (co.name, co.country, co.city)).fetchone()
+
+
+def _fresh_pass(c, company_id: str, campaign_id: str, actor: str) -> None:
+    """D-091: the sheet just uploaded is worked through afresh for a company the app already knows, whatever an earlier
+    list left it at (stopped, waiting for an identity answer, drafted). Not once anyone there was contacted, nor while
+    another list is still working on it."""
+    contacted = c.execute(
+        "SELECT EXISTS (SELECT 1 FROM outbox o JOIN engine_drafts d ON d.id=o.engine_draft_id WHERE d.company_id=%s "
+        "AND NOT o.dry_run) OR EXISTS (SELECT 1 FROM engine_linkedin_outreach l JOIN engine_opportunities o "
+        "ON o.id=l.opportunity_id WHERE o.company_id=%s AND l.state = ANY(%s)) OR EXISTS (SELECT 1 FROM "
+        "engine_research_tasks WHERE company_id=%s AND campaign_id<>%s AND status IN ('queued','running')) AS x",
+        (company_id, company_id, list(CONTACTED), company_id, campaign_id)).fetchone()["x"]
+    if contacted:
+        return
+    before = c.execute("UPDATE engine_companies SET state='new', termination_reason=NULL, identity_status='confirmed', "
+                       "identity_note=NULL, updated_at=now() WHERE id=%s AND (state<>'new' OR identity_status<>'confirmed') "
+                       "RETURNING id", (company_id,)).fetchone()
+    if before:
+        audit(c, actor, "engine:company_fresh_pass", "engine_company", company_id, {"campaign_id": campaign_id})
 
 
 # ---------------------------------------------------------------- batches (D-071)
@@ -573,15 +602,15 @@ LIST_ROWS = ("engine_opportunities", "engine_drafts", "engine_research_tasks", "
 
 
 def delete_companies(db: Database, campaign_id: str, company_ids: list[str] | None, actor: str) -> dict[str, Any]:
-    """D-090: remove companies from an uploaded or pasted list, whatever stage they reached. `None` (or every company
+    """D-090: remove companies from a list (D-092: any list, not only an uploaded one), whatever stage they reached. `None` (or every company
     of the list) removes the list too, so the sheet can be uploaded again. A company in no other list is deleted with
     its contacts; one also in another list loses only this list's work. Each email that really went out is kept,
     detached from its draft, so replies and opt-outs are still matched; spending rows stay, unlinked, so totals are
     unchanged; the suppression list is untouched; the audit log keeps the deletion."""
     with db.tx() as c:
         camp = c.execute("SELECT id, name, config FROM engine_research_campaigns WHERE id=%s FOR UPDATE", (campaign_id,)).fetchone()
-        if camp is None or not is_upload_campaign(camp):
-            raise UploadError("only an uploaded or pasted list can be deleted here")
+        if camp is None:
+            raise UploadError("that list no longer exists")
         listed = [str(r["company_id"]) for r in c.execute(
             "SELECT company_id FROM engine_campaign_companies WHERE campaign_id=%s UNION "
             "SELECT company_id FROM engine_research_tasks WHERE campaign_id=%s AND company_id IS NOT NULL",

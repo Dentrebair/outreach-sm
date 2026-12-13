@@ -654,6 +654,17 @@ this list's rows (`LIST_ROWS`, deleted opportunities first). Each email that rea
 detached from its deleted draft (migration 034 allows a row with no source), so bounces and opt-outs, matched by
 recipient, still reach the suppression list; reconciliation skips detached rows. Spending stays, unlinked.
 
+**D-091: uploading again.** A company the app already knows (same website, or without one the exact same name, city
+and country) is reused and worked through afresh for the new list (`uploads._fresh_pass`: state back to new, identity
+confirmed), unless someone there was contacted or another list is still working on it. Screening is queued once per
+list (`sourcing.screen_if_ready`), not once ever. A similar name is a new company: uploads no longer ask whether two
+names are the same business.
+
+**D-092: the list page.** Every list, uploaded or not, has a Delete list button (`uploads.delete_list`). A company with
+drafts shows Open drafts in its row. `board._no_contact` moves a company to the No contact found section by itself
+once nobody can be reached there: no buyer was found, or the buyer has no LinkedIn route and no usable email, with no
+LinkedIn check or email lookup still running.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

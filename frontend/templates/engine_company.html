@@ -5,7 +5,7 @@
 <header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine'), (camp.name|list_label, '/engine?campaign=' ~ cid)]) }}
 <h1>{{ co.name.split("|")[0].strip() }}</h1>
 <p class="page-sub">{{ [co.city, co.country]|select|join(', ') }}
-{% if co.website %}<a href="{{ co.website }}" rel="noopener" target="_blank">{{ co.canonical_domain }}</a>{% else %}{{ co.canonical_domain }}{% endif %}
+{% if co.website %}<a href="{{ co.website }}" rel="noopener" target="_blank">{{ co.canonical_domain }}</a>{% elif co.canonical_domain %}{{ co.canonical_domain }}{% endif %}
 <span class="badge">{{ s.channel }}</span>{% for f in s.flags %}<span class="badge b-warn">{{ f }}</span>{% endfor %}</p></div>
 {% if s.draft %}<div class="actions"><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></div>{% endif %}</header>
 

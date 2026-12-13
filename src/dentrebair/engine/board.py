@@ -101,6 +101,7 @@ class CompanyStatus:
     channel: str
     flags: list[str] = field(default_factory=list)
     pain_points: list[dict] = field(default_factory=list)       # D-074: from the sheet, with what the check found
+    no_contact: str | None = None                               # D-092: why nobody can be reached, once that is settled
 
     @property
     def current(self) -> Step:
@@ -407,4 +408,22 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
     if cost >= budget > 0:
         flags.append(f"Budget reached (${cost:.2f} of ${budget:.2f})")
     return CompanyStatus(co, note, contacts, steps, opp, buyer, linkedin, draft, cost, budget,
-                         channel_label(linkedin, buyer), flags, pains)
+                         channel_label(linkedin, buyer), flags, pains, _no_contact(db, opp, buyer, linkedin, contact))
+
+
+def _no_contact(db: Database, opp: dict | None, buyer: dict | None, linkedin: dict | None, contact: Step) -> str | None:
+    """D-092: nobody at the company can be reached, and nothing still looking: no buyer was found, or the buyer has
+    no LinkedIn route and no usable email, with no LinkedIn check or email lookup still running."""
+    if opp is None:
+        return None
+    if buyer is None:
+        return "nobody suitable found at the company" if contact.status == "stopped" else None
+    if linkedin is not None and (linkedin["route"] == "linkedin" or linkedin["state"] in ("queued", "adding")):
+        return None
+    if not opp.get("contact_pending"):
+        return None
+    lookup = db.one("SELECT status FROM engine_email_lookups WHERE contact_id=%s AND opportunity_id=%s",
+                    (buyer["id"], opp["id"]))
+    if lookup is not None and lookup["status"] in ("queued", "adding", "finding"):
+        return None
+    return f"no LinkedIn profile or email address found for {buyer['full_name']}"

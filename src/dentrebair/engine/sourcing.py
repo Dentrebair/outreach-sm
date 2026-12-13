@@ -105,9 +105,11 @@ def _screen_if_new(db: Database, campaign_id: str, company_id: str, outcome: Out
 
 
 def screen_if_ready(db: Database, campaign_id: str, company_id: str) -> bool:
-    """Queue screening for a company that is still new, confirmed and not queued yet."""
+    """Queue screening for a company that is still new and confirmed: once per list (D-091), and not while it is
+    being screened for another list."""
     row = db.one("SELECT state, identity_status FROM engine_companies WHERE id=%s", (company_id,))
-    queued = db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (company_id,))
+    queued = db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind='screen' AND "
+                    "(campaign_id=%s OR status IN ('queued','running'))", (company_id, campaign_id))
     if row["state"] != "new" or row["identity_status"] != "confirmed" or queued:
         return False
     return enqueue(db, screen_task(campaign_id, company_id))[1]

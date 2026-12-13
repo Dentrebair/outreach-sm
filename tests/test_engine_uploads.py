@@ -154,6 +154,29 @@ def test_known_companies_are_linked_not_copied_and_one_without_a_website_is_kept
     assert camp["budget_usd"] == 2 * cfg_engine.budgets.upload_company_usd
 
 
+def test_uploading_again_gives_known_companies_a_fresh_pass_and_never_asks_if_a_name_is_the_same(db, cfg_engine):
+    """D-091: a company stopped by an earlier list, or matched by name without a website, is worked through afresh
+    for the new list; a similar name is a new company, not a question."""
+    first = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,US,Lansing,,,,,,,,",
+                                             "Doggy Fixture,,US,Lansing,,,,,,,,"))
+    ids = {c["name"]: c["company_id"] for c in first.report["created"]}
+    db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed' WHERE campaign_id=%s",
+           (first.campaign_id,))
+    db.run("UPDATE engine_companies SET state='rejected', termination_reason='insufficient_evidence' WHERE id=%s",
+           (ids["Alpha Fixture"],))
+    db.run("UPDATE engine_companies SET identity_status='needs_review', identity_note='may be the same business' WHERE id=%s",
+           (ids["Doggy Fixture"],))
+    again = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,US,Lansing,,,,,,,,",
+                                             "Doggy Fixture,,US,Lansing,,,,,,,,",
+                                             "Doggy Fixtures,,US,Lansing,,,,,,,,"))
+    assert sorted(c["company_id"] for c in again.report["duplicate"]) == sorted(ids.values())
+    assert [c["name"] for c in again.report["created"]] == ["Doggy Fixtures"] and again.report["needs_review"] == []
+    for co in ids.values():
+        assert db.one("SELECT state, identity_status, identity_note FROM engine_companies WHERE id=%s", (co,)) == \
+            {"state": "new", "identity_status": "confirmed", "identity_note": None}
+    assert screened(db, again.campaign_id) == ["Alpha Fixture", "Doggy Fixture", "Doggy Fixtures"]
+
+
 def test_a_file_with_nothing_importable_makes_no_campaign(db, cfg_engine):
     before = db.one("SELECT count(*) AS n FROM engine_research_campaigns")["n"]
     with pytest.raises(uploads.UploadError) as err:
@@ -272,6 +295,32 @@ def test_with_nothing_in_the_sheet_a_general_offer_is_drafted_from_the_companys_
     assert (d["readiness"], d["claims"], d["problems"]) == ("L1", [], [])
     brief = [c["user"] for c in llm.calls if c["worker"] == "engine_draft"][-1]
     assert "Offer mode (D-089)" in brief and "Industry: Metal fabrication" in brief
+
+
+def test_a_company_nobody_can_be_reached_at_moves_to_no_contact_found_by_itself(db, policy):
+    """D-092: once the buyer has no LinkedIn route, no usable email and nothing still looking, the row moves to its
+    own section; while a lookup runs, or once an address is found, it stays in the main table."""
+    rt, _, _ = make_engine(db, fetcher=FakeFetcher())
+    res, co = screen_now(db, rt, b"Company,Website,Automation\nAlpha Fixture,alpha-fixture.example,Quote drafting\n")
+    opp = db.one("SELECT id FROM engine_opportunities WHERE company_id=%s", (co,))["id"]
+    lina = db.one("INSERT INTO engine_contacts(company_id, full_name, name_key, role, anchor, evidence, verified_on) "
+                  "VALUES (%s, 'Lina Fixture', 'lina fixture', 'CFO', 'operator_upload', '{}', current_date) RETURNING id", (co,))["id"]
+    db.run("INSERT INTO engine_opportunity_contacts(opportunity_id, contact_id, fit, relevance, is_buyer) "
+           "VALUES (%s, %s, 'owner_of_outcome', 'fixture', true)", (opp, lina))
+    db.run("UPDATE engine_opportunities SET contact_pending=true WHERE id=%s", (opp,))
+    assert board.statuses(db, res.campaign_id, co)[0].no_contact == "no LinkedIn profile or email address found for Lina Fixture"
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    page = client.get(f"/engine?campaign={res.campaign_id}").text
+    assert "No contact found (1)" in page and "Every company is in No contact found below." in page
+    assert " Delete list</summary>" in page
+
+    db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, reason, status) VALUES (%s,%s,'fixture','finding')",
+           (lina, opp))
+    assert board.statuses(db, res.campaign_id, co)[0].no_contact is None                   # still looking
+    db.run("UPDATE engine_email_lookups SET status='not_found' WHERE contact_id=%s", (lina,))
+    db.run("UPDATE engine_opportunities SET contact_pending=false WHERE id=%s", (opp,))      # an address was found
+    assert board.statuses(db, res.campaign_id, co)[0].no_contact is None
+    assert "No contact found" not in client.get(f"/engine?campaign={res.campaign_id}").text
 
 
 def workbook(*tabs: tuple[str, list[list]]) -> bytes:
@@ -632,7 +681,8 @@ def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list
     assert "and the list, so you can upload the sheet again" in client.get(r.headers["location"]).text
 
 
-def test_only_an_uploaded_list_can_be_deleted(db, outreach):
+def test_any_list_can_be_deleted_not_only_an_uploaded_one(db, outreach):
+    """D-092 (was: only an uploaded list): a research campaign from before the uploads is deleted the same way."""
     x = outreach(email=FakeVerifier(), until="solution")
-    with pytest.raises(uploads.UploadError, match="only an uploaded"):
-        uploads.delete_list(db, x.cid, "test")
+    assert uploads.delete_list(db, x.cid, "test")["list_deleted"] is True
+    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (x.cid,))["n"] == 0
