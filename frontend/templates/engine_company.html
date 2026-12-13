@@ -6,7 +6,7 @@
 <h1>{{ co.name.split("|")[0].strip() }}</h1>
 <p class="page-sub">{{ [co.city, co.country]|select|join(', ') }}
 {% if co.website %}<a href="{{ co.website }}" rel="noopener" target="_blank">{{ co.canonical_domain }}</a>{% elif co.canonical_domain %}{{ co.canonical_domain }}{% endif %}
-<span class="badge">{{ s.channel }}</span>{% for f in s.flags %}<span class="badge b-warn">{{ f }}</span>{% endfor %}</p></div>
+<span class="badge">{{ s.channel }}</span>{% for f in s.flags %}<span class="badge b-warn">{{ (f)|prose }}</span>{% endfor %}</p></div>
 {% if s.draft %}<div class="actions"><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></div>{% endif %}</header>
 
 {% include "_worker.html" %}
@@ -17,13 +17,13 @@
 <ol class="pipeline">{% for st in s.steps %}
 <li class="step-{{ st.status }}"><span class="step-name">{{ st.name }}</span>
 <span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail|first_upper }}</span>{% endif %}
-{% if st.why %}<details class="step-why"><summary>Why</summary><p>{{ st.why }}</p></details>{% endif %}
-{% if st.action and st.status in ('waiting', 'stopped') %}<span class="step-detail step-action">{{ st.action }}</span>{% endif %}</li>{% endfor %}
+{% if st.why %}<details class="step-why"><summary>Why</summary><p>{{ (st.why)|prose }}</p></details>{% endif %}
+{% if st.action and st.status in ('waiting', 'stopped') %}<span class="step-detail step-action">{{ (st.action)|prose }}</span>{% endif %}</li>{% endfor %}
 </ol></section>
 
 <div class="company-side">
 <section aria-labelledby="you-head" class="well"><h2 id="you-head">What you need to do</h2>
-<p>{% if not s.finished and (worker.stopped or not worker.alive) %}Nothing on this company, but nothing moves until the worker runs: see the notice above.{% else %}{{ s.next_for_you }}{% endif %}</p>
+<p>{% if not s.finished and (worker.stopped or not worker.alive) %}Nothing on this company, but nothing moves until the worker runs: see the notice above.{% else %}{{ (s.next_for_you)|prose }}{% endif %}</p>
 {% if s.current.status == 'waiting' and s.company.identity_status != 'confirmed' %}
 <form method="post" action="/engine/companies/{{ s.company.id }}/identity" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="campaign" value="{{ cid }}">
@@ -59,18 +59,18 @@
 <ol class="pain-points">
 {% for p in offers %}<li><p>{{ p.text }}</p>
 {% if p.angle %}<dl class="meta"><dt>Why it fits</dt><dd>{{ p.angle }}</dd></dl>{% endif %}</li>{% endfor %}</ol>
-<p class="note">Offered only when no pain point has evidence. The message names it as common for businesses like theirs and asks; it states nothing about the company.</p>
+<p class="note">Offered only when no pain point has evidence. The message names it as common for businesses like theirs and asks. It states nothing about the company.</p>
 {% endif %}
 {% if s.note.extra %}<h3>Other columns</h3>
 <dl class="meta">{% for k, v in s.note.extra.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
-<p class="note">Context for the drafts' angle and tone; never stated as fact.</p>
+<p class="note">Context for the drafts' angle and tone. Never stated as fact.</p>
 {% endif %}
 {% if not pains and not offers and not s.note.extra %}<p class="muted">Nothing but the company and its contacts in your sheet.</p>{% endif %}
 </section>{% endif %}
 
 <section aria-labelledby="cost-head"><h2 id="cost-head">Cost</h2>
 <p><span class="cost-figure">${{ '%.2f' % s.cost_usd|float }}</span> of ${{ '%.2f' % s.budget_usd|float }}</p>
-<p class="note">{% if s.at_budget %}<span class="warn">The budget for this company is used up; any step still to run stops.</span>{% else %}Research, verification, the contact and the drafts for this company, so far.{% endif %}</p>
+<p class="note">{% if s.at_budget %}<span class="warn">The budget for this company is used up. Any step still to run stops.</span>{% else %}Research, verification, the contact and the drafts for this company, so far.{% endif %}</p>
 </section>
 </div>
 </div>
@@ -79,14 +79,14 @@
 {% if s.contacts %}
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th></tr></thead><tbody>
 {% for c in s.contacts %}{% set chosen = s.buyer and s.buyer.id == c.id %}
-<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ c.full_name }}{{ in_link(c.profile_url, c.full_name) }}</span><span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}; chosen for this opportunity{% endif %}</span></td>
+<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ c.full_name }}{{ in_link(c.profile_url, c.full_name) }}</span><span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}, chosen for this opportunity{% endif %}</span></td>
 <td>{{ c.email or '' }}{% if not c.email %}<span class="muted">None</span>{% endif %}</td>
 <td>{{ c.phone or '' }}{% if not c.phone %}<span class="muted">None</span>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
-{% if s.buyer and s.buyer.selection_reason %}<p class="note">Why {{ s.buyer.full_name }}: {{ s.buyer.selection_reason }}</p>{% endif %}
+{% if s.buyer and s.buyer.selection_reason %}<p class="note">Why {{ s.buyer.full_name }}: {{ (s.buyer.selection_reason)|prose }}</p>{% endif %}
 {% elif people %}
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>How close to the problem</th></tr></thead><tbody>
-{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name) }}</span><span class="sub">{{ p.role }}{% if p.is_buyer %}; chosen{% endif %}</span></td>
+{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name) }}</span><span class="sub">{{ p.role }}{% if p.is_buyer %}, chosen{% endif %}</span></td>
 <td>{{ p.closeness ~ ' of 5' if p.closeness else 'Not rated' }}<span class="sub">{{ p.relevance }}</span></td></tr>{% endfor %}
 </tbody></table></div>
 {% else %}<p class="muted">{{ 'None yet. One is found after research.' if not s.opportunity else 'Nobody suitable was found.' }}</p>{% endif %}

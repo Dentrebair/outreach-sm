@@ -11,7 +11,7 @@
 
 {% if running %}<div class="banner warn">Researching{% if current %}: <b>{{ current.name }}</b> ({{ current.state | lower | replace('_', ' ') }}){% endif %}. {{ waiting }} more waiting. This page refreshes every 10 seconds.</div>
 {% elif c.status == 'RUNNING' and run and run.summary and run.summary.halted %}<div class="banner bad">Stopped: {{ run.summary.halted }}</div>
-{% elif run and run.error %}<div class="banner bad">The run failed: {{ run.error }}</div>
+{% elif run and run.error %}<div class="banner bad">The run failed: {{ (run.error)|prose }}</div>
 {% elif run and not running %}<div class="banner">Last run finished: {{ run.summary.processed if run.summary else 0 }} compan{{ 'y' if run.summary and run.summary.processed == 1 else 'ies' }} processed. {{ waiting }} waiting.</div>{% endif %}
 {% if not has_llm %}<div class="banner bad">No model key configured (OPENROUTER_API_KEY), so research cannot run.</div>{% endif %}
 
@@ -27,7 +27,7 @@
 {% if counts %}<nav class="filters" aria-label="Filter by state">{% for r in counts %}<a href="?state={{ r.state }}"{% if filter_state == r.state %} aria-current="true"{% endif %}>{{ state(r.state) }} <span class="n">{{ r.n }}</span></a>{% endfor %}</nav>{% endif %}
 <div class="table-scroll"><table><thead><tr><th>Company</th><th>Website</th><th>State</th><th>Playbook</th><th class="num">Priority</th><th>Reason</th><th>Updated</th></tr></thead><tbody>
 {% for p in prospects %}<tr><td class="wide"><a href="/prospects/{{ p.id }}">{{ p.company_name }}</a></td><td class="muted">{{ (p.website or '')|replace('https://', '')|replace('http://', '') }}</td><td>{{ state(p.state) }}</td>
-<td>{% if p.playbook_name %}{{ p.playbook_name }}{% elif p.playbook_reason %}<span class="muted">None fits</span>{% endif %}</td><td class="num">{{ '%.3f' % p.priority if p.priority is not none else '' }}{% if p.priority is not none %}<span class="sub">{{ 'recent evidence' if p.priority >= 1 else 'older evidence' }}</span>{% endif %}</td><td class="reason">{{ (p.status_reason or '')|truncate(220, False, '…', 0) }}</td><td class="nowrap muted">{{ (p.updated_at|when) }}</td></tr>
+<td>{% if p.playbook_name %}{{ p.playbook_name }}{% elif p.playbook_reason %}<span class="muted">None fits</span>{% endif %}</td><td class="num">{{ '%.3f' % p.priority if p.priority is not none else '' }}{% if p.priority is not none %}<span class="sub">{{ 'recent evidence' if p.priority >= 1 else 'older evidence' }}</span>{% endif %}</td><td class="reason">{{ ((p.status_reason or '')|truncate(220, False, '…', 0))|prose }}</td><td class="nowrap muted">{{ (p.updated_at|when) }}</td></tr>
 {% else %}<tr><td colspan="7" class="empty">No companies here yet. Upload a file below, or start the campaign to search for companies that match it.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 

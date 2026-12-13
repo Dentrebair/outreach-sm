@@ -49,13 +49,13 @@
   <p class="mb-badges">
     <span class="badge {{ 'b-ok' if m.status == 'ACTIVE' else 'b-warn' }}">{{ state(m.status) }}</span>
     <span class="badge {{ 'b-ok' if m.authorised else 'b-bad' }}">{{ 'Authorised' if m.authorised else 'Not authorised' }}</span>
-    {% if m.health.ok %}<span class="badge b-ok">Healthy</span>{% elif m.health.reason %}<span class="badge b-bad">{{ m.health.reason }}</span>{% endif %}
+    {% if m.health.ok %}<span class="badge b-ok">Healthy</span>{% elif m.health.reason %}<span class="badge b-bad">{{ (m.health.reason)|prose }}</span>{% endif %}
   </p>
   <p class="mb-sent"><span class="tile-value">{{ m.live_today }}<span class="muted"> / {{ m.daily_limit }}</span></span><span class="muted">sent today{% if m.dry_today %}, plus {{ m.dry_today }} dry run{{ '' if m.dry_today == 1 else 's' }}{% endif %}</span></p>
   <details class="fold-inline"><summary>Details and settings</summary>
   <ul class="points">
     <li><span class="point-label">Authorised by</span> {{ m.authorised_by if m.authorised else 'nobody yet' }}</li>
-    {% if m.status_reason %}<li><span class="point-label">Status note</span> {{ m.status_reason }}</li>{% endif %}
+    {% if m.status_reason %}<li><span class="point-label">Status note</span> {{ (m.status_reason)|prose }}</li>{% endif %}
     <li><span class="point-label">Health check</span> {{ (m.last_health_check_at|when) if m.last_health_check_at else 'never run' }}</li>
     <li><span class="point-label">Hostinger ID</span> <span class="mono mb-id">{{ m.provider_ref or 'not set' }}</span></li>
   </ul>
@@ -73,6 +73,6 @@
 <section>
 <h2>Suppression list (all mailboxes and channels)</h2>
 <div class="table-scroll"><table><thead><tr><th>Email</th><th>Domain</th><th>LinkedIn</th><th>Reason</th><th>Source</th><th>When</th></tr></thead><tbody>
-{% for s in suppressions %}<tr><td>{{ s.email or '' }}</td><td>{{ s.domain or '' }}</td><td>{{ s.linkedin_url or '' }}</td><td>{{ s.reason }}</td><td>{{ s.source }}</td><td class="nowrap muted">{{ (s.created_at|day) }}</td></tr>{% else %}<tr><td colspan="6" class="empty">Empty. Unsubscribes and bounces are added here automatically.</td></tr>{% endfor %}</tbody></table></div>
+{% for s in suppressions %}<tr><td>{{ s.email or '' }}</td><td>{{ s.domain or '' }}</td><td>{{ s.linkedin_url or '' }}</td><td>{{ (s.reason)|prose }}</td><td>{{ s.source }}</td><td class="nowrap muted">{{ (s.created_at|day) }}</td></tr>{% else %}<tr><td colspan="6" class="empty">Empty. Unsubscribes and bounces are added here automatically.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 {% endblock %}

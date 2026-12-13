@@ -16,7 +16,7 @@
 </article>
 <section aria-labelledby="checks-head">
   <h2 id="checks-head">Pre-send checks</h2>
-  <table class="compact"><tbody>{% for c in checks %}<tr><td class="{{ 'ok' if c.passed else 'bad' }}" aria-label="{{ 'Passed' if c.passed else 'Failed' }}">{{ '✓' if c.passed else '✗' }}</td><td>{{ c.name }}<span class="sub">{{ c.detail }}</span></td></tr>{% endfor %}</tbody></table>
+  <table class="compact"><tbody>{% for c in checks %}<tr><td class="{{ 'ok' if c.passed else 'bad' }}" aria-label="{{ 'Passed' if c.passed else 'Failed' }}">{{ '✓' if c.passed else '✗' }}</td><td>{{ c.name }}<span class="sub">{{ (c.detail)|prose }}</span></td></tr>{% endfor %}</tbody></table>
   {% if approval %}<p class="ok">Approved by {{ approval.approved_by }} ({{ approval.approval_kind }}) for content {{ approval.content_hash[:12] }}…</p>{% endif %}
 </section>
 </div>
@@ -25,7 +25,7 @@
 <h2>Independent evaluation</h2>
 {% if m.evaluation %}<div class="well"><p><span class="badge {{ 'b-ok' if m.evaluation.passed else 'b-bad' }}">{{ 'Passed' if m.evaluation.passed else 'Failed' }}</span> {{ m.evaluation.word_count }} words, evaluator {{ m.evaluation.evaluator_model or '-' }}</p>
 {% if m.evaluation.failed_dimensions %}<p class="bad">Failed: {{ m.evaluation.failed_dimensions|join(', ') }}</p>{% endif %}
-{% if m.evaluation.deterministic_violations %}<ul>{% for v in m.evaluation.deterministic_violations %}<li class="bad">{{ v.rule }}: {{ v.detail }}</li>{% endfor %}</ul>{% endif %}
+{% if m.evaluation.deterministic_violations %}<ul>{% for v in m.evaluation.deterministic_violations %}<li class="bad">{{ v.rule }}: {{ (v.detail)|prose }}</li>{% endfor %}</ul>{% endif %}
 {% if m.evaluation.llm_evaluation %}<table class="compact"><tbody>{% for k, v in m.evaluation.llm_evaluation.items() if v is mapping %}<tr><td>{{ k|replace('_', ' ')|capitalize }}</td><td class="num">{{ v.score }}/5</td><td class="muted">{{ v.note }}</td></tr>{% endfor %}</tbody></table>
 {% for e in m.evaluation.llm_evaluation.factual_errors %}<p class="bad">Factual error: {{ e }}</p>{% endfor %}{% endif %}</div>{% else %}<p class="muted">Not evaluated.</p>{% endif %}
 </section>
@@ -43,7 +43,7 @@
 <form method="post" action="/messages/{{ m.id }}/action" class="card form-stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="m-subject">Subject</label><input id="m-subject" type="text" name="subject" value="{{ m.subject }}"></div>
 <div class="field"><label for="m-body">Body</label><textarea id="m-body" name="body" aria-describedby="m-body-help">{{ m.body }}</textarea>
-<p class="note" id="m-body-help">Formatting: **bold**, "- " bullets, [text](url) links, a line with [[infographic]] for the image; signature and opt-out footer are added automatically. Saving an edit creates a new version, invalidates any approval and re-runs the independent evaluation.</p></div>
+<p class="note" id="m-body-help">Formatting: **bold**, "- " bullets, [text](url) links, a line with [[infographic]] for the image. Signature and opt-out footer are added automatically. Saving an edit creates a new version, invalidates any approval and re-runs the independent evaluation.</p></div>
 <p><button name="action" value="edit" class="secondary">Save edit</button></p>
 <hr>
 <label class="check"><input type="checkbox" name="jurisdiction_ack" value="true"> I have checked that contacting this recipient complies with the rules of their jurisdiction</label>
@@ -61,6 +61,6 @@
 
 <section><h2>Delivery</h2>
 <div class="table-scroll"><table><thead><tr><th>Status</th><th>Dry run</th><th class="num">Attempts</th><th>Accepted</th><th>Sent copy UID</th><th>Last error</th></tr></thead><tbody>
-{% for o in outbox %}<tr><td>{{ state(o.status) }}</td><td>{{ 'Yes' if o.dry_run else 'No' }}</td><td class="num">{{ o.attempts }}</td><td>{{ o.accepted_at or '' }}</td><td class="mono">{{ o.provider_sent_uid or '' }}</td><td>{{ o.last_error or '' }}</td></tr>{% else %}<tr><td colspan="6" class="empty">Not sent yet. Approve the exact version above, then send.</td></tr>{% endfor %}</tbody></table></div>
-<p class="note">Accepted means Hostinger accepted the message for delivery; it does not confirm delivery. Bounces are detected from returned-mail notices.</p></section>
+{% for o in outbox %}<tr><td>{{ state(o.status) }}</td><td>{{ 'Yes' if o.dry_run else 'No' }}</td><td class="num">{{ o.attempts }}</td><td>{{ o.accepted_at or '' }}</td><td class="mono">{{ o.provider_sent_uid or '' }}</td><td>{{ (o.last_error or '')|prose }}</td></tr>{% else %}<tr><td colspan="6" class="empty">Not sent yet. Approve the exact version above, then send.</td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Accepted means Hostinger accepted the message for delivery. It does not confirm delivery. Bounces are detected from returned-mail notices.</p></section>
 {% endblock %}

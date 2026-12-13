@@ -113,7 +113,7 @@ def test_refusals_render_as_a_page_with_a_way_back_and_never_for_a_foreign_host(
     assert '<div class="banner bad" role="alert">CSRF token missing or invalid; reload the page' in page.text
     assert 'role="alert"' not in client.get("/campaigns/new").text                     # shown once
     r = client.post("/campaigns", data={"name": "x"})                                  # no page to go back to
-    assert r.status_code == 403 and "CSRF token missing or invalid; reload the page" in r.text
+    assert r.status_code == 403 and "CSRF token missing or invalid. Reload the page" in r.text   # D-093: no semicolons on screen
     r = client.get("/no-such-page")
     assert r.status_code == 404 and "Page not found" in r.text and "<h1>" in r.text
     for path in ("/", "/no-such-page"):                       # the UI is never rendered for another host
@@ -129,3 +129,12 @@ def test_shell_has_a_banner_favicon_and_a_theme_switch_hidden_without_scripts(ui
     assert '<script src="/static/theme.js"></script>' in page and '<script src="/static/app.js" defer></script>' in page
     r = client.get("/favicon.ico")
     assert r.status_code == 200 and r.headers["content-type"] == "image/x-icon"
+
+
+def test_system_text_is_shown_as_sentences_without_semicolons():
+    """D-093: the operator asked for no semicolons on screen; system messages become sentences."""
+    from dentrebair.api.presentable import prose
+    assert prose("checking whether they are on LinkedIn; the LinkedIn step runs every 2 minutes") == \
+        "Checking whether they are on LinkedIn. The LinkedIn step runs every 2 minutes"
+    assert prose("2 quote not on its page; 1 page could not be opened;") == "2 quote not on its page. 1 page could not be opened"
+    assert prose(None) == ""

@@ -387,6 +387,6 @@ def test_page_explains_the_selection_and_the_economic_level(db, reassess_flow, c
     o1 = db.one("SELECT id FROM engine_opportunities WHERE company_id=%s AND title='Opportunity 1'", (co,))["id"]
     o2 = db.one("SELECT id FROM engine_opportunities WHERE company_id=%s AND title='Opportunity 2'", (co,))["id"]
     page = client.get(f"/engine/opportunities/{o1}").text
-    assert "Why this opportunity" in page and "Reassessment" in page and "weakened by verification" in page
+    assert "Why this opportunity" in page and "Reassessment" in page and "Weakened by verification" in page   # D-093: shown as a sentence
     page2 = client.get(f"/engine/opportunities/{o2}").text
     assert "the replacement is stronger" in page2 and "Economic level" in page2 and "No supported statement of value" in page2

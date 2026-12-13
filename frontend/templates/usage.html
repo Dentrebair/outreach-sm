@@ -29,7 +29,7 @@
 <td class="num">{{ usd(s.cost_7d) }}</td>
 <td class="num">{{ usd(s.cost) }}</td></tr>
 {% endfor %}</tbody></table></div>
-<p class="note">Costs are what each provider reported for the call (Exa, OpenRouter), or the configured estimate where it reports none. Reacher checks are free; ReachHunt charges credits only for emails it finds. OpenRouter and ReachHunt budgets are read from their live balances (refreshed every 5 minutes).</p>
+<p class="note">Costs are what each provider reported for the call (Exa, OpenRouter), or the configured estimate where it reports none. Reacher checks are free. ReachHunt charges credits only for emails it finds. OpenRouter and ReachHunt budgets are read from their live balances (refreshed every 5 minutes).</p>
 </section>
 
 <section>
@@ -55,7 +55,7 @@
 <div class="table-scroll"><table><thead><tr><th>Mailbox</th><th>Status</th><th class="num">Sent today (live / dry run)</th><th class="num">Daily limit</th><th class="num">Last 7 days</th><th class="num">All time</th><th class="num">Failed or uncertain</th><th>Last sent</th></tr></thead><tbody>
 {% for m in mailboxes %}<tr><td>{{ m.address }}</td><td>{{ state(m.status) }}</td>
 <td class="num meter-cell">{{ m.live_today }} / {{ m.dry_today }}<div class="meter {{ 'warn' if m.live_today >= m.daily_limit else '' }}"><span style="width:{{ [100 * m.live_today / (m.daily_limit or 1), 100]|min }}%"></span></div></td>
-<td class="num">{{ m.daily_limit }}</td><td class="num">{{ m.accepted_7d }}</td><td class="num">{{ m.accepted_total }}</td><td class="num">{{ m.problems }}</td>
+<td class="num">{{ m.daily_limit }}</td><td class="num">{{ m.accepted_7d }}</td><td class="num">{{ m.accepted_total }}</td><td class="num">{{ (m.problems)|prose }}</td>
 <td class="nowrap muted">{{ (m.last_sent|when) if m.last_sent else 'Never' }}</td></tr>
 {% else %}<tr><td colspan="8" class="empty">No mailboxes yet. Add one on <a href="/mailboxes">Mailboxes &amp; controls</a>.</td></tr>{% endfor %}</tbody></table></div>
 </section>

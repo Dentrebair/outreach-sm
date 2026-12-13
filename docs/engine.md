@@ -665,6 +665,10 @@ drafts shows Open drafts in its row. `board._no_contact` moves a company to the 
 once nobody can be reached there: no buyer was found, or the buyer has no LinkedIn route and no usable email, with no
 LinkedIn check or email lookup still running.
 
+**D-093: no semicolons on screen.** Page text uses separate sentences or comma lists. System messages (step details,
+reasons, warnings, errors) go through the `prose` filter (`api/presentable.py`), which turns each "; " into a new
+sentence. Drafts and the operator's sheet text are shown as written.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

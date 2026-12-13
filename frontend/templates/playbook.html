@@ -4,8 +4,8 @@
 {% block content %}
 <header class="page-head"><div>{{ crumbs([('Playbooks', '/playbooks')]) }}<h1>{{ pb.name }}</h1>
 <p class="page-sub"><span class="badge {{ 'b-ok' if pb.status == 'ACTIVE' else 'b-warn' }}">{{ pb.status|capitalize }}</span><span>v{{ v.version }}</span></p></div></header>
-{% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
-{% if saved %}<div class="banner good">Saved as v{{ v.version }}. Companies researched from now on can use it; emails already drafted keep the version that shaped them.</div>{% endif %}
+{% if error %}<div class="banner bad">{{ (error)|prose }}</div>{% endif %}
+{% if saved %}<div class="banner good">Saved as v{{ v.version }}. Companies researched from now on can use it. Emails already drafted keep the version that shaped them.</div>{% endif %}
 {% if pending %}<div class="banner warn">A new version is waiting for your review. <a href="/playbooks/drafts/{{ pending.id }}">Review it</a></div>{% endif %}
 
 <h2>Current version (v{{ v.version }})</h2>
@@ -36,16 +36,16 @@
 <form method="post" action="/playbooks/{{ pb.id }}/preview" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
 <p class="note">Re-runs scope design (two scopes) and email drafting with review on a company already researched, using
 v{{ v.version }} of this playbook. No new searches, no image, nothing saved as a real email or sent. About a minute and
-$0.03 to $0.10; capped per preview.</p>
+$0.03 to $0.10. Capped per preview.</p>
 {% if companies %}<label for="pb-company">Company to preview on</label><select id="pb-company" name="prospect_id">{% for c in companies %}<option value="{{ c.id }}">{{ c.company }}, {{ c.campaign }} ({{ c.state }})</option>{% endfor %}</select>
-<p><button>Run preview</button></p>{% else %}<p class="warn">No researched companies yet. Run a campaign first; any company that got as far as a process model can be used.</p>{% endif %}</form>
+<p><button>Run preview</button></p>{% else %}<p class="warn">No researched companies yet. Run a campaign first. Any company that got as far as a process model can be used.</p>{% endif %}</form>
 
 {% for pv in previews %}{% set res = pv.result or {} %}
 <div class="card"><p class="section-head"><b>{{ pv.company }}</b> <span class="muted">v{{ pv.version }}, {{ (pv.created_at|when) }}</span>
 {% if pv.status == 'RUNNING' %}<span class="badge b-warn">Running…</span> <span class="muted">this page refreshes every 10 s</span>
 {% elif pv.status == 'FAILED' %}<span class="badge b-bad">Failed</span>
 {% else %}<span class="badge b-ok">Done</span> <span class="muted">${{ "%.3f"|format(pv.cost_usd|float) }}</span>{% endif %}</p>
-{% if pv.status == 'FAILED' %}<pre>{{ pv.error }}</pre>{% endif %}
+{% if pv.status == 'FAILED' %}<pre>{{ (pv.error)|prose }}</pre>{% endif %}
 {% if res.designs %}<h3>Automation scopes designed</h3>
 <div class="table-scroll"><table><tr><th>Challenge</th><th>Design</th><th>Decision</th><th class="num">Conservative scope</th><th>Components</th></tr>
 {% for d in res.designs %}<tr{% if d.chosen %} class="chosen"{% endif %}><td>{{ d.challenge_ref }}: {{ d.challenge }}</td>
@@ -54,7 +54,7 @@ $0.03 to $0.10; capped per preview.</p>
 {% for n in res.notes %}<p class="muted">{{ n }}</p>{% endfor %}{% endif %}
 {% if res.email %}{% set e = res.email %}<h3>Email {% if e.passed %}<span class="badge b-ok">passed review</span>{% else %}<span class="badge b-bad">would need your attention</span>{% endif %}</h3>
 <p class="muted">To {{ res.recipient.name }}, {{ res.recipient.role }}{% if res.recipient.sample %} (sample recipient: no contact found yet){% endif %}<br>{{ e.word_count }} words, {{ e.attempts }} attempt(s)</p>
-{% if e.failed %}<p class="warn">Failed: {{ e.failed|join(', ') }}{% if e.violations %}; {{ e.violations|join('; ') }}{% endif %}</p>{% endif %}
+{% if e.failed %}<p class="warn">Failed: {{ e.failed|join(', ') }}{% if e.violations %}. {{ e.violations|join('. ')|prose }}{% endif %}</p>{% endif %}
 <article class="sheet" aria-label="Preview email"><dl class="sheet-head"><dt>Subject</dt><dd>{{ e.subject }}</dd></dl><div class="sheet-body">{{ pv.email_html | safe }}</div></article>
 {% if e.scores %}<p class="muted">Review scores: {% for k, s in e.scores.items() %}{{ k.replace('_', ' ') }} {{ s }}/5{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
 {% elif pv.status == 'DONE' %}<p class="warn">No design was produced, so no email was drafted.</p>{% endif %}
