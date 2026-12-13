@@ -231,12 +231,13 @@ def _planned(x: Ctx, row: dict) -> None:
         _set(x.db, str(row["id"]), rh_campaign_id=None)
         return _to_email(x, row, f"ReachHunt did not keep the request as approved ({problem}); the campaign was deleted")
     client.start_campaign(cid)
-    problem = targets_problem(client.campaign_targets(cid), str(row["lead_id"]))
+    targets = client.campaign_targets(cid)
+    problem = targets_problem(targets, str(row["lead_id"]))
     if problem:                                      # targets are worked out at start: anyone else, and it is deleted
         client.delete_campaigns([cid])
         return _to_email(x, row, f"the started campaign {problem}; it was deleted")
     _move(x, row, "inviting", "campaign started with the approved note and first message", inviting_at=x.now,
-          waiting_for="ReachHunt to send the connection request")
+          waiting_for=_handing_over(next(iter(targets), None)))
     x.stats["requests"] += 1
 
 
@@ -304,7 +305,13 @@ def _inviting(x: Ctx, row: dict) -> None:
     if x.now - row["inviting_at"] > dt.timedelta(hours=x.cfg.linkedin.send.invite_timeout_hours):
         x.rh.client.delete_campaigns([row["rh_campaign_id"]])
         return _to_email(x, row, f"ReachHunt did not send the request within {x.cfg.linkedin.send.invite_timeout_hours:g} hours")
-    _wait(x, row, "ReachHunt to send the connection request")
+    _wait(x, row, _handing_over(t))
+
+
+def _handing_over(t: dict | None) -> str:
+    """D-085: until ReachHunt reports the request sent, the page says so, with the time ReachHunt plans to send it."""
+    planned = _when((t or {}).get("nextActionAt"))
+    return "ReachHunt to send the connection request" + (f", planned for {planned:%d %b %H:%M} UTC" if planned else "")
 
 
 def _stopped_by_operator(x: Ctx, row: dict) -> bool:

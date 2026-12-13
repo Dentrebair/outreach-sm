@@ -18,7 +18,7 @@ from dentrebair.persistence.db import Database
 STOPPED = {"stopped_budget": "the company's budget ran out", "stopped_no_progress": "nothing more to do",
            "needs_private_info": "needs information only the company has", "failed": "failed", "dead_letter": "failed repeatedly",
            "cancelled": "cancelled"}
-LINKEDIN_SENT = {"inviting": "connection request being sent", "invited": "connection request sent", "accepted": "connection accepted", "messaged": "first message sent",
+LINKEDIN_SENT = {"inviting": "waiting for ReachHunt to send the connection request", "invited": "connection request sent", "accepted": "connection accepted", "messaged": "first message sent",
                  "replied": "replied on LinkedIn", "emailing": "no answer on LinkedIn; the email is next",
                  "emailed": "no answer on LinkedIn; email sent", "no_address": "no answer on LinkedIn and no email address found",
                  "withdrawn": "request withdrawn"}

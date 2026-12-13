@@ -53,11 +53,12 @@
 {% if on_linkedin %}
 {% set li_written = draft.linkedin_note and draft.linkedin_message %}
 {% set li_locked = linkedin and linkedin.inviting_at %}
+{% set li_handing = li_locked and linkedin.state == 'inviting' %}
 {% set li_open = draft.status != 'rejected' %}
 <section aria-labelledby="li-head" class="part">
 <div class="part-head">
   <h2 id="li-head">LinkedIn DM</h2>
-  <span class="badge {{ 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
+  <span class="badge {{ 'b-warn' if li_handing else 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Waiting for ReachHunt' if li_handing else 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
 </div>
 <ul class="points">
   <li><span class="point-label">To</span> {{ linkedin.full_name }} on LinkedIn{% if linkedin.profile_url %}, <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">profile</a>{% endif %}</li>
@@ -77,7 +78,8 @@
 </ul>
 {% if draft.linkedin_rejected_reason %}<p class="callout bad">You rejected these texts: {{ draft.linkedin_rejected_reason }}. Regenerate or edit them, then send.</p>{% endif %}
 {% if linkedin_checks %}<ul class="points points-bad">{% for c in linkedin_checks %}<li><span class="visually-hidden">Fails: </span>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}
-{% if li_locked %}<p class="callout">The connection request has gone with this note. ReachHunt holds the first message and sends it as soon as they accept, so neither can change now. Rejecting the LinkedIn DM stops the campaign before the message goes.</p>{% endif %}
+{% if li_handing %}<p class="callout">ReachHunt has the connection request but has not sent it to LinkedIn yet; this page says Sent once it has. The note and first message can no longer change. Rejecting the LinkedIn DM stops the campaign before anything goes.</p>
+{% elif li_locked %}<p class="callout">The connection request has gone with this note. ReachHunt holds the first message and sends it as soon as they accept, so neither can change now. Rejecting the LinkedIn DM stops the campaign before the message goes.</p>{% endif %}
 <div class="part-body">
 <article class="sheet sheet-wide" aria-label="LinkedIn texts as they would be sent">
   {% if editing == 'linkedin' %}

@@ -10,6 +10,8 @@ Synthetic fixtures; the model is scripted, ReachHunt a fake and the mailbox `Fak
 """
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,7 +19,7 @@ from dentrebair.api.app import create_app
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.linkedin_texts import KIND, queue_texts
 from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
-from tests.test_engine_linkedin_send import build, li, written  # noqa: F401
+from tests.test_engine_linkedin_send import build, go, iso, li, written  # noqa: F401
 from tests.test_engine_linkedin_texts import MESSAGE, NOTE, give_recipient, planned, run_texts, texts  # noqa: F401
 from tests.test_engine_outreach import DOMAIN, draft_of, outreach  # noqa: F401
 from tests.test_engine_playbooks import work  # noqa: F401
@@ -199,8 +201,16 @@ def test_the_page_locks_the_linkedin_texts_once_the_request_has_gone(db, policy,
     client, html, csrf = page(w)
     client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
     html = client.get(f"/engine/opportunities/{w.x.oid}").text
-    assert "ReachHunt holds the first message" in html and "?edit=linkedin" not in html
-    assert 'aria-label="Regenerate the connection note only"' not in html
+    assert "Waiting for ReachHunt" in html and "not sent it to LinkedIn yet" in html      # D-085: not Sent yet
+    assert "?edit=linkedin" not in html and 'aria-label="Regenerate the connection note only"' not in html
+    now = dt.datetime.now(dt.timezone.utc)
+    w.rh.client.target.update(nextActionAt=iso(now + dt.timedelta(hours=1)))
+    go(w, now)
+    assert li(db, w.x.oid)["waiting_for"] == f"ReachHunt to send the connection request, planned for {now + dt.timedelta(hours=1):%d %b %H:%M} UTC"
+    w.rh.client.target.update(invitedAt=iso(now), inviteState="pending")
+    go(w, now + dt.timedelta(minutes=2))
+    html = client.get(f"/engine/opportunities/{w.x.oid}").text
+    assert "ReachHunt holds the first message" in html and "Waiting for ReachHunt" not in html
 
 
 def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, written):

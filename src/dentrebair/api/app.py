@@ -108,7 +108,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
         "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
         "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 4 hours",
-        "inviting": "LinkedIn: connection request handed to ReachHunt", "invited": "LinkedIn: connection request sent",
+        "inviting": "LinkedIn: waiting for ReachHunt to send the connection request", "invited": "LinkedIn: connection request sent",
         "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
         "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
         "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "stopped (suppressed)"}
