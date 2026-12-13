@@ -317,6 +317,40 @@ def addresses(deps: BuyerDeps, db: Database, people: list[Person], buyer_p: Pers
     return found
 
 
+def _read_people(ctx: TaskContext, deps: BuyerDeps, co: dict, opp: dict, sol: dict, role: Any, rows: list[dict],
+                 uploaded: list[dict], people: list[Person], notes: list[str]) -> tuple[str | None, str | None]:
+    """One model call over these sources; the people it rates as fitting are added to `people` (no one twice)."""
+    oid = str(opp["id"])
+    labels = {f"E{i}": r for i, r in enumerate(rows, 1)}
+    payload = "\n".join(_company_lines(co, deps.today()) + [
+        f"opportunity_id: {oid}",
+        f"Opportunity: {opp['title']} | process: {opp['process']} | outcome the solution delivers: {sol['outcome']}",
+        f"Who usually owns this outcome and budget: {role.who}",
+        "Sources: " + "; ".join(f"{k} {r['source_type']} {r['url']}" for k, r in labels.items())])
+    prompt = load_file_prompt(WORKER)
+    res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text,
+                                sources=[_source(k, r, deps.cfg.buyers.page_chars) for k, r in labels.items()],
+                                payload=payload, output_model=BuyerOutput, tier=deps.cfg.buyers.model_tier,
+                                max_tokens=deps.cfg.buyers.max_tokens, prompt_version=prompt.version)
+    out: BuyerOutput = res.output
+    notes += retry_note(WORKER, res)
+    if out.opportunity_id != oid:
+        raise StopTask(TaskStatus.FAILED, TerminationReason.INVALID_MODEL_OUTPUT,
+                       f"buyer output echoed opportunity {out.opportunity_id!r}, expected {oid}")
+    seen = {person_key(p.name) for p in people}
+    before = len(people)
+    for p in out.people:
+        if p.fit == "unlikely" or person_key(p.name) in seen:
+            continue
+        kept = from_upload(p, uploaded, notes) if uploaded else check_person(p, labels.get(p.source), co, notes)
+        if kept:
+            seen.add(person_key(kept.name))
+            people.append(kept)
+    if out.nothing_found and len(people) == before:
+        notes.append(f"nothing solid: {out.nothing_found}")
+    return res.model, res.prompt_version
+
+
 def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
     def buyer(ctx: TaskContext) -> dict[str, Any]:
         oid = ctx.task["scope"]["opportunity_id"]
@@ -334,46 +368,25 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
         role = deps.cfg.buyers.roles[opp["category"]]
         from dentrebair.engine.uploads import uploaded_contacts
         uploaded = uploaded_contacts(ctx.db, str(ctx.task["campaign_id"]), str(co["id"]))
-        if uploaded:                                     # D-068: choose among your contacts; no web search for people
-            notes = [f"{len(uploaded)} contact{'s' if len(uploaded) > 1 else ''} from your upload; the web is not searched for people"]
-            rows = [_upload_source(uploaded, co)]
-        else:
-            notes = _pages(ctx, deps, co) + _search(ctx, deps, co, role.query)
+        people: list[Person] = []
+        notes: list[str] = []
+        model = version = None
+        if uploaded:                                     # D-068: your contacts first
+            notes.append(f"{len(uploaded)} contact{'s' if len(uploaded) > 1 else ''} from your upload")
+            model, version = _read_people(ctx, deps, co, opp, sol, role, [_upload_source(uploaded, co)], uploaded, people, notes)
+        if not any(p.fit == "owner_of_outcome" for p in people):
+            # D-086: none of your contacts (or none at all) owns this outcome: look on the company's pages and the web
+            if uploaded:
+                notes.append("none of your contacts owns this outcome; looking on the company's pages and the web")
+            notes += _pages(ctx, deps, co) + _search(ctx, deps, co, role.query)
             rows = ctx.db.all("SELECT * FROM engine_evidence WHERE company_id=%s AND source_type = ANY(%s) "
                               "AND superseded_at IS NULL ORDER BY (task_id IS NOT DISTINCT FROM %s) DESC, retrieved_at DESC, id LIMIT 12",
                               (co["id"], list(SOURCE_TYPES), ctx.task["id"]))
-        labels = {f"E{i}": r for i, r in enumerate(rows, 1)}
-        payload = "\n".join(_company_lines(co, deps.today()) + [
-            f"opportunity_id: {oid}",
-            f"Opportunity: {opp['title']} | process: {opp['process']} | outcome the solution delivers: {sol['outcome']}",
-            f"Who usually owns this outcome and budget: {role.who}",
-            "Sources: " + "; ".join(f"{k} {r['source_type']} {r['url']}" for k, r in labels.items())])
-        people: list[Person] = []
-        model = version = None
-        if labels:
-            prompt = load_file_prompt(WORKER)
-            res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text,
-                                        sources=[_source(k, r, deps.cfg.buyers.page_chars) for k, r in labels.items()],
-                                        payload=payload, output_model=BuyerOutput, tier=deps.cfg.buyers.model_tier,
-                                        max_tokens=deps.cfg.buyers.max_tokens, prompt_version=prompt.version)
-            out: BuyerOutput = res.output
-            model, version = res.model, res.prompt_version
-            notes += retry_note(WORKER, res)
-            if out.opportunity_id != oid:
-                raise StopTask(TaskStatus.FAILED, TerminationReason.INVALID_MODEL_OUTPUT,
-                               f"buyer output echoed opportunity {out.opportunity_id!r}, expected {oid}")
-            seen: set[str] = set()
-            for p in out.people:
-                if p.fit == "unlikely" or person_key(p.name) in seen:
-                    continue
-                kept = from_upload(p, uploaded, notes) if uploaded else check_person(p, labels.get(p.source), co, notes)
-                if kept:
-                    seen.add(person_key(kept.name))
-                    people.append(kept)
-            if out.nothing_found and not people:
-                notes.append(f"nothing solid: {out.nothing_found}")
-        else:
-            notes.append("no company page, homepage or search result to read people from")
+            if rows:
+                m, v = _read_people(ctx, deps, co, opp, sol, role, rows, [], people, notes)
+                model, version = m or model, v or version
+            else:
+                notes.append("no company page, homepage or search result to read people from")
         buyer_p, why = buyer_choice(people)
         if uploaded and buyer_p is None:
             first = uploaded[0]

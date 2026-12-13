@@ -30,24 +30,25 @@ def beat(db, minutes_ago: int) -> None:
            (J({"error": None}), minutes_ago))
 
 
-def screened_step(db, cid, name):
+def research_step(db, cid, name):
+    """D-086: for an uploaded company, screening's work shows under Researched (the second step)."""
     return next(s for s in board.statuses(db, cid) if s.company["name"] == name).steps[1]
 
 
 def test_queued_steps_say_where_they_stand_and_why_they_may_not_start(db):
     cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
-    assert "no worker is running" in screened_step(db, cid, "Alpha Fixture").detail      # nothing has ever run
+    assert "no worker is running" in research_step(db, cid, "Alpha Fixture").detail      # nothing has ever run
     beat(db, 1)
-    assert screened_step(db, cid, "Alpha Fixture").detail == "next in line"
-    assert screened_step(db, cid, "Gamma Fixture").detail.startswith("in line, 2 tasks ahead")
+    assert research_step(db, cid, "Alpha Fixture").detail == "next in line"
+    assert research_step(db, cid, "Gamma Fixture").detail.startswith("in line, 2 tasks ahead")
     db.run("UPDATE engine_research_tasks SET status='running', attempts=1, lease_owner='w', started_at=now() - interval '3 minutes', "
            "lease_expires_at=now() + interval '5 minutes' WHERE company_id=(SELECT id FROM engine_companies WHERE name='Alpha Fixture')")
-    assert screened_step(db, cid, "Alpha Fixture").detail.startswith("running now, for 3 min")
-    assert screened_step(db, cid, "Beta Fixture").detail == "next in line"
+    assert "running now, for 3 min" in research_step(db, cid, "Alpha Fixture").detail
+    assert research_step(db, cid, "Beta Fixture").detail == "next in line"
     s = next(x for x in board.statuses(db, cid) if x.company["name"] == "Beta Fixture")
-    assert s.next_for_you.startswith("Nothing") and not s.finished and s.steps[2].detail == "starts by itself after screened"
+    assert s.next_for_you.startswith("Nothing") and not s.finished and s.steps[2].detail == "starts by itself after researched"
     db.run("UPDATE engine_research_campaigns SET status='paused' WHERE id=%s", (cid,))
-    assert "this list is paused" in screened_step(db, cid, "Gamma Fixture").detail
+    assert "this list is paused" in research_step(db, cid, "Gamma Fixture").detail
 
 
 def test_worker_status_from_the_heartbeat_or_a_running_task(db):
@@ -102,7 +103,7 @@ def test_the_same_business_is_left_out(db, policy):
     client.post(f"/engine/companies/{co}/identity", data={"csrf": token, "campaign": cid, "decision": "same"})
     row = db.one("SELECT state, termination_reason FROM engine_companies WHERE id=%s", (co,))
     assert (row["state"], row["termination_reason"]) == ("rejected", "duplicate")
-    assert screened_step(db, cid, "Beta Fixture").status == "stopped"
+    assert research_step(db, cid, "Beta Fixture").status == "stopped"
 
 
 def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy):
@@ -122,7 +123,7 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
     assert "a larger budget per company" in home.text
     page = client.get(f"/engine/companies/{db.one('SELECT id FROM engine_companies WHERE name=%s', ('Alpha Fixture',))['id']}"
                       f"?campaign={cid}")
-    assert "1 of 8 steps done" in page.text and "a larger budget per company" in page.text
+    assert "1 of 7 steps done" in page.text and "a larger budget per company" in page.text
 
 
 def test_country_is_optional_and_a_missing_website_is_flagged_once():
@@ -145,7 +146,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
     db.run("UPDATE engine_research_tasks SET status='failed', termination_reason='provider_unavailable', "
            "last_error='no model gateway configured', started_at=now(), finished_at=now() WHERE campaign_id=%s", (cid,))
-    st = screened_step(db, cid, "Alpha Fixture")
+    st = research_step(db, cid, "Alpha Fixture")
     assert st.status == "stopped" and st.retry_task and "Try again" in st.action
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={cid}")
@@ -157,7 +158,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     queued = lambda: db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE campaign_id=%s AND status='queued'",  # noqa: E731
                             (cid,))["n"]
     r = client.post(f"/engine/campaigns/{cid}/retry", data={"csrf": token, "company": str(alpha)}, follow_redirects=False)
-    assert r.status_code == 303 and queued() == 1 and screened_step(db, cid, "Alpha Fixture").status == "working"
+    assert r.status_code == 303 and queued() == 1 and research_step(db, cid, "Alpha Fixture").status == "working"
     client.post(f"/engine/campaigns/{cid}/retry", data={"csrf": token})
     assert queued() == 3                                                          # the other two; Alpha not twice
     client.post(f"/engine/campaigns/{cid}/retry", data={"csrf": token})
@@ -200,8 +201,9 @@ def test_a_research_stop_is_one_line_with_the_reason_folded(db, policy):
     reason = "The homepage and the sheet do not show a problem we can point to."
     db.run("INSERT INTO engine_company_research(company_id, campaign_id, task_id, version, priority_lenses, opportunities, "
            "nothing_solid) VALUES (%s,%s,%s,1,'[]',0,%s)", (alpha, cid, task["id"], J({"reason": reason})))
-    step = next(s for s in board.statuses(db, cid) if s.company["name"] == "Alpha Fixture").steps[2]
-    assert step.status == "stopped" and len(step.detail) < 70 and step.why == reason
+    step = next(s for s in board.statuses(db, cid) if s.company["name"] == "Alpha Fixture").steps[1]     # D-086: no Screened step
+    assert step.status == "stopped" and len(step.detail) < 70 and step.why.endswith(reason)
+    assert step.why.startswith("Your pain points: ")                                                       # D-086: what each check found
     page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(f"/engine/companies/{alpha}?campaign={cid}")
     assert "<summary>Why</summary>" in page.text and reason in page.text
 

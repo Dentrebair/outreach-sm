@@ -22,7 +22,7 @@ from tests.conftest import make_settings
 from tests.helpers import make_rt
 from tests.test_engine_email_lookup import FakeReachHunt
 from tests.test_engine_linkedin import ActivityClient
-from tests.test_engine_outreach import DOMAIN, FakeVerifier, buyers, draft_of, outreach, person  # noqa: F401
+from tests.test_engine_outreach import DOMAIN, SARA, FakeVerifier, buyers, draft_of, outreach, person  # noqa: F401
 from tests.test_engine_playbooks import work  # noqa: F401
 from tests.test_engine_research import make  # noqa: F401
 from tests.test_engine_screening import FakeFetcher, answer, make_engine
@@ -173,7 +173,7 @@ def test_an_uploaded_company_is_researched_whatever_its_score_and_its_link_read(
     run_one(db, rt.gateway, rt.handlers, owner="test", task_id=str(tid))
     a = db.one("SELECT * FROM engine_company_assessments WHERE company_id=%s", (co,))
     assert a["route"] == "research" and any("you uploaded this company" in n for n in a["notes"])
-    assert a["score"] == Decimal("55.0")                                       # the score is still recorded honestly
+    assert a["score"] is None and not [c for c in llm.calls if c["worker"] == "engine_screening"]   # D-086: no screening call
     assert db.one("SELECT state FROM engine_companies WHERE id=%s", (co,))["state"] == "screened"
     assert db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind='research'", (co,))
     linked = db.one("SELECT * FROM engine_evidence WHERE company_id=%s AND source_type='linked_page'", (co,))
@@ -244,11 +244,31 @@ def test_the_buyer_is_chosen_from_your_contacts_without_searching_the_web(db, ou
     assert draft_of(db, x.oid)["recipient"] == f"layla@{DOMAIN}"
 
 
-def test_when_no_contact_owns_the_outcome_the_first_one_listed_is_chosen(db, outreach):
+def upload_then_web(on_upload, on_web):
+    """D-086: the buyer step reads your contacts first, then the company's pages and the web when none owns the outcome."""
+    return lambda user: on_upload(user) if "operator_upload" in user else on_web(user)
+
+
+KARIM_UNLIKELY = buyers(person("Karim Fixture", "Office Assistant", "Karim Fixture", "Karim Fixture, Office Assistant", fit="unlikely"))
+
+
+def test_when_no_contact_owns_the_outcome_the_web_is_searched_and_its_owner_chosen(db, outreach):
     x = outreach(email=FakeVerifier(), until="solution")
     add_upload(db, x.cid, x.co, KARIM)
-    x.llm.responses["engine_buyers"] = buyers(
-        person("Karim Fixture", "Office Assistant", "Karim Fixture", "Karim Fixture, Office Assistant", fit="unlikely"))
+    x.llm.responses["engine_buyers"] = upload_then_web(KARIM_UNLIKELY, buyers(SARA))
+    finish(db, x)
+    assert x.tasks["buyer"]["status"] == "completed", x.tasks["buyer"]["last_error"]
+    workers = [c["worker"] for c in x.llm.calls if c["worker"] == "engine_buyers"]
+    assert len(workers) == 2                                                    # your contacts, then the web
+    oc = db.one("SELECT oc.*, ct.full_name, ct.anchor FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+                "WHERE oc.opportunity_id=%s AND oc.is_buyer", (x.oid,))
+    assert oc["full_name"] == "Sara Haddad" and oc["anchor"] != "operator_upload"
+
+
+def test_when_no_contact_owns_the_outcome_and_the_web_has_no_one_the_first_listed_is_chosen(db, outreach):
+    x = outreach(email=FakeVerifier(), until="solution")
+    add_upload(db, x.cid, x.co, KARIM)
+    x.llm.responses["engine_buyers"] = upload_then_web(KARIM_UNLIKELY, buyers(nothing="no one named"))
     finish(db, x)
     oc = db.one("SELECT oc.*, ct.full_name FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
                 "WHERE oc.opportunity_id=%s AND oc.is_buyer", (x.oid,))
@@ -363,7 +383,7 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     co = db.one("SELECT id FROM engine_companies WHERE canonical_domain='alpha-fixture.example'")["id"]
     page = client.get(f"/engine/companies/{co}?campaign={cid}")
     assert page.status_code == 200 and "Pipeline" in page.text and "Your pain points" in page.text and "Lina Fixture" in page.text
-    assert "Screened" in page.text and "In progress" in page.text
+    assert "Researched" in page.text and "In progress" in page.text and ">Screened<" not in page.text      # D-086
     bad = client.post("/engine/upload", data={"csrf": client.csrf, "company_usd": "0.45"},
                       files={"file": ("list.csv", b"Company,City\nAlpha,Dubai\n", "text/csv")})
     assert bad.status_code == 400 and "Nothing was imported." in bad.text
@@ -395,7 +415,7 @@ def test_a_list_is_worked_on_ten_companies_at_a_time_in_its_order(db, cfg_engine
     b = uploads.batches(db, cfg_engine, cid)
     assert (b.count, b.current, b.waiting) == (3, 1, 13)
     later = board.statuses(db, cid)[10]
-    assert later.company["name"] == "Co11 Fixture" and later.current.name == "Screened"
+    assert later.company["name"] == "Co11 Fixture" and later.current.name == "Researched"
     assert "number 11 in your list" in later.current.detail and later.current.status == "todo"
 
     settle(db, cid, first[:9])

@@ -1,5 +1,8 @@
 """Screening (D-041, D-042, D-043): Maps record, Indeed, homepage and conditional reviews, one model call, code decides.
 
+For a company from an uploaded list (D-086) it only reads the homepage and checks your pain points (their links and
+quotes), with no model call and no score, and hands the company to research; the board shows it as part of Researched.
+
 Screening makes no web search (its search ceiling is 0, AT-09). The one exception is the targeted search for a
 company whose viability or complexity is unknown but which shows a specific promising signal (D-036, D-043): it runs
 as a separate `screen_followup` task in the research stage, so it counts against the research search ceiling and the
@@ -404,6 +407,9 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
         if "linked" not in ctx.partial:
             notes += collect_linked(ctx, deps, co)
             ctx.save_partial(linked=True, notes=notes)
+        if sheet:                                 # D-086: no screening score for your list; research starts at once
+            return record(ctx, deps, co, dimensions=_empty_dimensions(), score=None, coverage=Decimal("0"), route_name="research",
+                          notes=notes + ["not scored: you uploaded this company, so it goes straight to research"])
         return assess(ctx, deps, co, notes, followup_done=False)
 
     def screen_followup(ctx: TaskContext) -> dict[str, Any]:

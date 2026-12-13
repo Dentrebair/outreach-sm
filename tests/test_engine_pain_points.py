@@ -193,4 +193,4 @@ def test_the_error_banner_lists_each_error_once_with_how_many_companies_it_stopp
            "WHERE campaign_id=%s AND kind='screen'", (cid,))
     home = client.get(f"/engine?campaign={cid}")
     assert "2 companies stopped on an error." in home.text
-    assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Screened, 2 companies:" in home.text
+    assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Researched, 2 companies:" in home.text

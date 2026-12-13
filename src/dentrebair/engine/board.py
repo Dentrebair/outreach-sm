@@ -141,6 +141,20 @@ class CompanyStatus:
         return "Nothing. Every step is done." if st.status == "done" else NOTHING
 
 
+PAIN_FAILED = {"not_found": "quote not on its page", "unreadable": "page could not be opened",
+               "no_quote": "no quote the app could use", "unchecked": "no link"}
+
+
+def pain_summary(pains: list[dict]) -> str:
+    """D-086: what the checks found, e.g. '2 quote not on its page; 1 page could not be opened'."""
+    counts: dict[str, int] = {}
+    for p in pains:
+        label = PAIN_FAILED.get(p["status"])
+        if label:
+            counts[label] = counts.get(label, 0) + 1
+    return "; ".join(f"{n} {label}" for label, n in counts.items()) or "no pain points in your sheet for this company"
+
+
 def _task_step(step: Step, task: dict | None, done_detail: str = "", q: Queue | None = None) -> bool:
     """Fill a step from its task. True when the task completed."""
     if task is None:
@@ -310,7 +324,9 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
                 researched.why = why["nothing_solid"]["reason"]
             if note is not None and not any(p["status"] in EVIDENCED for p in pains):
                 researched.detail = "no opportunity: none of your pain points had checkable evidence"
-                researched.action = "Add a link and a quote to each pain point, then upload the list again."
+                researched.why = "Your pain points: " + pain_summary(pains) + (f". {researched.why}" if researched.why else "")
+                researched.action = ("Open the company to see each pain point's check. Fix the quotes (copied word for word "
+                                     "from the page) or links, then upload the list again.")
 
     if opp is not None and _task_step(verified, t.get("verify"), opp["title"], q):
         verified.detail = f"{opp['title']}: {(opp['verdict'] or 'no verdict').replace('_', ' ')}"
@@ -363,6 +379,13 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
         sent.status, sent.detail = "waiting", "your review"
         sent.action = ("Open the drafts: the email fails a check, so edit it, then press Send." if draft["status"] == "blocked"
                        else "Open the drafts, read them and press Send.")
+    if note is not None:                          # D-086: for your list, screening is only research's first part
+        if screened.status != "done" and researched.status == "todo":
+            for f in ("status", "detail", "action", "retry_task"):
+                setattr(researched, f, getattr(screened, f))
+            if screened.detail.startswith("running now"):
+                researched.detail = "reading the homepage and checking your pain points' links, " + screened.detail
+        steps.remove(screened)
     for before, step in zip(steps, steps[1:]):
         if step.status == "todo" and before.status in ("todo", "working"):
             step.detail = f"starts by itself after {before.name.lower()}"
