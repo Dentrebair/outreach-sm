@@ -11,7 +11,7 @@ import pytest
 
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.email_lookup import (escalation, find_now, first_name_matches, full_name_matches, retry_pending,
-                                            run_lookups)
+                                            run_lookups, same_company_name)
 from dentrebair.integrations.email_finder.reacher import NO_CONNECT
 from dentrebair.integrations.enrichment.adapter import EmailStatus, EnrichmentResult
 from tests.test_engine_outreach import (DOMAIN, SARA_QUOTE, FakeVerifier, buyers, done, draft_of, emails_of, opp_row,  # noqa: F401
@@ -136,7 +136,7 @@ def test_escalation_rules():
     assert escalation(None, v, DOMAIN, r("UNKNOWN", "mail server did not give a clear answer"))[0] is True
     assert escalation(None, v, DOMAIN, r("UNKNOWN", NO_CONNECT))[0] is True          # D-080: port 25 blocked
     assert escalation(None, None, DOMAIN, None)[0] is True                            # D-080: no checker here
-    assert escalation(None, v, None, r("INVALID"))[0] is False
+    assert escalation(None, v, None, r("INVALID"))[0] is True                       # D-094: no website, ReachHunt looks
     assert escalation(None, v, DOMAIN, r("VALID", email=f"a@{DOMAIN}"))[0] is False
 
 
@@ -187,7 +187,7 @@ def test_two_people_on_the_domain_are_not_guessed_between(db, queued):
     two = [{"id": "A", "firstName": "Sara", "website": DOMAIN}, {"id": "B", "firstName": "Sara", "website": DOMAIN}]
     rh = FakeReachHunt(FakeClient(people=two))
     run_lookups(db, x.rt.cfg, rh)
-    assert lookup(db, x.oid)["status"] == "not_found" and "not guessing" in lookup(db, x.oid)["detail"]
+    assert lookup(db, x.oid)["status"] == "not_found" and "did not guess" in lookup(db, x.oid)["detail"]
     assert "import" not in kinds(rh)
 
 
@@ -324,3 +324,45 @@ def test_every_contact_is_looked_up_at_once_and_only_the_buyers_address_reaches_
     assert use_found_email(db, x.rt.cfg, x.oid, str(other), "00000000-0000-0000-0000-000000000000", "o@x.example",
                            actor="test") is False
     assert opp_row(db, x.oid)["contact_pending"] is True
+
+
+# ---------------------------------------------------------------- D-094: a company without a website
+def test_a_company_without_a_website_is_matched_by_name_and_country(db, outreach):
+    """No website means no domain to compare: the LinkedIn company must be the same name (legal suffix, "&" and case
+    aside) in the same country. A same-named firm in another country, or a different name, is not taken."""
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=False)
+    name = db.one("SELECT name, country FROM engine_companies WHERE id=%s", (x.co,))
+    with db.tx() as c:
+        c.execute("UPDATE engine_companies SET canonical_domain=NULL WHERE id=%s", (x.co,))
+    rh = FakeReachHunt(FakeClient(people=[
+        {"id": "ACoA-ELSEWHERE", "firstName": "Sara", "company": name["name"], "country": "India", "website": None},
+        {"id": "ACoA-OTHER-NAME", "firstName": "Sara", "company": name["name"] + " Gati", "country": "United Arab Emirates"},
+        {"id": MEMBER, "firstName": "Sara", "company": name["name"].upper() + " LLC", "country": "United Arab Emirates",
+         "website": None, "jobTitle": "Operations Manager"}]))
+    press(db, x, rh, None)
+    row = lookup(db, x.oid)
+    assert name["country"] == "AE"
+    assert row["status"] == "adding" and row["member_id"] == MEMBER and "None" not in (row["detail"] or "")
+    assert "no website" in row["reason"]
+
+
+def test_a_found_address_is_used_when_the_company_has_no_website(db, outreach):
+    x = outreach(email=NoConnectVerifier(), people=SARA_ONLY, reachhunt=False)
+    name = db.one("SELECT name FROM engine_companies WHERE id=%s", (x.co,))["name"]
+    with db.tx() as c:
+        c.execute("UPDATE engine_companies SET canonical_domain=NULL WHERE id=%s", (x.co,))
+    rh = FakeReachHunt(FakeClient(people=[{"id": MEMBER, "firstName": "Sara", "company": name, "country": "AE"}]))
+    for _ in range(2):
+        press(db, x, rh, None)                            # search and add, then start the email search
+    rh.client.lead_row = {**rh.client.lead_row, "foundEmail": "sara@cargo-mail.example", "emailStatus": "valid"}
+    press(db, x, rh, None)
+    row = lookup(db, x.oid)
+    assert row["status"] == "found" and "domain was not checked" in row["reason"] + (row["detail"] or "")
+    assert draft_of(db, x.oid)["recipient"] == "sara@cargo-mail.example"
+
+
+def test_company_names_match_only_when_they_are_the_same_name():
+    assert same_company_name("Alcargo Service and Clearance L.L.C.", "alcargo Service & Clearance")
+    assert same_company_name("ALCARGO SERVICE & CLEARANCE FZE", "alcargo Service & Clearance")
+    assert not same_company_name("Alcargo gati", "alcargo Service & Clearance")
+    assert not same_company_name(None, "alcargo")

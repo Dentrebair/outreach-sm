@@ -65,7 +65,7 @@ def run_checks(db: Database, cfg: EngineConfig, rh: Any, *, now: dt.datetime | N
     stats: dict[str, Any] = {"searched": 0, "added": 0, "linkedin": 0, "email": 0, "failed": 0, "waiting": 0, "credits": 0}
     if not cfg.linkedin.enabled:
         return {**stats, "skipped": "engine.linkedin.enabled is false"}
-    rows = db.all("SELECT l.*, ct.full_name, co.name AS company_name, co.canonical_domain, "
+    rows = db.all("SELECT l.*, ct.full_name, co.name AS company_name, co.canonical_domain, co.country, "
                   "CASE WHEN EXISTS (SELECT 1 FROM engine_upload_contacts uc WHERE uc.contact_id=l.contact_id) "
                   "THEN ct.profile_url END AS uploaded_profile "
                   "FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
@@ -121,9 +121,10 @@ def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
         return
     stats["searched"] += 1
     domain = row["canonical_domain"]
-    matches, words = match_member(rh.client, row["full_name"], row["company_name"], domain)
+    matches, words = match_member(rh.client, row["full_name"], row["company_name"], domain, row.get("country"))
     if len(matches) != 1:
-        _decide(db, row, "email_only", "email", no_single_match(matches, domain), stats, actor)
+        _decide(db, row, "email_only", "email", no_single_match(matches, domain, row["company_name"], row.get("country")),
+                stats, actor)
         return
     m = matches[0]
     active = rh.client.search_people(row["full_name"], words, limit=10, recent_activity=True)
@@ -134,7 +135,7 @@ def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
     rh.client.import_people([m["id"]], rh.lists.get("enrich"), rh.account_id())
     credits = 0 if m.get("alreadyExists") else cfg.buyers.reachhunt.credits_per_lead
     _set(db, lid, state="adding", member_id=m["id"], recent_activity=True, credits=row["credits"] + credits,
-         reason=f"active on LinkedIn: {m.get('firstName')} ({m.get('jobTitle') or 'no title'}) at {domain}; being added")
+         reason=f"active on LinkedIn: {m.get('firstName')} ({m.get('jobTitle') or 'no title'}) at {domain or m.get('company')}; being added")
     stats["added"] += 1
     stats["credits"] += credits
 
@@ -202,3 +203,20 @@ def check_for(db: Database, opportunity_id: str) -> dict | None:
     """The buyer's LinkedIn check for an opportunity page (the latest one)."""
     return db.one("SELECT l.*, ct.full_name FROM engine_linkedin_outreach l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "WHERE l.opportunity_id=%s ORDER BY l.created_at DESC LIMIT 1", (opportunity_id,))
+
+
+def misses(db: Database, contact_ids: list[Any]) -> dict[str, str]:
+    """D-095: contacts the LinkedIn check or the email lookup could not find on LinkedIn, with the reason, so the pages
+    warn about them (a crossed-out LinkedIn icon and the reason) instead of leaving it to No contact found. A contact
+    with a profile link is never a miss."""
+    from dentrebair.engine.email_lookup import NOT_ON_LINKEDIN
+    ids = [str(c) for c in contact_ids if c]
+    if not ids:
+        return {}
+    rows = db.all("SELECT x.contact_id, x.reason FROM ("
+                  " SELECT contact_id, reason, updated_at FROM engine_linkedin_outreach WHERE route='email'"
+                  " UNION ALL SELECT contact_id, detail, updated_at FROM engine_email_lookups WHERE status='not_found') x "
+                  "JOIN engine_contacts ct ON ct.id=x.contact_id "
+                  "WHERE x.contact_id = ANY(%s::uuid[]) AND ct.profile_url IS NULL AND x.reason LIKE %s "
+                  "ORDER BY x.updated_at", (ids, NOT_ON_LINKEDIN + "%"))
+    return {str(r["contact_id"]): r["reason"][len(NOT_ON_LINKEDIN):] for r in rows}

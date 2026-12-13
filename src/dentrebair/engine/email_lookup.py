@@ -23,6 +23,7 @@ unless it was sent, rejected, or already has a recipient (the operator's choice 
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Any
 
 from dentrebair.engine.config import EngineConfig
@@ -32,6 +33,7 @@ from dentrebair.execution.suppression import is_suppressed
 from dentrebair.integrations.email_finder.reacher import NO_CONNECT, name_parts
 from dentrebair.integrations.reachhunt.client import linkedin_handle, map_email_status
 from dentrebair.persistence.db import Database
+from dentrebair.persistence.importer import country_code
 
 ACTOR = "engine:email_lookup"
 OPEN = ("queued", "adding", "finding")
@@ -42,8 +44,8 @@ def escalation(published: str | None, verifier: Any, domain: str | None, result:
     """Whether steps 1 and 2 failed (ReachHunt may run), and why. `result` is Reacher's answer for the published address
     or the pattern search, or None when Reacher did not run. D-080: a checker that is missing or cannot reach mail
     servers (port 25 blocked) no longer stops the lookup; ReachHunt runs at once."""
-    if not domain:
-        return False, "the company has no domain to check addresses on; ReachHunt not used"
+    if not domain:                                         # D-094: no website, so ReachHunt is the only way to look
+        return True, "the company has no website, so address patterns cannot be checked; ReachHunt looks instead"
     if verifier is None:                                   # D-080: no checker here, so ReachHunt looks at once
         return True, "Reacher is not configured, so the address patterns could not be checked"
     if result is not None and result.failure_reason == NO_CONNECT:
@@ -91,11 +93,36 @@ def _domain_of(url: str | None) -> str | None:
     return canonical_domain(url if "://" in url else f"https://{url}")
 
 
-def match_member(client: Any, full_name: str, company_name: str, domain: str | None) -> tuple[list[dict], list[str]]:
+_LEGAL = re.compile(r"\b(l\.?l\.?c|fz[ce]o?|fz llc|dmcc|ltd|limited|inc|corp|co|company|est|establishment|pvt|private|plc|"
+                    r"gmbh|s\.?a|llp|group|holding|holdings)\b\.?")
+
+
+def same_company_name(a: str | None, b: str | None) -> bool:
+    """D-094: for a company without a website, the LinkedIn company name must be the same name: case, punctuation,
+    "&"/"and" and legal suffixes (LLC, FZE, Ltd...) aside. "Alcargo gati" is not "alcargo Service & Clearance"."""
+    def norm(v: str | None) -> str:
+        v = (v or "").lower().replace("&", " and ")
+        v = _LEGAL.sub(" ", v)
+        return re.sub(r"[^a-z0-9]+", "", v)
+    return bool(norm(a)) and norm(a) == norm(b)
+
+
+def _same_place(member: dict, domain: str | None, company_name: str, country: str | None) -> bool:
+    if domain:
+        return _domain_of(member.get("website")) == domain
+    if not same_company_name(member.get("company"), search_name(company_name)) and \
+            not same_company_name(member.get("company"), company_name):
+        return False
+    return not country or country_code(member.get("country")) == country.upper()
+
+
+def match_member(client: Any, full_name: str, company_name: str, domain: str | None,
+                 country: str | None = None) -> tuple[list[dict], list[str]]:
     """Free people search for the buyer: by name and the company's name, then its first word alone ("KGRN" finds
     what "KGRN Chartered Accountants" does not; seen live 2026-12-11), then by name alone. Returns the LinkedIn members
     whose company website is the company's domain and whose first name matches, and the company words of the search
-    that found them (D-062; reused by the LinkedIn check, D-063). Exactly one match is the only usable answer."""
+    that found them (D-062; reused by the LinkedIn check, D-063). Exactly one match is the only usable answer.
+    D-094: a company without a website matches on the same company name and, when known, the same country."""
     matches: list[dict] = []
     words: list[str] = []
     name = search_name(company_name)
@@ -103,16 +130,25 @@ def match_member(client: Any, full_name: str, company_name: str, domain: str | N
     passes = [[name]] + ([[first_word]] if len(first_word) >= 3 and first_word != name else []) + [[]]
     for words in passes:
         people = client.search_people(full_name, words, limit=10)
-        matches = [p for p in people if domain and _domain_of(p.get("website")) == domain
+        matches = [p for p in people if _same_place(p, domain, company_name, country)
                    and first_name_matches(p.get("firstName"), full_name)]
         if matches:
             break
     return matches, words
 
 
-def no_single_match(matches: list[dict], domain: str | None) -> str:
-    return (f"no LinkedIn profile with this first name at {domain}" if not matches else
-            f"{len(matches)} LinkedIn profiles match; not guessing which one")
+NOT_ON_LINKEDIN = "not found on LinkedIn: "      # D-095: the start of every "nobody matched" reason, shown as a warning
+
+
+def no_single_match(matches: list[dict], domain: str | None, company_name: str = "", country: str | None = None) -> str:
+    """Why nobody was taken from LinkedIn, in words the operator can act on (D-095)."""
+    if matches:
+        return f"{NOT_ON_LINKEDIN}{len(matches)} people on LinkedIn match, so the app did not guess which one"
+    if domain:
+        return f"{NOT_ON_LINKEDIN}nobody with this first name lists {domain} as their company website"
+    where = f" in {country}" if country else ""
+    return (f"{NOT_ON_LINKEDIN}the company has no website, so LinkedIn was searched by its name, and nobody with this "
+            f"first name lists \"{search_name(company_name)}\"{where} as their company")
 
 
 def find_added_lead(client: Any, list_id: str, member_id: str, full_name: str) -> dict | None:
@@ -133,7 +169,7 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                              "credits": 0, "attached": 0}
     if not conf.enabled:
         return {**stats, "skipped": "engine.buyers.reachhunt.enabled is false"}
-    rows = db.all("SELECT l.*, ct.full_name, ct.company_id, co.name AS company_name, co.canonical_domain "
+    rows = db.all("SELECT l.*, ct.full_name, ct.company_id, co.name AS company_name, co.canonical_domain, co.country "
                   "FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) AND (%s::uuid IS NULL OR l.contact_id=%s::uuid) "
                   "ORDER BY l.created_at", (list(OPEN), contact_id, contact_id))
@@ -182,15 +218,15 @@ def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetim
     _set(db, lid, started_at=now)
     stats["searched"] += 1
     domain = row["canonical_domain"]
-    matches, _ = match_member(rh.client, row["full_name"], row["company_name"], domain)
+    matches, _ = match_member(rh.client, row["full_name"], row["company_name"], domain, row.get("country"))
     if len(matches) != 1:
-        _end(db, row, "not_found", no_single_match(matches, domain), stats, actor)
+        _end(db, row, "not_found", no_single_match(matches, domain, row["company_name"], row.get("country")), stats, actor)
         return
     m = matches[0]
     rh.client.import_people([m["id"]], rh.lists.get("enrich"), rh.account_id())
     credits = 0 if m.get("alreadyExists") else cfg.buyers.reachhunt.credits_per_lead
     _set(db, lid, status="adding", member_id=m["id"], credits=row["credits"] + credits,
-         detail=f"matched {m.get('firstName')} ({m.get('jobTitle') or 'no title'}) at {domain}; being added")
+         detail=f"matched {m.get('firstName')} ({m.get('jobTitle') or 'no title'}) at {domain or m.get('company')}; being added")
     stats["added"] += 1
     stats["credits"] += credits
 
@@ -241,8 +277,10 @@ def _found(db: Database, cfg: EngineConfig, row: dict, lead: dict, stats: dict, 
         r = verifier.verify(email)
         status = "UNKNOWN" if r.status.value == "ERROR" else r.status.value
         note += f"; Reacher: {r.status.value} ({r.failure_reason or 'ok'})"
-    on_domain = email.split("@")[-1] == row["canonical_domain"]
-    if not on_domain:
+    on_domain = not row["canonical_domain"] or email.split("@")[-1] == row["canonical_domain"]
+    if not row["canonical_domain"]:                          # D-094: nothing to check the address's domain against
+        note += "; the company has no website, so the address's domain was not checked"
+    elif not on_domain:
         note += "; not on the company's domain, so not used"
     if is_suppressed(db, email=email):
         note += "; suppressed, so not used"

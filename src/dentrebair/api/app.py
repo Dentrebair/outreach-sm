@@ -713,13 +713,16 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         if not found:
             _404()
         s = found[0]
-        others = db.all("SELECT ct.full_name, ct.role, ct.anchor, ct.profile_url, oc.fit, oc.closeness, oc.relevance, oc.is_buyer "
+        others = db.all("SELECT ct.full_name, ct.role, ct.anchor, ct.profile_url, oc.contact_id, oc.fit, oc.closeness, oc.relevance, oc.is_buyer "
                         "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
                         "WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, oc.closeness DESC NULLS LAST",
                         (s.opportunity["id"],)) if s.opportunity else []
+        from dentrebair.engine.linkedin import misses
         from dentrebair.engine.uploads import STATUS_WORDS
+        names = {str(c["id"]): c["full_name"] for c in s.contacts} | {str(p["contact_id"]): p["full_name"] for p in others}
+        missed = misses(db, list(names))
         return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db),
-                      pain_words=STATUS_WORDS)
+                      pain_words=STATUS_WORDS, misses=missed, miss_list=[(names[k], v) for k, v in missed.items()])
 
     @app.post("/engine/campaigns/{campaign_id}/next-batch", dependencies=[Depends(csrf)])
     def engine_next_batch(campaign_id: str, user: str = Depends(operator)):
@@ -841,7 +844,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
         from dentrebair.engine.email_lookup import lookups_for
-        from dentrebair.engine.linkedin import check_for
+        from dentrebair.engine.linkedin import check_for, misses
         from dentrebair.engine.sales import usable_claims
         oid = uid(oid)
         db = runtime().db
@@ -865,7 +868,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ctx = dict(opp=opp, ver=ver, sol=sol, draft=draft, people=people, emails=emails, claims=claims, sources=sources, usable=usable,
                    approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words,
                    lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)},  # D-062
-                   linkedin=check_for(db, oid))                                      # D-063
+                   linkedin=check_for(db, oid),                                      # D-063
+                   misses=misses(db, [p["id"] for p in people] + ([draft["contact_id"]] if draft else [])))  # D-095
         ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
             live = draft["status"] not in ("rejected", "sent")

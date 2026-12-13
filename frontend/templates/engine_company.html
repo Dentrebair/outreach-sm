@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import crumbs, in_link %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs, in_link, miss_warning %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
 {% block content %}
 {% set co = s.company %}
 {% set labels = {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'} %}
@@ -76,17 +76,18 @@
 </div>
 
 <section aria-labelledby="contacts-head"><h2 id="contacts-head">Contacts</h2>
+{% for name, reason in miss_list %}{{ miss_warning(name, reason) }}{% endfor %}
 {% if s.contacts %}
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th></tr></thead><tbody>
 {% for c in s.contacts %}{% set chosen = s.buyer and s.buyer.id == c.id %}
-<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ c.full_name }}{{ in_link(c.profile_url, c.full_name) }}</span><span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}, chosen for this opportunity{% endif %}</span></td>
+<tr><td>{% if chosen %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ c.full_name }}{{ in_link(c.profile_url, c.full_name, misses.get(c.id|string)) }}</span><span class="sub">{{ c.role if c.role != 'unknown' else 'No title given' }}{% if chosen %}, chosen for this opportunity{% endif %}</span></td>
 <td>{{ c.email or '' }}{% if not c.email %}<span class="muted">None</span>{% endif %}</td>
 <td>{{ c.phone or '' }}{% if not c.phone %}<span class="muted">None</span>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 {% if s.buyer and s.buyer.selection_reason %}<p class="note">Why {{ s.buyer.full_name }}: {{ (s.buyer.selection_reason)|prose }}</p>{% endif %}
 {% elif people %}
 <div class="table-scroll"><table><thead><tr><th>Name</th><th>How close to the problem</th></tr></thead><tbody>
-{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name) }}</span><span class="sub">{{ p.role }}{% if p.is_buyer %}, chosen{% endif %}</span></td>
+{% for p in people %}<tr><td>{% if p.is_buyer %}<span class="dot-ok" aria-hidden="true"></span>{% endif %}<span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name, misses.get(p.contact_id|string)) }}</span><span class="sub">{{ p.role }}{% if p.is_buyer %}, chosen{% endif %}</span></td>
 <td>{{ p.closeness ~ ' of 5' if p.closeness else 'Not rated' }}<span class="sub">{{ p.relevance }}</span></td></tr>{% endfor %}
 </tbody></table></div>
 {% else %}<p class="muted">{{ 'None yet. One is found after research.' if not s.opportunity else 'Nobody suitable was found.' }}</p>{% endif %}

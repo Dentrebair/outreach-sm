@@ -633,6 +633,26 @@ def test_web_pages_render_and_bad_ids_are_404(web):
     assert client.get("/engine?campaign=nope").status_code == 404
 
 
+def test_a_contact_not_found_on_linkedin_is_warned_about_on_both_pages(db, web):
+    """D-095: the reason is a warning on the company and draft pages, with a crossed-out LinkedIn icon beside the name,
+    not only a row in No contact found."""
+    client, x = web
+    d = draft_of(db, x.oid)
+    why = ("not found on LinkedIn: the company has no website, so LinkedIn was searched by its name, and nobody with "
+           "this first name lists \"Fixture Cargo\" in AE as their company")
+    db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, provider, status, reason, detail) "
+           "VALUES (%s,%s,'reachhunt','not_found','Find email pressed',%s)", (d["contact_id"], x.oid, why))
+    co = db.one("SELECT company_id FROM engine_opportunities WHERE id=%s", (x.oid,))["company_id"]
+    for page in (client.get(f"/engine/opportunities/{x.oid}"), client.get(f"/engine/companies/{co}?campaign={x.cid}")):
+        assert page.status_code == 200
+        assert "Sara Haddad was not found on LinkedIn." in page.text and "The company has no website" in page.text
+        assert 'class="in-link in-miss"' in page.text and 'aria-label="Sara Haddad not found on LinkedIn"' in page.text
+    with db.tx() as c:                                    # a profile link ends the warning
+        c.execute("UPDATE engine_contacts SET profile_url='https://www.linkedin.com/in/sara-fixture' WHERE id=%s",
+                  (d["contact_id"],))
+    assert "was not found on LinkedIn" not in client.get(f"/engine/opportunities/{x.oid}").text
+
+
 def test_web_actions_need_csrf_and_report_refusals(db, web):
     client, x = web
     assert client.post(f"/engine/drafts/{x.did}/send", data={"seen": draft_of(db, x.oid)["content_hash"]}).status_code in (400, 403)

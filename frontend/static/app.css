@@ -347,6 +347,8 @@ a.icon-btn { display: inline-flex; align-items: center; justify-content: center;
 .callout { max-width: 70ch; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card); line-height: 1.6; }
 .callout.ok { background: var(--color-success-wash); color: var(--color-ink); }
 .callout.bad { background: var(--color-error-wash); color: var(--color-ink); }
+.callout.warn { background: var(--color-warn-wash); color: var(--color-ink); margin-block: var(--space-sm); }
+.callout.warn p + p { margin-top: var(--space-xs); }
 .part-quiet { border-top: 0; padding-top: 0; }
 .reject-prospect > summary { color: var(--color-error); font-weight: 500; }
 .sheet-body + .sheet-body { margin-top: var(--space-sm); }
@@ -566,5 +568,6 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .in-link { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-input); color: var(--color-ink-2); }
 .in-link:hover { color: var(--color-ink); background: var(--color-paper-2); }
 .in-link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.in-miss, .in-miss:hover { color: var(--color-error); background: none; cursor: help; }
 .in-link .icon { width: 20px; height: 20px; }
 

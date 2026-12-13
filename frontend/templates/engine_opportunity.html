@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import state, crumbs, in_link %}{% block title %}{{ opp.title }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, crumbs, in_link, miss_warning %}{% block title %}{{ opp.title }}{% endblock %}
 {% block content %}
 {% set buyer = (people|selectattr('is_buyer')|first) %}
 <header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine?campaign=' ~ opp.campaign_id), (opp.company, '/engine/companies/' ~ opp.company_id ~ '?campaign=' ~ opp.campaign_id)]) }}
@@ -105,6 +105,7 @@
 </section>
 {% endif %}
 
+{% if draft and misses.get(draft.contact_id|string) %}{{ miss_warning(buyer.full_name if buyer else 'This contact', misses[draft.contact_id|string]) }}{% endif %}
 <section aria-labelledby="email-head" class="part">
 <div class="part-head">
   <h2 id="email-head">Email</h2>
@@ -120,7 +121,7 @@
   {% else %}<span class="muted">{{ 'Looking for it on ReachHunt' if lk_open else 'No address found' if lk else 'No address yet' }}</span>
   {% if lk %}<span class="sub">{% if lk_open %}Step {{ {'queued': 1, 'adding': 2, 'finding': 3}[lk.status] }} of 3: {{ {'queued': 'finding them on LinkedIn', 'adding': 'adding them on ReachHunt', 'finding': 'ReachHunt is searching for the email'}[lk.status] }}. Last checked {{ lk.updated_at|when }}. It checks again every {{ linkedin_cfg.send.poll_minutes }} minutes.{% elif lk.detail %}{{ lk.detail|first_upper }}.{% endif %}</span>{% endif %}{% endif %}
   {% if open and not draft.recipient and not (lk_email and lk.email_status == 'VALID') %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="inline-action">{{ hidden('find_email') }}<button class="secondary">{{ 'Check again' if lk_open else 'Find email' }}</button></form>{% endif %}</li>
-  {% if linkedin %}<li><span class="point-label">Channel</span> {{ email_channel.get(linkedin.state) or linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}
+  {% if linkedin %}<li><span class="point-label">Channel</span> {{ email_channel.get(linkedin.state) or linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' and not misses.get(draft.contact_id|string) %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}
   {% if linkedin.state in ('queued', 'adding') %}<span class="sub">Step {{ 1 if linkedin.state == 'queued' else 2 }} of 2: {{ 'finding them on LinkedIn' if linkedin.state == 'queued' else 'found and active, adding them on ReachHunt' }}. Last checked {{ linkedin.updated_at|when }}. It checks again every {{ linkedin_cfg.send.poll_minutes }} minutes.</span>
   {% if open %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="inline-action">{{ hidden('check_linkedin') }}<button class="secondary">Check now</button></form>{% endif %}{% endif %}</li>{% endif %}
   {% if email_from %}<li><span class="point-label">From</span> {{ email_from }}</li>{% endif %}
@@ -283,7 +284,7 @@
 
 <details class="fold" id="buyer-head"><summary><h2>Buyer</h2><span class="gist">{% if buyer %}{{ buyer.full_name }}, {{ buyer.role }}{% else %}No one found{% endif %}{% if people|length > 1 %}, {{ people|length }} people considered{% endif %}</span></summary>
 <div class="table-scroll"><table><thead><tr><th>Person</th><th>Fit</th><th>Tied to the company by</th><th>Email</th></tr></thead><tbody>
-{% for p in people %}<tr><td><span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name) }}</span>{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span>{% if linkedin and linkedin.contact_id|string == p.id|string %}<span class="sub">LinkedIn: {{ linkedin_state[linkedin.state] }}{% if linkedin.reason %}. {{ linkedin.reason|first_upper }}{% endif %}{% if linkedin.credits %} ({{ '{:,}'.format(linkedin.credits) }} credits){% endif %}</span>{% endif %}</td>
+{% for p in people %}<tr><td><span class="person">{{ p.full_name }}{{ in_link(p.profile_url, p.full_name, misses.get(p.id|string)) }}</span>{% if p.is_buyer %} <span class="badge b-ok">Buyer</span>{% endif %}<span class="sub">{{ p.role }}</span>{% if linkedin and linkedin.contact_id|string == p.id|string %}<span class="sub">LinkedIn: {{ linkedin_state[linkedin.state] }}{% if linkedin.reason %}. {{ linkedin.reason|first_upper }}{% endif %}{% if linkedin.credits %} ({{ '{:,}'.format(linkedin.credits) }} credits){% endif %}</span>{% endif %}</td>
 <td>{{ state(p.fit) }}{% if p.closeness %}, closeness {{ p.closeness }} of 5{% endif %}<span class="sub">{{ p.relevance }}</span>{% if p.selection_reason %}<span class="sub">Chosen: {{ (p.selection_reason)|prose }}</span>{% endif %}</td>
 <td>{{ state(p.anchor) }}{% for e in p.evidence %}<span class="sub"><a href="{{ e.url }}" rel="noopener" target="_blank">source</a>: “{{ e.quote }}”</span>{% endfor %}</td>
 <td>{% for e in emails[p.id|string] %}{{ e.email }}<span class="sub">{{ 'Verified by the mail server' if e.status == 'VALID' else 'Operator-supplied, not verified' if e.source == 'operator' else state(e.status) }}{% if e.note %}: {{ e.note }}{% endif %}</span>{% else %}<span class="muted">None</span>{% endfor %}{% set lk = lookups.get(p.id|string) %}{% if lk %}<span class="sub">ReachHunt: {{ lookup_state[lk.status] }}{% if lk.status in ('not_found', 'failed') and lk.detail %}: {{ (lk.detail)|prose }}{% endif %}{% if lk.credits %} ({{ '{:,}'.format(lk.credits) }} credits){% endif %}</span>{% endif %}</td></tr>

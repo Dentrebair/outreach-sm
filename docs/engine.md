@@ -669,6 +669,15 @@ LinkedIn check or email lookup still running.
 reasons, warnings, errors) go through the `prose` filter (`api/presentable.py`), which turns each "; " into a new
 sentence. Drafts and the operator's sheet text are shown as written.
 
+**D-094: companies without a website.** `email_lookup.match_member` matches a LinkedIn person by company website when
+the company has one; without one, by the same company name (`same_company_name`: case, punctuation, "&" and legal
+suffixes aside) and country. Both the email lookup and the LinkedIn check use it. A valid address found for a company
+without a website is used, with a note that its domain was not checked.
+
+**D-095: not found on LinkedIn.** `email_lookup.no_single_match` writes reasons starting "not found on LinkedIn:".
+`linkedin.misses` collects them per contact (contacts with a profile link excluded). The company and draft pages show
+`_ui.miss_warning` and `in_link(..., miss)` draws a crossed-out LinkedIn icon with the reason.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

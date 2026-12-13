@@ -108,11 +108,11 @@ def test_the_activity_filter_is_asked_with_the_search_that_found_the_member(db, 
 
 
 @pytest.mark.parametrize("people, why", [
-    ([], "no LinkedIn profile"),
+    ([], "nobody with this first name lists"),
     ([{"id": "ACoA-1", "firstName": "Sara", "website": f"https://{DOMAIN}"},
-      {"id": "ACoA-2", "firstName": "Sara", "website": f"https://{DOMAIN}"}], "2 LinkedIn profiles match"),
-    ([{"id": MEMBER, "firstName": "Sara", "website": "https://another-firm.example"}], "no LinkedIn profile"),
-    ([{"id": MEMBER, "firstName": "Samir", "website": f"https://{DOMAIN}"}], "no LinkedIn profile"),
+      {"id": "ACoA-2", "firstName": "Sara", "website": f"https://{DOMAIN}"}], "2 people on LinkedIn match"),
+    ([{"id": MEMBER, "firstName": "Sara", "website": "https://another-firm.example"}], "nobody with this first name lists"),
+    ([{"id": MEMBER, "firstName": "Samir", "website": f"https://{DOMAIN}"}], "nobody with this first name lists"),
 ])
 def test_no_single_match_on_the_company_domain_takes_the_email_route(db, chosen, people, why):
     rh = rh_with(people=people, active=[p["id"] for p in people])
