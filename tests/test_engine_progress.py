@@ -170,7 +170,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     assert db.one("SELECT count(*) AS n FROM audit_log WHERE action='engine:task_retried'")["n"] == 3
 
 
-def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy):
+def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy, monkeypatch):
     """D-078: Run on the list page, for ticked companies or the one row's button; nothing ticked is refused."""
     cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
     db.run("UPDATE engine_research_tasks SET status='failed', termination_reason='provider_unavailable', "
@@ -181,11 +181,15 @@ def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy):
     queued = lambda: db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE campaign_id=%s AND status='queued'",  # noqa: E731
                             (cid,))["n"]
     assert client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token}).status_code == 400 and queued() == 0
+    woke = []
+    monkeypatch.setattr(cli, "wake_worker", lambda: woke.append(1))
     r = client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token, "only": ids["Beta Fixture"]}, follow_redirects=False)
-    assert r.status_code == 303 and queued() == 1
+    assert r.status_code == 303 and queued() == 1 and woke == [1]                           # D-081: the worker runs now
+    assert "Running 1 company now" in client.get(r.headers["location"]).text
     client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token, "companies": [ids["Alpha Fixture"], ids["Gamma Fixture"]]})
     assert queued() == 3
-    assert "Select all" not in client.get(f"/engine?campaign={cid}").text                  # nothing left to run
+    page = client.get(f"/engine?campaign={cid}").text                                      # D-081: every row, always
+    assert "Select all (3)" in page and page.count('name="only"') == 3 and page.count('name="companies"') == 3
 
 
 def test_a_research_stop_is_one_line_with_the_reason_folded(db, policy):

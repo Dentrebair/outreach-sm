@@ -181,8 +181,16 @@ class Worker:
         return out
 
 
+WAKE = __import__("threading").Event()         # D-081: Run on the board wakes the in-process worker at once
+
+
+def wake_worker() -> None:
+    WAKE.set()
+
+
 def start_background_worker(interval: int) -> None:
-    """D-070: the worker as a daemon thread of the web process, so one Railway service does both."""
+    """D-070: the worker as a daemon thread of the web process, so one Railway service does both. D-081: it also runs
+    at once when woken (Run on the board)."""
     import threading
 
     def loop() -> None:
@@ -194,7 +202,8 @@ def start_background_worker(interval: int) -> None:
                     print(line, flush=True)
             except Exception as exc:      # noqa: BLE001  never let the thread die
                 print("worker error:", type(exc).__name__, exc, file=sys.stderr, flush=True)
-            time.sleep(interval)
+            WAKE.wait(interval)
+            WAKE.clear()
 
     threading.Thread(target=loop, name="dentrebair-worker", daemon=True).start()
     print(f"worker running inside the web service (every {interval}s)", flush=True)

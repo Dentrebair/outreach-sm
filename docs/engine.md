@@ -680,9 +680,10 @@ Screening a company from an uploaded list skips the Indeed and review pulls (D-0
 points, so it reads the homepage, checks each pain point's link and quote, and makes one model call, in seconds. The
 worker runs up to `engine.parallel_tasks` (4) tasks at once.
 A step whose task failed shows **Try again** on the company page: a new task doing the same work (`tasks.retry`,
-`POST /engine/campaigns/{id}/retry`, D-072). On the board, each company with something to run has a tick box and a play
-button at the end of its row; **Select all** and **Run selected** do the same for many (`POST /engine/campaigns/{id}/run`,
-D-078). Run tries every stopped step again, or starts a company still waiting for its batch. A research stop is one
+`POST /engine/campaigns/{id}/retry`, D-072). On the board, every company has a tick box and a play button at the end of its
+row (D-081); **Select all** and **Run selected** do the same for many (`POST /engine/campaigns/{id}/run`,
+D-078). Run tries every stopped step again, starts a company still waiting for its batch, and wakes the worker at
+once. A refused action returns to its page with the message at the top (D-081). A research stop is one
 short line; the model's longer reason is folded under **Why**.
 The trash icon beside the title deletes an uploaded list after one confirmation: its companies (those in no other
 list), research, drafts and tasks go, so the sheet can be uploaded again from scratch; spending rows stay, unlinked.

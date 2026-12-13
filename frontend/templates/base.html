@@ -43,6 +43,7 @@
 {% if usage_alerts %}{% set a = usage_alerts[0] %}<div class="banner warn">Usage alert: {{ a.service }} has used {{ a.percent }}% of its budget
 ({{ "{:,.2f}".format(a.used|float) }} of {{ "{:,.2f}".format(a.budget|float) }} {{ a.unit }}){% if usage_alerts|length > 1 %}, and {{ usage_alerts|length - 1 }} more{% endif %}. <a href="/usage">Review</a></div>{% endif %}
 </div>{% endif %}
+{% if flash %}<div class="banner bad" role="alert">{{ flash }}</div>{% endif %}
 {% block content %}{% endblock %}
 </div></main>
 </div>

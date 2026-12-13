@@ -106,9 +106,14 @@ def test_campaign_limit_above_ceiling_rejected(ui):
 @pytest.mark.critical
 def test_refusals_render_as_a_page_with_a_way_back_and_never_for_a_foreign_host(ui):
     rt, client = ui
-    r = client.post("/campaigns", data={"name": "x"}, headers={"referer": "http://testserver/campaigns/new"})
-    assert r.status_code == 403 and r.headers["content-type"].startswith("text/html")
-    assert "CSRF token missing or invalid; reload the page" in r.text and 'href="/campaigns/new"' in r.text
+    r = client.post("/campaigns", data={"name": "x"}, headers={"referer": "http://testserver/campaigns/new"},
+                    follow_redirects=False)                          # D-081: back to the form, the message at its top
+    assert r.status_code == 303 and r.headers["location"] == "/campaigns/new" and "flash" in r.headers["set-cookie"]
+    page = client.get("/campaigns/new")
+    assert '<div class="banner bad" role="alert">CSRF token missing or invalid; reload the page' in page.text
+    assert 'role="alert"' not in client.get("/campaigns/new").text                     # shown once
+    r = client.post("/campaigns", data={"name": "x"})                                  # no page to go back to
+    assert r.status_code == 403 and "CSRF token missing or invalid; reload the page" in r.text
     r = client.get("/no-such-page")
     assert r.status_code == 404 and "Page not found" in r.text and "<h1>" in r.text
     for path in ("/", "/no-such-page"):                       # the UI is never rendered for another host

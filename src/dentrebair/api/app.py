@@ -15,6 +15,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
+from urllib.parse import quote, unquote
 
 import psycopg
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -190,12 +191,16 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         token = request.cookies.get("csrf") or secrets.token_urlsafe(24)
         r = runtime()
         ctx.setdefault("words", f"{r.policy.get('outreach.min_words')}-{r.policy.get('outreach.max_words')}")
+        flash = request.cookies.get("flash")         # D-081: a refused action's message, shown on the page it came from
+        ctx.setdefault("flash", unquote(flash)[:500] if flash else None)
         ctx.update(request=request, csrf=token, now=datetime.now(timezone.utc),
                    phoenix=r.settings.phoenix_ui_url if phoenix_up(r.settings.phoenix_ui_url) else None,
                    emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
                    usage_alerts=open_alerts(r.db), login_on=login_conf()["on"])
         resp = templates.TemplateResponse(request, name, ctx)
         resp.set_cookie("csrf", token, httponly=True, samesite="strict", secure=is_https(request))
+        if flash:
+            resp.delete_cookie("flash")
         return resp
 
     def back(url: str) -> RedirectResponse:
@@ -210,6 +215,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         m = re.match(r"https?://[^/]+(/[^\s]*)$", ref)
         back_to = m.group(1) if m and m.group(1) != request.url.path else None
         text = (message or "").strip() or "Something went wrong."
+        if request.method == "POST" and back_to and status in (400, 403, 409, 422):
+            resp = RedirectResponse(back_to, status_code=303)     # D-081: stay on the page; the message shows at its top
+            resp.set_cookie("flash", quote((text[:1].upper() + text[1:])[:500]), max_age=60, httponly=True,
+                            samesite="strict", secure=is_https(request))
+            return resp
         try:
             resp = render(request, "error.html", status=status, title=ERROR_TITLES.get(status, "Something went wrong"),
                           message=text[:1].upper() + text[1:], back_to=back_to)
@@ -230,7 +240,6 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         if conf["on"] and not login.session_valid(conf["secret"], request.cookies.get(login.SESSION_COOKIE)):
             if not host_ok(request):
                 return PlainTextResponse(HOST_REFUSED, status_code=403)
-            from urllib.parse import quote
             here = path + ("?" + request.url.query if request.url.query else "")    # keep ?campaign=… after sign-in
             return RedirectResponse("/login?next=" + quote(here if request.method == "GET" else "/", safe="/"),
                                     status_code=303)
@@ -595,7 +604,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             _404()
 
     @app.get("/engine", response_class=HTMLResponse)
-    def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, user: str = Depends(operator)):
+    def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0,
+                    user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
@@ -617,7 +627,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
                       m=metrics(db, cid) if cid else None, camp=camp,
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
-                      just_uploaded=bool(uploaded), worker=board.worker_status(db),
+                      just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran,
                       batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
     def upload_page(request: Request, *, mode: str = "paste", status: int = 200, **ctx):
@@ -736,8 +746,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     @app.post("/engine/campaigns/{campaign_id}/run", dependencies=[Depends(csrf)])
     def engine_run(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),
                    user: str = Depends(operator)):
-        """D-078: Run on the list page, for the ticked companies or one row's button: a failed step is tried again; a
-        company waiting for its batch starts now. Companies with nothing to run are left as they are."""
+        """D-078/D-081: Run on the list page, for the ticked companies or one row's button: a failed step is tried again,
+        a company waiting for its batch starts, and the worker in this process runs at once."""
         from dentrebair.engine.tasks import retry
         from dentrebair.engine.uploads import release_companies
         db, cid = runtime().db, uid(campaign_id)
@@ -753,7 +763,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             elif s.runnable == "start":
                 start.append(str(s.company["id"]))
         release_companies(db, cid, start, user)
-        return back(f"/engine?campaign={cid}")
+        from dentrebair.cli import wake_worker
+        wake_worker()
+        return back(f"/engine?campaign={cid}&ran={len(ids)}")
 
     @app.post("/engine/campaigns/{campaign_id}/retry", dependencies=[Depends(csrf)])
     def engine_retry(campaign_id: str, company: str = Form(""), user: str = Depends(operator)):
