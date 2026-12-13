@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import crumbs, in_link, miss_warning %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import crumbs, in_link, miss_warning, stage %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
 {% block content %}
 {% set co = s.company %}
 {% set labels = {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'} %}
@@ -16,7 +16,7 @@
 <progress max="{{ s.steps|length }}" value="{{ s.done_steps }}" aria-label="Steps done">{{ s.done_steps }} of {{ s.steps|length }}</progress>
 <ol class="pipeline">{% for st in s.steps %}
 <li class="step-{{ st.status }}"><span class="step-name">{{ st.name }}</span>
-<span class="step-status">{{ labels[st.status] }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail|first_upper }}</span>{% endif %}
+<span class="step-status">{{ stage(st.status, labels[st.status]) }}</span>{% if st.detail %}<span class="step-detail">{{ st.detail|first_upper }}</span>{% endif %}
 {% if st.why %}<details class="step-why"><summary>Why</summary><p>{{ (st.why)|prose }}</p></details>{% endif %}
 {% if st.action and st.status in ('waiting', 'stopped') %}<span class="step-detail step-action">{{ (st.action)|prose }}</span>{% endif %}</li>{% endfor %}
 </ol></section>

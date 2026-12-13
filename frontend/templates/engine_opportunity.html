@@ -24,7 +24,7 @@
 {% if draft %}
 {% from "_ui.html" import icon %}
 {% set open = draft.status not in ('rejected', 'sent') %}
-{% macro hidden(action=none) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ draft.content_hash }}">{% if action %}<input type="hidden" name="action" value="{{ (action)|prose }}">{% endif %}{% endmacro %}
+{% macro hidden(action=none) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ draft.content_hash }}">{% if action %}<input type="hidden" name="action" value="{{ action }}">{% endif %}{% endmacro %}
 {% macro regen(part, label, small=false) %}<form method="post" action="/engine/drafts/{{ draft.id }}/action">{{ hidden('regenerate') }}<input type="hidden" name="part" value="{{ part }}">
   <button class="icon-btn{{ ' icon-btn-sm' if small }}" aria-label="Regenerate the {{ label }}" title="Regenerate the {{ label }} with the model">{{ icon('regenerate') }}</button></form>{% endmacro %}
 {% macro send_icon(label, why_not) %}<button type="{{ 'button' if why_not else 'submit' }}" class="icon-btn send"{% if why_not %} aria-disabled="true" disabled{% endif %} aria-label="{{ label }}" title="{{ why_not or label }}">{{ icon('send') }}</button>{% endmacro %}

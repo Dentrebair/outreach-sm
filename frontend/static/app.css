@@ -25,6 +25,9 @@
 :root {
   --color-warn: light-dark(oklch(49% 0.1 70), oklch(80% 0.11 78)); --color-warn-wash: light-dark(oklch(94.5% 0.035 80), oklch(28% 0.045 75));
   --color-error-wash: light-dark(oklch(94.5% 0.025 27), oklch(28% 0.05 27)); --color-success-wash: light-dark(oklch(94.5% 0.03 150), oklch(27% 0.04 150));
+  /* D-098: one colour per stage state: done green, working blue, waiting for you amber, stopped red, queued violet, not started grey */
+  --color-info: light-dark(oklch(48% 0.13 250), oklch(78% 0.1 250)); --color-info-wash: light-dark(oklch(94.5% 0.025 250), oklch(28% 0.045 250));
+  --color-queue: light-dark(oklch(47% 0.12 300), oklch(78% 0.09 300)); --color-queue-wash: light-dark(oklch(94.5% 0.025 300), oklch(28% 0.04 300));
   --sidebar-w: 15.5rem; --content-max: 76rem; --control-h: 44px; --sheet-max: 44rem;
   /* secondary text: darker than muted so notes and sub-lines read easily (operator, 2026-12-11) */
   --color-quiet: light-dark(oklch(38% 0.013 42), oklch(80% 0.01 60));
@@ -499,9 +502,10 @@ main:focus { outline: none; }
 .pipeline .step-status { color: var(--color-muted); font-size: var(--text-sm); text-align: right; }
 .pipeline .step-detail { grid-column: 2 / -1; color: var(--color-ink-2); font-size: var(--text-sm); line-height: 1.55; overflow-wrap: anywhere; }
 .pipeline .step-done::before { background: var(--color-success); border-color: var(--color-success); color: var(--color-paper); }
-.pipeline .step-working::before { border-color: var(--color-ink-2); color: var(--color-ink); }
-.pipeline .step-stopped::before, .pipeline .step-waiting::before { background: var(--color-warn-wash); border-color: var(--color-warn); color: var(--color-warn); }
-.pipeline .step-stopped .step-status, .pipeline .step-waiting .step-status { color: var(--color-warn); }
+.pipeline .step-working::before { background: var(--color-info-wash); border-color: var(--color-info); color: var(--color-info); }
+.pipeline .step-waiting::before { background: var(--color-warn-wash); border-color: var(--color-warn); color: var(--color-warn); }
+.pipeline .step-stopped::before { background: var(--color-error-wash); border-color: var(--color-error); color: var(--color-error); }
+.pipeline .step-status { text-align: right; }
 .pipeline .step-todo .step-name { color: var(--color-muted); font-weight: 500; }
 .cost-figure { font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
 /* D-069: the paste box beside its hint */
@@ -562,6 +566,9 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .board .pick { width: 1%; white-space: nowrap; text-align: center; }
 .board .pick input { width: 1.1rem; height: 1.1rem; }
 .board .pick .icon-btn + .icon-btn { margin-inline-start: var(--space-2xs); }
+/* D-098: names and contacts get room, so they do not break one word per line */
+.board td.co { min-width: 11rem; } .board td.who { min-width: 9rem; } .board td.stage-cell { min-width: 12rem; } .board td.you { min-width: 11rem; }
+.board .pick .ring + .icon-btn { margin-inline-start: var(--space-2xs); }
 
 /* D-079: a LinkedIn icon beside a person's name */
 .person { display: inline-flex; align-items: center; gap: var(--space-xs); }
@@ -573,7 +580,7 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .ring svg { transform: rotate(-90deg); }
 .ring circle { fill: none; stroke-width: 3.5; }
 .ring-track { stroke: var(--color-rule-2); }
-.ring-fill { stroke: var(--color-accent-2); stroke-linecap: round; transition: stroke-dasharray 400ms ease-out; }
+.ring-fill { stroke: var(--color-info); stroke-linecap: round; transition: stroke-dasharray 400ms ease-out; }
 @media (prefers-reduced-motion: no-preference) {
   .ring svg { animation: ring-turn 2.4s linear infinite; }
 }
@@ -582,6 +589,16 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .no-contact > summary { cursor: pointer; list-style-position: inside; }
 .no-contact > summary h3 { display: inline; }
 .no-contact > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+/* D-098: a stage state as a coloured label with its icon */
+.stage { display: inline-flex; align-items: center; gap: var(--space-2xs); min-height: 1.5rem; padding: 0 var(--space-xs) 0 var(--space-2xs); border-radius: var(--radius-pill); font-size: var(--text-sm); font-weight: 500; line-height: 1.2; white-space: nowrap; vertical-align: middle; }
+.stage .icon { width: 16px; height: 16px; flex: none; }
+.stage-done { background: var(--color-success-wash); color: var(--color-success); }
+.stage-working { background: var(--color-info-wash); color: var(--color-info); }
+.stage-waiting { background: var(--color-warn-wash); color: var(--color-warn); }
+.stage-stopped { background: var(--color-error-wash); color: var(--color-error); }
+.stage-queued { background: var(--color-queue-wash); color: var(--color-queue); }
+.stage-todo { background: var(--color-paper-2); color: var(--color-muted); }
+.stage-name { display: block; font-weight: 600; margin-bottom: var(--space-3xs); }
 .in-miss, .in-miss:hover { color: var(--color-error); background: none; cursor: help; }
 .in-link .icon { width: 20px; height: 20px; }
 

@@ -633,6 +633,22 @@ def test_web_pages_render_and_bad_ids_are_404(web):
     assert client.get("/engine?campaign=nope").status_code == 404
 
 
+def test_every_button_on_the_draft_page_names_an_action_the_server_knows(db, web):
+    """D-097: D-093's display filter capitalised the hidden action names ("Send_linkedin"), so every button on the
+    draft page answered "unknown action". The page's own action values must be the ones the server handles."""
+    import re
+    client, x = web
+    page = client.get(f"/engine/opportunities/{x.oid}").text
+    actions = set(re.findall(r'name="action" value="([^"]*)"', page))
+    assert actions and all(re.fullmatch(r"[a-z_]+", a) for a in actions), actions
+    token = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    seen = page.split('name="seen" value="', 1)[1].split('"', 1)[0]
+    for action in actions:
+        r = client.post(f"/engine/drafts/{x.did}/action", data={"csrf": token, "seen": seen, "action": action},
+                        follow_redirects=False)
+        assert "unknown action" not in r.text, action
+
+
 def test_a_contact_not_found_on_linkedin_is_warned_about_on_both_pages(db, web):
     """D-095: the reason is a warning on the company and draft pages, with a crossed-out LinkedIn icon beside the name,
     not only a row in No contact found."""
