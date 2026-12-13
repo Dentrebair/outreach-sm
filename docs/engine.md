@@ -647,6 +647,13 @@ Automation row, else an unchecked pain point (asked), else `sheet_offer='general
 pick an automation that fits the business the sheet describes and ask whether it applies. "Nothing to offer" now only
 appears on companies stopped before D-089.
 
+**D-090: deleting companies.** On the list page, the ticked companies (Delete selected) or one row (its delete button)
+are removed with `uploads.delete_companies`, whatever stage they reached; ticking them all, or the list's trash icon
+(`delete_list`), removes the list too, so the sheet can be uploaded again. A company also in another list loses only
+this list's rows (`LIST_ROWS`, deleted opportunities first). Each email that really went out stays in `outbox`,
+detached from its deleted draft (migration 034 allows a row with no source), so bounces and opt-outs, matched by
+recipient, still reach the suppression list; reconciliation skips detached rows. Spending stays, unlinked.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

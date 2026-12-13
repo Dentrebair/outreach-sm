@@ -456,7 +456,8 @@ class ExecutionService:
         return ob["status"]
 
     def reconcile_pending(self) -> dict[str, str]:
-        rows = self.db.all("SELECT id FROM outbox WHERE dry_run=false AND (status IN ('UNCERTAIN','SENDING') OR "
+        rows = self.db.all("SELECT id FROM outbox WHERE dry_run=false AND (message_id IS NOT NULL OR engine_draft_id IS NOT NULL) "
+                           "AND (status IN ('UNCERTAIN','SENDING') OR "
                            "(status='ACCEPTED' AND provider_sent_uid IS NULL AND accepted_at > now() - interval '3 days'))")
         out = {}
         for r in rows:

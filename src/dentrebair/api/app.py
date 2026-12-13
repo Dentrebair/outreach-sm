@@ -601,7 +601,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             _404()
 
     @app.get("/engine", response_class=HTMLResponse)
-    def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0,
+    def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
                     user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
@@ -624,7 +624,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
                       m=metrics(db, cid) if cid else None, camp=camp,
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
-                      just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran,
+                      just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
                       batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
     def upload_page(request: Request, *, mode: str = "paste", status: int = 200, **ctx):
@@ -732,13 +732,29 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.post("/engine/campaigns/{campaign_id}/delete", dependencies=[Depends(csrf)])
     def engine_delete_list(campaign_id: str, user: str = Depends(operator)):
-        """D-073: remove an uploaded list so its companies can be added again from scratch."""
+        """D-073, D-090: remove an uploaded list, whatever stage its companies reached, so it can be uploaded again."""
         from dentrebair.engine import uploads
         try:
-            uploads.delete_list(runtime().db, uid(campaign_id), user)
+            done = uploads.delete_list(runtime().db, uid(campaign_id), user)
         except uploads.UploadError as exc:
             raise HTTPException(409, str(exc))
-        return back("/engine")
+        return back(f"/engine?deleted={done['companies']}&list_deleted=1")
+
+    @app.post("/engine/campaigns/{campaign_id}/companies/delete", dependencies=[Depends(csrf)])
+    def engine_delete_companies(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),
+                                user: str = Depends(operator)):
+        """D-090: delete the ticked companies, or one row's; deleting them all deletes the list too."""
+        from dentrebair.engine import uploads
+        cid = uid(campaign_id)
+        ids = [uid(only)] if only else [uid(c) for c in companies]
+        if not ids:
+            raise HTTPException(400, "tick at least one company, or use the delete button on its row")
+        try:
+            done = uploads.delete_companies(runtime().db, cid, ids, user)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine?deleted={done['companies']}&list_deleted=1" if done["list_deleted"] else
+                    f"/engine?campaign={cid}&deleted={done['companies']}")
 
     @app.post("/engine/campaigns/{campaign_id}/run", dependencies=[Depends(csrf)])
     def engine_run(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),

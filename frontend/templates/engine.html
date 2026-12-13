@@ -4,12 +4,13 @@
 <p class="page-sub">{% if board is not none %}Every company you uploaded, where it stands now. Open one to see each step.{% else %}Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.{% endif %}</p></div>
 <div class="actions"><a class="btn" href="/engine/upload">Add companies</a>
 {% if board is not none %}<details class="delete-list"><summary class="icon-btn" aria-label="Delete this list" title="Delete this list">{{ icon('delete') }}</summary>
-<div class="delete-list-box"><p><b>Delete this list?</b> Its companies, their research and drafts are removed, so you can add them again from scratch. What was spent stays in Usage. A list where anyone was already contacted cannot be deleted.</p>
+<div class="delete-list-box"><p><b>Delete this list?</b> Every company in it is removed, whatever stage it reached, with its research, drafts and LinkedIn steps, so you can upload the sheet again. Emails already sent stay on record, and what was spent stays in Usage.</p>
 <form method="post" action="/engine/campaigns/{{ cid }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Delete the list</button></form></div></details>{% endif %}</div></header>
 
 {% if campaigns %}<nav class="list-tabs" aria-label="Lists">{% for c in campaigns %}
 <a href="/engine?campaign={{ c.id }}" title="{{ c.name }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name|list_label }}</a>{% endfor %}</nav>{% endif %}
 
+{% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes; reload to see it.</div>{% endif %}
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
 {{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Each company is screened, researched and drafted in turn; the bar below shows how far it has got.</p>
@@ -36,8 +37,9 @@
 <form method="post" action="/engine/campaigns/{{ cid }}/run" id="run-form"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if runnable %}<div class="run-bar"><label class="check"><input type="checkbox" data-select-all="companies"> Select all ({{ runnable }})</label>
 <button class="secondary">{{ icon('play') }} Run selected</button>
+<button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies, whatever stage they reached? Their research, drafts and LinkedIn steps are removed. Ticking them all deletes the list too, so you can upload the sheet again.">{{ icon('delete') }} Delete selected</button>
 <span class="note">Run moves a company on now: a stopped step is tried again, a company waiting for its batch starts, and the worker runs at once.</span></div>{% endif %}
-<div class="table-scroll"><table class="board"><thead><tr>{% if runnable %}<th class="pick"><span class="visually-hidden">Select</span></th>{% endif %}<th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th>{% if runnable %}<th class="pick"><span class="visually-hidden">Run</span></th>{% endif %}</tr></thead><tbody>
+<div class="table-scroll"><table class="board"><thead><tr>{% if runnable %}<th class="pick"><span class="visually-hidden">Select</span></th>{% endif %}<th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th>{% if runnable %}<th class="pick"><span class="visually-hidden">Run or delete</span></th>{% endif %}</tr></thead><tbody>
 {% for s in board %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
 <tr>{% if runnable %}<td class="pick"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}"></td>{% endif %}<td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ s.company.name.split("|")[0].strip() }}</a>
 <span class="sub">{{ s.note.challenge|truncate(90) if s.note and s.note.challenge else s.company.canonical_domain }}</span></td>
@@ -47,7 +49,8 @@
 <span class="sub">{{ s.done_steps }} of {{ s.steps|length }} steps done</span></td>
 <td>{% if not s.finished and (worker.stopped or not worker.alive) %}<span class="warn">Nothing moves until the worker runs: see the notice above.</span>{% elif s.next_for_you.startswith('Nothing') %}<span class="muted">{{ s.next_for_you }}</span>{% else %}{{ s.next_for_you }}{% endif %}</td>
 <td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td>
-{% if runnable %}<td class="pick"><button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now, ahead of its batch' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button></td>{% endif %}</tr>
+{% if runnable %}<td class="pick"><button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now, ahead of its batch' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button>
+<button class="icon-btn reject" formaction="/engine/campaigns/{{ cid }}/companies/delete" name="only" value="{{ s.company.id }}" aria-label="Delete: {{ cname }}" title="Delete this company" data-confirm="Delete {{ cname }}, whatever stage it reached?">{{ icon('delete') }}</button></td>{% endif %}</tr>
 {% else %}<tr><td colspan="8" class="empty">No companies in this campaign.</td></tr>{% endfor %}
 </tbody></table></div></form>
 <p class="note">Stage is the first step not yet done. Open a company to see every step and when the next one starts.{% if cid %}

@@ -563,41 +563,59 @@ def release_companies(db: Database, campaign_id: str, company_ids: list[str], ac
 
 
 # ---------------------------------------------------------------- deleting a list (D-073)
-CONTACTED = ("inviting", "invited", "accepted", "messaged", "replied", "emailing", "emailed")   # LinkedIn states that reached a person
 
 
-def delete_list(db: Database, campaign_id: str, actor: str) -> dict[str, int]:
-    """Remove an uploaded or pasted list so its companies can be added again from scratch: the list, its tasks, research,
-    drafts, and the companies that are in no other list (with their contacts). Companies also in another list only lose
-    this list's work. Spending rows stay, unlinked, so totals are unchanged; the audit log keeps the deletion. Refused
-    once anyone in it was contacted (a LinkedIn request or a live email), so sent outreach never loses its record."""
+# A company's rows that belong to one list, deleted in this order: the opportunities first (their drafts,
+# contacts and LinkedIn steps go with them), then the tasks other rows point at, then the rest.
+LIST_ROWS = ("engine_opportunities", "engine_drafts", "engine_research_tasks", "engine_opportunity_selections",
+             "engine_solutions", "engine_verifications", "engine_company_research", "engine_company_assessments",
+             "engine_playbook_runs", "engine_pain_points", "engine_company_notes", "engine_campaign_companies")
+
+
+def delete_companies(db: Database, campaign_id: str, company_ids: list[str] | None, actor: str) -> dict[str, Any]:
+    """D-090: remove companies from an uploaded or pasted list, whatever stage they reached. `None` (or every company
+    of the list) removes the list too, so the sheet can be uploaded again. A company in no other list is deleted with
+    its contacts; one also in another list loses only this list's work. Each email that really went out is kept,
+    detached from its draft, so replies and opt-outs are still matched; spending rows stay, unlinked, so totals are
+    unchanged; the suppression list is untouched; the audit log keeps the deletion."""
     with db.tx() as c:
         camp = c.execute("SELECT id, name, config FROM engine_research_campaigns WHERE id=%s FOR UPDATE", (campaign_id,)).fetchone()
         if camp is None or not is_upload_campaign(camp):
             raise UploadError("only an uploaded or pasted list can be deleted here")
-        sent = c.execute("SELECT count(*) AS n FROM outbox o JOIN engine_drafts d ON d.id=o.engine_draft_id "
-                         "WHERE d.campaign_id=%s AND NOT o.dry_run", (campaign_id,)).fetchone()["n"]
-        asked = c.execute("SELECT count(*) AS n FROM engine_linkedin_outreach l JOIN engine_opportunities o ON o.id=l.opportunity_id "
-                          "WHERE o.campaign_id=%s AND l.state = ANY(%s)",
-                          (campaign_id, list(CONTACTED))).fetchone()["n"]
-        if sent or asked:
-            raise UploadError(f"{sent + asked} of its prospects were already contacted, so the list keeps its record; "
-                              "stop it instead")
+        listed = [str(r["company_id"]) for r in c.execute(
+            "SELECT company_id FROM engine_campaign_companies WHERE campaign_id=%s UNION "
+            "SELECT company_id FROM engine_research_tasks WHERE campaign_id=%s AND company_id IS NOT NULL",
+            (campaign_id, campaign_id)).fetchall()]
+        ids = listed if company_ids is None else [i for i in listed if i in set(map(str, company_ids))]
+        if company_ids is not None and not ids:
+            raise UploadError("none of those companies is in this list")
+        whole = set(ids) == set(listed)
         only = [str(r["company_id"]) for r in c.execute(
-            "SELECT company_id FROM engine_campaign_companies cc WHERE campaign_id=%s AND NOT EXISTS "
-            "(SELECT 1 FROM engine_campaign_companies o WHERE o.company_id=cc.company_id AND o.campaign_id<>cc.campaign_id)",
-            (campaign_id,)).fetchall()]
-        c.execute("UPDATE engine_research_campaigns SET status='stopped', updated_at=now() WHERE id=%s", (campaign_id,))
+            "SELECT company_id FROM engine_campaign_companies cc WHERE campaign_id=%s AND company_id = ANY(%s::uuid[]) "
+            "AND NOT EXISTS (SELECT 1 FROM engine_campaign_companies o WHERE o.company_id=cc.company_id "
+            "AND o.campaign_id<>cc.campaign_id)", (campaign_id, ids)).fetchall()]
+        drafts = "SELECT id FROM engine_drafts WHERE campaign_id=%s AND company_id = ANY(%s::uuid[])"
+        sent = c.execute(f"UPDATE outbox SET engine_draft_id=NULL WHERE NOT dry_run AND engine_draft_id IN ({drafts})",
+                         (campaign_id, ids)).rowcount
+        c.execute(f"DELETE FROM outbox WHERE dry_run AND engine_draft_id IN ({drafts})", (campaign_id, ids))
         c.execute("UPDATE budget_ledger SET engine_campaign_id=NULL, engine_task_id=NULL, engine_company_id=NULL "
-                  "WHERE engine_campaign_id=%s OR engine_company_id = ANY(%s::uuid[]) OR engine_task_id IN "
-                  "(SELECT id FROM engine_research_tasks WHERE campaign_id=%s)", (campaign_id, only, campaign_id))
-        c.execute("DELETE FROM outbox WHERE dry_run AND engine_draft_id IN (SELECT id FROM engine_drafts WHERE campaign_id=%s)",
-                  (campaign_id,))
+                  "WHERE engine_company_id = ANY(%s::uuid[]) OR (engine_campaign_id=%s AND (%s OR engine_company_id = "
+                  "ANY(%s::uuid[]))) OR engine_task_id IN (SELECT id FROM engine_research_tasks WHERE campaign_id=%s "
+                  "AND company_id = ANY(%s::uuid[]))", (only, campaign_id, whole, ids, campaign_id, ids))
+        for table in LIST_ROWS:
+            c.execute(f"DELETE FROM {table} WHERE campaign_id=%s AND company_id = ANY(%s::uuid[])", (campaign_id, ids))
         c.execute("DELETE FROM engine_companies WHERE id = ANY(%s::uuid[])", (only,))
-        c.execute("DELETE FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
-        audit(c, actor, "engine:list_deleted", "engine_research_campaign", campaign_id,
-              {"name": camp["name"], "companies_removed": len(only)})
-    return {"companies_removed": len(only)}
+        if whole:
+            c.execute("DELETE FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
+        audit(c, actor, "engine:list_deleted" if whole else "engine:companies_deleted", "engine_research_campaign",
+              campaign_id, {"name": camp["name"], "companies": len(ids), "companies_removed": len(only),
+                            "sent_emails_kept": sent})
+    return {"companies": len(ids), "companies_removed": len(only), "list_deleted": whole, "sent_emails_kept": sent}
+
+
+def delete_list(db: Database, campaign_id: str, actor: str) -> dict[str, Any]:
+    """D-073, D-090: remove an uploaded list and all its companies, whatever stage they reached."""
+    return delete_companies(db, campaign_id, None, actor)
 
 
 def released(db: Database, campaign_id: str, company_id: str) -> bool:

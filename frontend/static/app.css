@@ -557,6 +557,7 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .run-bar .icon { vertical-align: -4px; }
 .board .pick { width: 1%; white-space: nowrap; text-align: center; }
 .board .pick input { width: 1.1rem; height: 1.1rem; }
+.board .pick .icon-btn + .icon-btn { margin-inline-start: var(--space-2xs); }
 
 /* D-079: a LinkedIn icon beside a person's name */
 .person { display: inline-flex; align-items: center; gap: var(--space-xs); }

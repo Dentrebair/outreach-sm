@@ -76,3 +76,9 @@ document.addEventListener("change", function (e) {
   if (!name || !e.target.form) return;
   e.target.form.querySelectorAll('input[name="' + name + '"]').forEach(function (b) { b.checked = e.target.checked; });
 });
+
+// D-090: a delete button asks first; Cancel keeps the form from being sent.
+document.addEventListener("click", function (e) {
+  var b = e.target.closest && e.target.closest("[data-confirm]");
+  if (b && !window.confirm(b.getAttribute("data-confirm"))) e.preventDefault();
+});

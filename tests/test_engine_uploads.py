@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import uuid
 from decimal import Decimal
 
 import pytest
@@ -588,7 +589,7 @@ def test_deleting_a_list_removes_its_companies_keeps_spending_and_lets_them_be_a
     assert 'aria-label="Delete this list"' in client.get(f"/engine?campaign={cid}").text
 
     r = client.post(f"/engine/campaigns/{cid}/delete", data={"csrf": client.csrf}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/engine"
+    assert r.status_code == 303 and r.headers["location"] == "/engine?deleted=3&list_deleted=1"
     assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 0
     left = [x["name"] for x in db.all("SELECT name FROM engine_companies WHERE name LIKE 'Co0%%' ORDER BY name")]
     assert left == ["Co01 Fixture"]                                                         # kept for the other list
@@ -602,17 +603,33 @@ def test_deleting_a_list_removes_its_companies_keeps_spending_and_lets_them_be_a
     assert screened(db, again.campaign_id) == ["Co02 Fixture", "Co03 Fixture"]   # Co01 is screened once, in its other list
 
 
-def test_a_list_where_someone_was_contacted_cannot_be_deleted(db, outreach):
-    x = outreach(email=FakeVerifier(), until="solution")
-    db.run("UPDATE engine_research_campaigns SET config = config || '{\"upload\": true}'::jsonb WHERE id=%s", (x.cid,))
-    opp = db.one("SELECT id FROM engine_opportunities WHERE campaign_id=%s LIMIT 1", (x.cid,))["id"]
-    contact = db.one("INSERT INTO engine_contacts(company_id, full_name, name_key, role, anchor, evidence, verified_on) "
-                     "VALUES (%s, 'Lina Fixture', 'lina fixture', 'CFO', 'operator_upload', '{}', current_date) RETURNING id",
-                     (x.co,))["id"]
-    db.run("INSERT INTO engine_linkedin_outreach(opportunity_id, contact_id, state) VALUES (%s, %s, 'invited')", (opp, contact))
-    with pytest.raises(uploads.UploadError, match="already contacted"):
-        uploads.delete_list(db, x.cid, "test")
-    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (x.cid,))["n"] == 1
+def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list(db, policy, cfg_engine):
+    """D-090: delete one row, several ticked rows, or all of them; a company also in another list stays there."""
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    client.csrf = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    other = upload(db, cfg_engine, many(1), name="Other list (FIXTURE)")                  # Co01 is also in another list
+    cid = upload(db, cfg_engine, many(3)).campaign_id
+    ids = {r["name"]: str(r["id"]) for r in db.all("SELECT id, name FROM engine_companies WHERE name LIKE 'Co0%%'")}
+    page = client.get(f"/engine?campaign={cid}").text
+    assert "Delete selected" in page and page.count('aria-label="Delete: ') == 3 and "data-confirm=" in page
+
+    r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "only": ids["Co02 Fixture"]},
+                    follow_redirects=False)
+    assert r.headers["location"] == f"/engine?campaign={cid}&deleted=1"
+    assert "Deleted 1 company." in client.get(r.headers["location"]).text
+    r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "companies": [ids["Co01 Fixture"]]},
+                    follow_redirects=False)
+    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 1   # Co03 is left
+    assert screened(db, other.campaign_id) == ["Co01 Fixture"]                               # still in its other list
+    assert db.all("SELECT company_id FROM engine_campaign_companies WHERE campaign_id=%s", (cid,)) == \
+        [{"company_id": uuid.UUID(ids["Co03 Fixture"])}]
+
+    r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "companies": [ids["Co03 Fixture"]]},
+                    follow_redirects=False)
+    assert r.headers["location"] == "/engine?deleted=1&list_deleted=1"                                      # the last one: the list goes
+    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 0
+    assert [x["name"] for x in db.all("SELECT name FROM engine_companies WHERE name LIKE 'Co0%%'")] == ["Co01 Fixture"]
+    assert "and the list, so you can upload the sheet again" in client.get(r.headers["location"]).text
 
 
 def test_only_an_uploaded_list_can_be_deleted(db, outreach):

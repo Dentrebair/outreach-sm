@@ -152,7 +152,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={cid}")
     assert "3 companies stopped on an error" in page.text and "Select all (3)" in page.text      # D-078: Run, not Try again for 3
-    assert page.text.count('name="only"') == 3
+    assert page.text.count('aria-label="Run: ') == 3
     token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
     assert ">Try again</button>" in client.get(f"/engine/companies/{alpha}?campaign={cid}").text
@@ -186,7 +186,7 @@ def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy, mo
     client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token, "companies": [ids["Alpha Fixture"], ids["Gamma Fixture"]]})
     assert queued() == 3
     page = client.get(f"/engine?campaign={cid}").text                                      # D-081: every row, always
-    assert "Select all (3)" in page and page.count('name="only"') == 3 and page.count('name="companies"') == 3
+    assert "Select all (3)" in page and page.count('aria-label="Run: ') == 3 and page.count('name="companies"') == 3
 
 
 def test_nothing_to_offer_is_one_line_with_the_checks_folded(db, policy):

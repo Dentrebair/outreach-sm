@@ -92,12 +92,11 @@ def test_sql_check_lists_match_enums(db):
     assert "LIVE" not in sql.upper().replace("DELIVER", "")             # the migration adds no sending switch
 
 
-def test_an_outbox_row_belongs_to_exactly_one_pipeline(db, w):
-    import psycopg
-    mb = db.one("SELECT id FROM mailboxes LIMIT 1")["id"]
-    with pytest.raises(psycopg.errors.CheckViolation):
-        db.run("INSERT INTO outbox(idempotency_key, content_hash, mailbox_id, recipient, dry_run, counter_day, status, payload) "
-               "VALUES ('k','h',%s,'a@b.example',true,current_date,'RESERVED','{}')", (mb,))
+def test_an_outbox_row_belongs_to_at_most_one_pipeline(db, w):
+    """Never both a legacy message and an engine draft. D-090: none is allowed, for a sent email whose company was
+    deleted (it keeps its record, detached)."""
+    rule = db.one("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname='outbox_one_source'")["d"]
+    assert rule == "CHECK ((num_nonnulls(message_id, engine_draft_id) <= 1))"
 
 
 # ================================================================ preview and binding
@@ -378,6 +377,20 @@ def test_sent_elsewhere_is_refused_while_a_send_from_here_is_in_flight(w):
              "VALUES (%s,'k1','h',%s,%s,false,current_date,'SENDING','{}')", (w.x.did, mb, RECIPIENT))
     with pytest.raises(SendError, match="already sending"):
         mark_sent_elsewhere(w.db, w.x.rt.cfg, w.x.did, actor="operator")
+
+
+def test_a_list_is_deleted_even_after_a_send_and_the_sent_email_keeps_its_record(w):
+    """D-090 (was: refused once anyone was contacted): every company goes; the email that went out stays, detached."""
+    from dentrebair.engine import uploads
+    w.db.run("UPDATE engine_research_campaigns SET config = config || '{\"upload\": true}'::jsonb WHERE id=%s", (w.x.cid,))
+    mb = w.db.one("SELECT id FROM mailboxes WHERE key='deepak'")["id"]
+    w.db.run("INSERT INTO outbox(engine_draft_id, idempotency_key, content_hash, mailbox_id, recipient, dry_run, counter_day, status, payload) "
+             "VALUES (%s,'k1','h',%s,%s,false,current_date,'ACCEPTED','{}')", (w.x.did, mb, RECIPIENT))
+    done = uploads.delete_list(w.db, w.x.cid, "operator")
+    assert (done["list_deleted"], done["sent_emails_kept"]) == (True, 1)
+    assert w.db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (w.x.cid,))["n"] == 0
+    assert w.db.one("SELECT engine_draft_id, recipient FROM outbox WHERE idempotency_key='k1'") == \
+        {"engine_draft_id": None, "recipient": RECIPIENT}
 
 
 # ================================================================ replies, bounces, opt-outs and outcomes (FR-13)
