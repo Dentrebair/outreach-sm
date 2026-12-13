@@ -122,6 +122,8 @@ Available in ReachHunt under Settings > Webhooks (operator confirmed 2026-12-10)
   campaign's audience as 0, even a whole list; targets are worked out when it starts. So the app checks the echoed note
   and selection before starting, and the campaign's targets right after (anyone but this one person: deleted). Its
   default sending settings: 10 an hour, 20 a day per account, Monday to Friday 09:00-18:00 in each lead's time zone.
+  Since D-084 the app changes each new campaign's schedule to every day, 00:00-24:00, before starting it
+  (`PATCH /campaigns/{id}` with the whole `send` object; ReachHunt accepts an `endHour` of 24); the limits stay.
 - **Not yet seen live:** the value of `inviteState` once a request is accepted. The app treats `accepted` or `connected`
   as accepted and stores the raw value it reads (`invite_state`); the first live request (L3's "done when") shows it.
 - **Activity filter** (checked live 2026-12-10): ReachHunt's `recentActivity` is a search filter, not a field on each

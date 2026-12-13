@@ -316,3 +316,21 @@ def test_connect_campaign_is_written_in_the_workflow_format_for_one_lead():
                                           "yes": [{"id": "dm1", "type": "message", "step": {"variants": ["Thanks, Sara."]}}]}
     c.send_message("urn:li:1:2", "acct", "Thanks")
     assert seen[-1][1] == "/api/v1/conversations/urn%3Ali%3A1%3A2/messages" and seen[-1][2] == {"accountId": "acct", "text": "Thanks"}
+
+
+def test_send_any_time_opens_every_day_all_day_and_keeps_the_limits():
+    """D-084: ReachHunt's default schedule (Mon-Fri 9-18) held a Sunday request until Monday (seen 2026-12-13)."""
+    import json as _json
+    limits = {"perHour": 10, "dailyPerAccount": 20, "leadGapMinutes": 10, "timezone": "UTC", "timezoneByLead": True,
+              "schedule": [{"day": d, "enabled": 0 < d < 6, "startHour": 9, "endHour": 18} for d in range(7)]}
+    seen = []
+
+    def handler(req):
+        seen.append((req.method, req.url.raw_path.decode(), _json.loads(req.content or b"{}")))
+        return ok({"campaign": {"id": "c1", "send": limits}})
+    client(handler).send_any_time("c1")
+    method, path, body = seen[-1]
+    assert (method, path) == ("PATCH", "/api/v1/campaigns/c1")
+    assert body["send"]["schedule"] == [{"day": d, "enabled": True, "startHour": 0, "endHour": 24} for d in range(7)]
+    assert {k: body["send"][k] for k in ("perHour", "dailyPerAccount", "leadGapMinutes")} == {"perHour": 10, "dailyPerAccount": 20,
+                                                                                            "leadGapMinutes": 10}

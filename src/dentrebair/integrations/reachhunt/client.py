@@ -42,6 +42,9 @@ from dentrebair.orchestrator.tools import RetryableToolError
 BASE_URL = "https://api.reachhunt.ai/api/v1"
 ENRICH_LIST_NAME = "Dentrebair – email enrichment"
 DM_LIST_NAME = "Dentrebair – approved for DM"
+# D-084: every day, 00:00-24:00. ReachHunt's own default (Mon-Fri 9:00-18:00 in the lead's time zone) held a request
+# sent on a Sunday until Monday (seen 2026-12-13). 0 is Sunday; an endHour of 24 is accepted (read back 2026-12-13).
+ANY_TIME = [{"day": d, "enabled": True, "startHour": 0, "endHour": 24} for d in range(7)]
 
 
 class ReachHuntError(Exception):
@@ -179,6 +182,12 @@ class ReachHuntClient:
     def campaign(self, campaign_id: str) -> dict:
         data = self._call("GET", f"/campaigns/{campaign_id}")
         return data.get("campaign", data) if isinstance(data, dict) else {}
+
+    def send_any_time(self, campaign_id: str) -> None:
+        """Let the campaign send any day at any hour; its per-hour and daily limits are kept as ReachHunt set them."""
+        send = dict(self.campaign(campaign_id).get("send") or {})
+        send["schedule"] = ANY_TIME
+        self._call("PATCH", f"/campaigns/{campaign_id}", json={"send": send})
 
     def start_campaign(self, campaign_id: str) -> dict:
         return self._call("POST", f"/campaigns/{campaign_id}/start") or {}

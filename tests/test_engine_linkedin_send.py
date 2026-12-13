@@ -66,6 +66,9 @@ class CampaignClient(ActivityClient):
     def campaign(self, cid):
         return self.campaigns[cid]
 
+    def send_any_time(self, cid):
+        self.calls.append(("send_any_time", cid))
+
     def start_campaign(self, cid):
         self.calls.append(("start_campaign", cid))
         self.campaigns[cid]["status"] = "running"
@@ -196,6 +199,8 @@ def test_the_request_goes_with_the_approved_note_to_one_person(db, w):
     create = next(c for c in w.rh.client.calls if c[0] == "create_campaign")
     assert create[2:] == ("acct-1", "list-enrich", "lead-1", NOTE, 21) and len(create[1]) <= 60
     assert ("start_campaign", "camp-1") in w.rh.client.calls and s["requests"] == 1
+    calls = [c[0] for c in w.rh.client.calls]
+    assert calls.index("send_any_time") < calls.index("start_campaign")      # D-084: any day, any hour, before it starts
     r = li(db, w.x.oid)
     assert (r["state"], r["rh_campaign_id"]) == ("inviting", "camp-1") and r["inviting_at"] == MONDAY_10_DUBAI
 

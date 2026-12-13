@@ -4,7 +4,8 @@ For a buyer on the LinkedIn route (linkedin.py) whose note, first message and em
 (linkedin_texts.py, drafts.approve), `run_outreach` moves the row on, one step per run:
 
   planned   -> LinkedIn texts approved (Send), live sending permitted, under the daily request limit, at once (D-080):
-               a one-person ReachHunt campaign is created with the approved note, read back (the note word for word,
+               a one-person ReachHunt campaign is created with the approved note, set to send any day at any
+               hour (D-084), read back (the note word for word,
                exactly one person), then started -> inviting. Anything ReachHunt did not keep: the campaign is deleted
                and the email path starts.
   inviting  -> ReachHunt reports the request sent (invitedAt) -> invited, due accept_wait_hours later.
@@ -222,6 +223,7 @@ def _planned(x: Ctx, row: dict) -> None:
         return _to_email(x, row, "ReachHunt did not create the campaign")
     _set(x.db, str(row["id"]), rh_campaign_id=cid)
     row["rh_campaign_id"] = cid
+    client.send_any_time(cid)                        # D-084: not only Mon-Fri 9:00-18:00
     list_id = x.rh.lists.get("enrich")
     problem = campaign_problem(client.campaign(cid), note, list_id, str(row["lead_id"]), message)
     if problem:
