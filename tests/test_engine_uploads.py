@@ -22,15 +22,14 @@ from tests.conftest import make_settings
 from tests.helpers import make_rt
 from tests.test_engine_email_lookup import FakeReachHunt
 from tests.test_engine_linkedin import ActivityClient
-from tests.test_engine_outreach import DOMAIN, SARA, FakeVerifier, buyers, draft_of, outreach, person  # noqa: F401
+from tests.test_engine_outreach import DOMAIN, SARA, FakeVerifier, buyers, draft_of, drafter, outreach, person  # noqa: F401
 from tests.test_engine_playbooks import work  # noqa: F401
 from tests.test_engine_research import make  # noqa: F401
-from tests.test_engine_screening import FakeFetcher, answer, make_engine
+from tests.test_engine_screening import FakeFetcher, answer, drain, make_engine
 
 pytestmark = pytest.mark.critical
 
 HEAD = "Company,Website,Country,City,Challenge,Challenge link,Challenge date,Contact name,Title,LinkedIn,Email,Phone\n"
-YES = lambda domain: True                                    # noqa: E731
 
 
 def csv_bytes(*rows: str) -> bytes:
@@ -42,9 +41,9 @@ def cfg_engine():
     return EngineConfig.load()
 
 
-def upload(db, cfg, data: bytes, *, name="Upload test (FIXTURE)", usd=None, resolve=YES):
+def upload(db, cfg, data: bytes, *, name="Upload test (FIXTURE)", usd=None):
     return uploads.import_upload(db, cfg, filename="list.csv", data=data, campaign_name=name, company_usd=usd, actor="test",
-                                 resolve=resolve, is_mock=True)
+                                 is_mock=True)
 
 
 # ================================================================ reading the file
@@ -56,14 +55,14 @@ def test_rows_with_the_same_website_are_one_company_with_up_to_four_contacts():
     alpha, beta = p.companies
     assert [c.name for c in alpha.contacts] == ["Person A Fixture", "Person B Fixture", "Person C Fixture", "Person D Fixture"]
     assert alpha.challenge == "Quotes take days" and beta.contacts == [] and beta.country == "AE"
-    assert p.rejected == [(6, "Alpha Fixture: more than 4 contacts; Person E Fixture was left out")]
+    assert p.rejected == [] and p.warnings == ["line 6: Alpha Fixture: more than 4 contacts; Person E Fixture was left out"]
 
 
 def test_missing_required_columns_import_nothing():
     with pytest.raises(uploads.UploadError, match="needs a Company column"):            # D-070: only Company is required
         uploads.parse("list.csv", b"Name of firm,City\nAlpha Fixture,Dubai\n")
-    no_site = uploads.parse("list.csv", b"Company,City\nAlpha Fixture,Dubai\n")
-    assert no_site.companies == [] and "no website" in no_site.rejected[0][1]
+    no_site = uploads.parse("list.csv", b"Company,City\nAlpha Fixture,Dubai\n")           # D-088: kept without a website
+    assert [(c.name, c.domain, c.city) for c in no_site.companies] == [("Alpha Fixture", None, "Dubai")] and not no_site.rejected
     with pytest.raises(uploads.UploadError, match=".xlsx or .csv"):
         uploads.parse("list.pdf", b"x")
 
@@ -76,19 +75,18 @@ def test_bad_values_are_reported_row_by_row_and_good_parts_kept():
         "Gamma Fixture,,AE,,,,,,,,,",                                                         # no website
         "Delta Fixture,delta-fixture.example,Atlantis,,,,,,,,,",                              # unknown country: kept, left blank
         "Omega Fixture,omega-fixture.example,IN,,Slow invoicing,ftp://x,someday,Ravi Fixture,Partner,linkedin.com/in/ravi-fixture,ravi@omega-fixture.example,"))
-    alpha, delta, omega = p.companies                                       # D-070: only the name is required
+    alpha, gamma, delta, omega = p.companies                                # D-088: only the name is required
     assert alpha.country == "AE" and [c.name for c in alpha.contacts] == ["Lina Fixture"] and delta.country is None
+    assert (gamma.domain, gamma.website) == (None, None)
     lina = alpha.contacts[0]
     assert (lina.linkedin, lina.email, lina.phone) == (None, None, "+971 4 000")
     ravi = omega.contacts[0]
     assert ravi.linkedin == "https://linkedin.com/in/ravi-fixture" and ravi.email == "ravi@omega-fixture.example"
     assert omega.challenge_url is None and omega.challenge_date is None
-    reasons: dict[int, str] = {}
-    for line, why in p.rejected:
-        reasons[line] = reasons.get(line, "") + why + " | "
-    assert "is not an address" in reasons[3]
-    assert "a contact needs a name" in reasons[2] and "not a profile link" in reasons[3] and "listed twice" in reasons[4]
-    assert "no website, so it cannot be researched" in reasons[5] and 6 not in reasons
+    assert p.rejected == []                                                 # D-088: nothing but a missing name leaves a row out
+    said = " | ".join(p.warnings)
+    assert "line 2: Alpha Fixture: a contact needs a name" in said and "line 3: Alpha Fixture: Lina Fixture's LinkedIn" in said
+    assert "line 3: Alpha Fixture: Lina Fixture's email 'not-an-address' is not an address" in said and "line 4" not in said
     assert any("'Atlantis'" in w and "left blank" in w for w in p.warnings)
     assert any("not a web address" in w for w in p.warnings) and any("not understood" in w for w in p.warnings)
 
@@ -98,14 +96,14 @@ def test_an_xlsx_with_dates_and_numeric_phones_is_read():
     ws = wb.active
     ws.append(uploads.COLUMNS + ["Notes"])
     ws.append(["Alpha Fixture", "https://alpha-fixture.example", "AE", "Dubai", "Hiring three planners", "job posting",
-               "https://news.example/a", None, dt.datetime(2026, 11, 2), None,
+               "https://news.example/a", None, dt.datetime(2026, 11, 2), None, None, None,
                "Lina Fixture", "Head of Planning", None, "lina@alpha-fixture.example", 971500000000, "x"])
     buf = io.BytesIO()
     wb.save(buf)
     p = uploads.parse("list.xlsx", buf.getvalue())
     co = p.companies[0]
     assert co.challenge_date == dt.date(2026, 11, 2) and co.contacts[0].phone == "971500000000"
-    assert p.warnings == ["column 'Notes' is not one the app reads; ignored"]
+    assert p.warnings == [] and co.extra == {"Notes": ["x"]}                # D-088: other columns are kept as context
 
 
 def test_the_template_has_every_column_and_says_what_goes_in_each():
@@ -142,59 +140,110 @@ def test_an_upload_makes_a_running_campaign_with_its_budget_notes_and_contacts(d
     assert db.one("SELECT report FROM engine_uploads WHERE id=%s", (res.upload_id,))["report"]["contacts"] == 2
 
 
-def test_unresolvable_websites_are_rejected_and_known_companies_linked_not_copied(db, cfg_engine):
+def test_known_companies_are_linked_not_copied_and_one_without_a_website_is_kept(db, cfg_engine):
     first = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,AE,,,,,,,,,"))
     again = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,AE,,,,,,,,,",
-                                             "Ghost Fixture,ghost-fixture.example,AE,,,,,,,,,"),
-                   resolve=lambda d: d != "ghost-fixture.example")
+                                             "Ghost Fixture,,AE,,,,,,,,,"))
     assert [c["company_id"] for c in again.report["duplicate"]] == [first.report["created"][0]["company_id"]]
-    assert again.report["rejected"] == [(3, "Ghost Fixture: ghost-fixture.example does not exist (no DNS record)")]
+    assert [c["name"] for c in again.report["created"]] == ["Ghost Fixture"] and again.report["rejected"] == []
+    ghost = db.one("SELECT * FROM engine_companies WHERE id=%s", (again.report["created"][0]["company_id"],))
+    assert (ghost["canonical_domain"], ghost["website"]) == (None, None)
     camp = db.one("SELECT budget_usd FROM engine_research_campaigns WHERE id=%s", (again.campaign_id,))
-    assert camp["budget_usd"] == cfg_engine.budgets.upload_company_usd             # one company, the default budget
+    assert camp["budget_usd"] == 2 * cfg_engine.budgets.upload_company_usd
 
 
 def test_a_file_with_nothing_importable_makes_no_campaign(db, cfg_engine):
     before = db.one("SELECT count(*) AS n FROM engine_research_campaigns")["n"]
     with pytest.raises(uploads.UploadError) as err:
-        upload(db, cfg_engine, csv_bytes("Ghost Fixture,ghost-fixture.example,AE,,,,,,,,,"), resolve=lambda d: False)
-    assert err.value.rejected == [(2, "Ghost Fixture: ghost-fixture.example does not exist (no DNS record)")]
+        upload(db, cfg_engine, csv_bytes(",ghost-fixture.example,AE,,,,,,,,,"))
+    assert err.value.rejected == [(2, "needs the company's name")]
     assert db.one("SELECT count(*) AS n FROM engine_research_campaigns")["n"] == before
 
 
 # ================================================================ screening and research
-def test_an_uploaded_company_is_researched_whatever_its_score_and_its_link_read(db):
-    rt, _, llm = make_engine(db, answers=answer(6, 5), fetcher=FakeFetcher({
-        "https://news.example/alpha": "Alpha Fixture in Dubai is hiring three planners to cope with quote volume (FIXTURE).",
-        "https://alpha-fixture.example": "Alpha Fixture is a freight forwarder in Dubai. Request a quote online. (FIXTURE)"}))
-    res = upload(db, rt.cfg, csv_bytes("Alpha Fixture,https://alpha-fixture.example,AE,Dubai,Quotes take days,"
-                                       "https://news.example/alpha,,,,,,"))
+SHEET = "Company,Website,Country,Pain point,Link,Quote,Automation,Why it fits,Contact name,Title,Team size\n"
+
+
+def screen_now(db, rt, data: bytes):
+    res = upload(db, rt.cfg, data)
     co = res.report["created"][0]["company_id"]
     tid = db.one("SELECT id FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (co,))["id"]
     run_one(db, rt.gateway, rt.handlers, owner="test", task_id=str(tid))
-    a = db.one("SELECT * FROM engine_company_assessments WHERE company_id=%s", (co,))
-    assert a["route"] == "research" and any("you uploaded this company" in n for n in a["notes"])
-    assert a["score"] is None and not [c for c in llm.calls if c["worker"] == "engine_screening"]   # D-086: no screening call
-    assert db.one("SELECT state FROM engine_companies WHERE id=%s", (co,))["state"] == "screened"
-    assert db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind='research'", (co,))
-    linked = db.one("SELECT * FROM engine_evidence WHERE company_id=%s AND source_type='linked_page'", (co,))
-    assert linked["url"] == "https://news.example/alpha"
+    return res, co
 
 
-def test_a_linkedin_challenge_link_without_a_quote_is_not_fetched_and_stays_a_lead(db):
-    fetcher = FakeFetcher()
-    rt, _, _ = make_engine(db, answers=answer(7, 6), fetcher=fetcher)
-    res = upload(db, rt.cfg, csv_bytes("Alpha Fixture,alpha-fixture.example,AE,Dubai,Quotes take days,"
-                                       "https://www.linkedin.com/posts/someone-fixture,2026-11-02,,,,,"))
-    co = res.report["created"][0]["company_id"]
-    tid = db.one("SELECT id FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (co,))["id"]
-    run_one(db, rt.gateway, rt.handlers, owner="test", task_id=str(tid))
-    assert fetcher.calls and not any("linkedin" in u for u in fetcher.calls)
-    a = db.one("SELECT notes FROM engine_company_assessments WHERE company_id=%s", (co,))
-    assert any("your pain points: 1 without a quote" in n for n in a["notes"])
+def test_a_quote_found_on_its_page_becomes_the_offer_and_the_contact_step_starts(db):
+    """D-088: the sheet is the research: no model call, no research or verification; the buyer step is queued."""
+    rt, _, llm = make_engine(db, fetcher=FakeFetcher({
+        "https://news.example/alpha": "Alpha Fixture in Dubai is hiring three planners to cope with quote volume (FIXTURE)."}))
+    res, co = screen_now(db, rt, (SHEET + "Alpha Fixture,alpha-fixture.example,AE,Quotes take days,https://news.example/alpha,"
+                                  "hiring three planners to cope with quote volume,,,Lina Fixture,Head of Planning,40\n"
+                                  "Alpha Fixture,alpha-fixture.example,AE,,,,Quote drafting,Forwarders quote daily,,,\n").encode())
+    assert llm.calls == []                                                   # nothing asked of a model
+    opp = db.one("SELECT * FROM engine_opportunities WHERE company_id=%s", (co,))
+    assert (opp["title"], opp["sheet_offer"], opp["verdict"], opp["state"]) == ("Quotes take days", "pain_point", "supported",
+                                                                               "candidate")
+    claim = db.one("SELECT cl.*, ce.quote FROM engine_opportunity_claims oc JOIN engine_claims cl ON cl.id=oc.claim_id "
+                   "JOIN engine_claim_evidence ce ON ce.claim_id=cl.id WHERE oc.opportunity_id=%s", (opp["id"],))
+    assert (claim["verification"], claim["basis"], claim["quote"]) == ("confirmed", "third_party",
+                                                                       "hiring three planners to cope with quote volume")
+    assert db.one("SELECT state FROM engine_companies WHERE id=%s", (co,))["state"] == "researched"
+    kinds = {t["kind"] for t in db.all("SELECT kind FROM engine_research_tasks WHERE company_id=%s", (co,))}
+    assert kinds == {"screen", "buyer"}                                      # no research, verification or solution task
+    assert uploads.note_for(db, res.campaign_id, co)["extra"] == {"Team size": "40"}
+    st = board.statuses(db, res.campaign_id, co)[0]
+    assert [s.name for s in st.steps] == ["Added", "Evidence checked", "Contact chosen", "Channel decided", "Drafts written", "Sent"]
+    assert st.steps[1].detail == "1 pain point with evidence; offering: Quotes take days"
+
+
+def test_without_evidence_the_sheets_automation_is_offered_stating_no_company_fact(db):
+    fetcher = FakeFetcher({"https://news.example/alpha": "A page about something else entirely, long enough to read (FIXTURE)."})
+    rt, _, _ = make_engine(db, fetcher=fetcher)
+    _, co = screen_now(db, rt, (SHEET + "Alpha Fixture,alpha-fixture.example,AE,Quotes take days,https://news.example/alpha,"
+                                "not on that page,,,,,\n"
+                                "Alpha Fixture,alpha-fixture.example,AE,Slow onboarding,https://www.linkedin.com/posts/x,,,,,,\n"
+                                "Alpha Fixture,alpha-fixture.example,AE,,,,Quote drafting,Forwarders quote daily,,,\n").encode())
+    assert not any("linkedin" in u for u in fetcher.calls)                   # a LinkedIn page is never opened
+    opp = db.one("SELECT * FROM engine_opportunities WHERE company_id=%s", (co,))
+    assert (opp["title"], opp["sheet_offer"], opp["verdict"]) == ("Quote drafting", "automation", "validation_first")
+    assert opp["value_hypothesis"] == "Forwarders quote daily"
+    assert not db.one("SELECT 1 AS x FROM engine_opportunity_claims WHERE opportunity_id=%s", (opp["id"],))
+
+
+OFFER_BODY = ("Hello Lina,\n\nMany freight forwarders draft every quote by hand. We set up quote drafting that fills in "
+              "the routine parts for the team to check.\n\nWould something like that help at Alpha Fixture?")
+
+
+def test_an_automation_offer_is_drafted_as_a_question_that_cites_no_claim(db):
+    rt, _, llm = make_engine(db, fetcher=FakeFetcher())
+    _, co = screen_now(db, rt, b"Company,Website,Automation,Why it fits,Contact name,Title,Email,Team size\n"
+                               b"Alpha Fixture,alpha-fixture.example,Quote drafting,Forwarders quote daily,Lina Fixture,"
+                               b"Head of Operations,lina@alpha-fixture.example,40\n")
+    llm.responses["engine_buyers"] = buyers(person("Lina Fixture", "Head of Operations", "Lina Fixture",
+                                                   "Lina Fixture, Head of Operations"))
+    llm.responses["engine_draft"] = drafter(body=OFFER_BODY, subject="Quote drafting at Alpha Fixture", claims=())
+    drain(db, rt)
+    opp = db.one("SELECT * FROM engine_opportunities WHERE company_id=%s", (co,))
+    d = draft_of(db, opp["id"])
+    assert d is not None, [t["last_error"] for t in db.all("SELECT last_error FROM engine_research_tasks WHERE company_id=%s", (co,))]
+    assert (d["readiness"], d["claims"], d["status"], d["problems"]) == ("L1", [], "ready", [])
+    assert d["recipient"] == "lina@alpha-fixture.example"
+    brief = [c["user"] for c in llm.calls if c["worker"] == "engine_draft"][-1]
+    assert "Offer mode (D-088): Quote drafting" in brief and "Team size: 40" in brief
+
+
+def test_with_nothing_to_offer_the_company_stops_and_says_why(db):
+    rt, _, _ = make_engine(db, fetcher=FakeFetcher())
+    res, co = screen_now(db, rt, (SHEET + "Alpha Fixture,alpha-fixture.example,AE,Quotes take days,"
+                                  "https://www.linkedin.com/posts/someone-fixture,,,,,,\n").encode())
     points = uploads.pain_points(db, res.campaign_id, co)
     assert [(p["status"], p["evidence_id"]) for p in points] == [("no_quote", None)]
+    assert db.one("SELECT state, termination_reason FROM engine_companies WHERE id=%s", (co,)) == \
+        {"state": "rejected", "termination_reason": "insufficient_evidence"}
+    step = board.statuses(db, res.campaign_id, co)[0].steps[1]
+    assert (step.status, step.detail) == ("stopped", "nothing to offer") and "1 no quote the app could use" in step.why
     line = uploads.note_line(points)
-    assert line.startswith("Operator's pain points") and "a lead to check, not evidence" in line and "2026-11-02" in line
+    assert line.startswith("Operator's pain points and automation suggestions") and "a lead to check, not evidence" in line
 
 
 # ================================================================ the buyer step
@@ -345,7 +394,7 @@ def test_the_board_follows_each_company_through_its_steps(db, outreach):
     finish(db, x)
     s = board.statuses(db, x.cid, x.co)[0]
     steps = {st.name: (st.status, st.detail) for st in s.steps}
-    assert steps["Added"] == ("done", "from your upload") and steps["Researched"][0] == "done"
+    assert steps["Added"] == ("done", "from your upload") and steps["Evidence checked"][0] == "done"
     assert steps["Contact chosen"] == ("done", "Layla Noor, Head of Operations (from your upload)")
     assert steps["Channel decided"][1].startswith("Email") and steps["Drafts written"] == ("done", "email written")
     assert s.current.name == "Sent" and s.current.status == "waiting"
@@ -364,7 +413,6 @@ def test_a_company_that_reached_its_budget_is_flagged(db, outreach):
 
 def test_the_pages_show_the_upload_board_and_company(db, policy):
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
-    client.app.state.resolve = YES
     page = client.get("/engine/upload?mode=file")                      # D-069: paste is the default view
     client.csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     assert page.status_code == 200 and 'name="company_usd"' in page.text and 'value="0.45"' in page.text
@@ -383,9 +431,9 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     co = db.one("SELECT id FROM engine_companies WHERE canonical_domain='alpha-fixture.example'")["id"]
     page = client.get(f"/engine/companies/{co}?campaign={cid}")
     assert page.status_code == 200 and "Pipeline" in page.text and "Your pain points" in page.text and "Lina Fixture" in page.text
-    assert "Researched" in page.text and "In progress" in page.text and ">Screened<" not in page.text      # D-086
+    assert "Evidence checked" in page.text and "In progress" in page.text and ">Researched<" not in page.text   # D-088
     bad = client.post("/engine/upload", data={"csrf": client.csrf, "company_usd": "0.45"},
-                      files={"file": ("list.csv", b"Company,City\nAlpha,Dubai\n", "text/csv")})
+                      files={"file": ("list.csv", b"Company,City\n,Dubai\n", "text/csv")})
     assert bad.status_code == 400 and "Nothing was imported." in bad.text
     assert client.post("/engine/upload", data={"csrf": client.csrf, "company_usd": "9"}, files=files).status_code == 400
 
@@ -415,7 +463,7 @@ def test_a_list_is_worked_on_ten_companies_at_a_time_in_its_order(db, cfg_engine
     b = uploads.batches(db, cfg_engine, cid)
     assert (b.count, b.current, b.waiting) == (3, 1, 13)
     later = board.statuses(db, cid)[10]
-    assert later.company["name"] == "Co11 Fixture" and later.current.name == "Researched"
+    assert later.company["name"] == "Co11 Fixture" and later.current.name == "Evidence checked"
     assert "number 11 in your list" in later.current.detail and later.current.status == "todo"
 
     settle(db, cid, first[:9])

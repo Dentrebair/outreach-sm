@@ -77,10 +77,10 @@ def test_reading_makes_a_pending_list_that_is_checked_like_a_file(db):
     assert camp["status"] == "draft" and camp["config"]["pending"] and camp["name"].startswith("Pasted list, ")
     assert db.one("SELECT count(*) AS n FROM engine_companies")["n"] == 0          # nothing written before Start
     p = paste.preview(db, cid)
-    assert [c.name for c in p.companies] == ["Alpha Fixture Trading"]
+    assert [c.name for c in p.companies] == ["Alpha Fixture Trading", "Beta Fixture Logistics"]     # D-088: no website is fine
     assert [c.name for c in p.companies[0].contacts] == ["Lina Fixture", "Omar Fixture"]
     assert p.companies[0].contacts[0].linkedin == "https://linkedin.com/in/lina-fixture"
-    assert any("Beta Fixture Logistics: no website, so it cannot be researched" in x for x in p.problems)
+    assert not any("no website" in x for x in p.problems)
     again = paste.read(db, rt.cfg, rt.budget, rt.llm, text=TEXT, actor="test", campaign_id=cid)
     assert again == cid and db.one("SELECT count(*) AS n FROM engine_research_campaigns")["n"] == 1
 
@@ -108,7 +108,6 @@ def test_a_failed_read_keeps_the_list_to_try_again(db):
 # ================================================================ the pages
 def test_paste_check_and_start_through_the_pages(db, policy):
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
-    client.app.state.resolve = lambda domain: True
     client.app.state.engine = build_engine(db, llm=answer())
     page = client.get("/engine/upload")
     assert page.status_code == 200 and 'name="text"' in page.text and "What helps" in page.text
@@ -119,7 +118,7 @@ def test_paste_check_and_start_through_the_pages(db, policy):
     cid = r.headers["location"].rsplit("/", 1)[1]
     check = client.get(r.headers["location"])
     assert check.status_code == 200 and "Alpha Fixture Trading" in check.text and "Lina Fixture" in check.text
-    assert "no website, so it cannot be researched" in check.text and "Nothing has started yet." in check.text
+    assert "Beta Fixture Logistics" in check.text and "Nothing has started yet." in check.text
     assert cid not in client.get("/engine").text                                      # a pending list is not a campaign yet
     r = client.post(f"/engine/paste/{cid}/start", data={"csrf": token, "name": "Gulf traders (FIXTURE)", "company_usd": "0.45"},
                     follow_redirects=False)

@@ -44,7 +44,6 @@ from dentrebair.agents import playbooks as pbk
 from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
 from dentrebair.engine import board, uploads
-from dentrebair.engine.identity import domain_resolves
 from dentrebair.engine.uploads import batches, is_upload_campaign
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
@@ -85,7 +84,6 @@ def phoenix_up(url: str, ttl: float = 30.0) -> bool:
 def create_app(rt: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dentrebair operator", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rt = rt
-    app.state.resolve = None         # tests: the DNS check for uploaded websites (D-068)
     app.state.engine = None          # the engine runtime (model gateway and task handlers), built on first use
     app.state.outreach_deps = None   # () -> (ReachHunt provider, EngineSender) for the LinkedIn send button
     templates = Jinja2Templates(directory=str(FRONTEND / "templates"))
@@ -672,7 +670,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         try:
             uploads.import_upload(db, engine_cfg(), filename=paste.FILENAME, data=p.campaign["config"]["paste"]["csv"].encode(),
                                   campaign_name=name, company_usd=company_usd, actor=user,
-                                  resolve=app.state.resolve or domain_resolves, campaign_id=cid)
+                                  campaign_id=cid)
         except (uploads.UploadError, KeyError) as exc:
             resp = render(request, "engine_paste.html", p=p, cid=cid, default_usd=company_usd,
                           error=str(exc) if isinstance(exc, uploads.UploadError) else "nothing was read from the text yet")
@@ -695,7 +693,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             raise HTTPException(400, "the budget per company must be between $0.10 and $2.00")
         try:
             res = uploads.import_upload(runtime().db, cfg, filename=file.filename or "upload.xlsx", data=data, campaign_name=name,
-                                        company_usd=company_usd, actor=user, resolve=app.state.resolve or domain_resolves)
+                                        company_usd=company_usd, actor=user)
         except uploads.UploadError as exc:
             return upload_page(request, mode="file", status=400, default_usd=company_usd, error=str(exc), rejected=exc.rejected)
         return back(f"/engine?campaign={res.campaign_id}&uploaded=1")

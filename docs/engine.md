@@ -629,6 +629,15 @@ Every test uses mock providers with synthetic data and runs in the normal suite 
 
 ## Uploaded lists (D-068)
 
+**D-088: the sheet is the research.** For an uploaded company, screening only checks the pain points' links and quotes
+(no model call); `engine/sheet.py` then chooses the offer in code (the first evidenced pain point, else the first
+Automation row, else "nothing to offer"), writes the research, claim, opportunity (`sheet_offer`), verification and
+solution records, and queues the buyer step. Research, verification and the solution step do not run for it. An
+automation offer is drafted at L1 with no claims (`CheckContext.offer`); the sheet's other columns
+(`engine_company_notes.extra`) reach the drafts as the operator's context. Only Company is required in the sheet.
+Company search is off (`sourcing.company_search: false`). Plan and details: `docs/plan-sheet-first.md`. Where the
+older text below says an uploaded company is screened or researched, D-088 replaces it.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

@@ -60,7 +60,9 @@ class Orchestrator:
             params = CampaignParams(**campaign["params"])
             with correlation(campaign_id=campaign_id), span("campaign.run", "AGENT", campaign_name=campaign["name"]):
                 try:
-                    summary["discovery"] = discover(self.rt, campaign, search=discover_companies and params.discover_new_companies)
+                    search = discover_companies and params.discover_new_companies and \
+                        bool(self.rt.policy.get("sourcing.company_search", False))       # D-088: off; lists are uploaded
+                    summary["discovery"] = discover(self.rt, campaign, search=search)
                 except BudgetExceeded as exc:
                     summary["discovery"] = {"budget_exhausted": str(exc)}
                 except WorkerFailed as exc:

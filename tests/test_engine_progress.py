@@ -31,7 +31,7 @@ def beat(db, minutes_ago: int) -> None:
 
 
 def research_step(db, cid, name):
-    """D-086: for an uploaded company, screening's work shows under Researched (the second step)."""
+    """D-088: for an uploaded company, checking the sheet shows as Evidence checked (the second step)."""
     return next(s for s in board.statuses(db, cid) if s.company["name"] == name).steps[1]
 
 
@@ -46,7 +46,7 @@ def test_queued_steps_say_where_they_stand_and_why_they_may_not_start(db):
     assert "running now, for 3 min" in research_step(db, cid, "Alpha Fixture").detail
     assert research_step(db, cid, "Beta Fixture").detail == "next in line"
     s = next(x for x in board.statuses(db, cid) if x.company["name"] == "Beta Fixture")
-    assert s.next_for_you.startswith("Nothing") and not s.finished and s.steps[2].detail == "starts by itself after researched"
+    assert s.next_for_you.startswith("Nothing") and not s.finished and s.steps[2].detail == "starts by itself after evidence checked"
     db.run("UPDATE engine_research_campaigns SET status='paused' WHERE id=%s", (cid,))
     assert "this list is paused" in research_step(db, cid, "Gamma Fixture").detail
 
@@ -123,15 +123,16 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
     assert "a larger budget per company" in home.text
     page = client.get(f"/engine/companies/{db.one('SELECT id FROM engine_companies WHERE name=%s', ('Alpha Fixture',))['id']}"
                       f"?campaign={cid}")
-    assert "1 of 7 steps done" in page.text and "a larger budget per company" in page.text
+    assert "1 of 6 steps done" in page.text and "a larger budget per company" in page.text
 
 
-def test_country_is_optional_and_a_missing_website_is_flagged_once():
+def test_country_and_website_are_optional_and_rows_without_a_website_group_by_name():
     from dentrebair.engine import uploads
     p = uploads.parse("list.csv", csv_bytes("Beta Fixture,beta-fixture.example,,,,,,,,,",
                                             "Zeta Fixture,,,,,,,Ann Fixture,CEO,,,", "Zeta Fixture,,,,,,,Bo Fixture,CFO,,,"))
-    assert [(c.name, c.country) for c in p.companies] == [("Beta Fixture", None)]
-    assert [why for _, why in p.rejected] == ["Zeta Fixture: no website, so it cannot be researched; add its website and add it again"]
+    assert [(c.name, c.country, c.domain) for c in p.companies] == [("Beta Fixture", None, "beta-fixture.example"),
+                                                                    ("Zeta Fixture", None, None)]
+    assert [c.name for c in p.companies[1].contacts] == ["Ann Fixture", "Bo Fixture"] and p.rejected == []
 
 
 def test_serve_can_run_the_worker_in_the_same_process(monkeypatch):
@@ -188,24 +189,19 @@ def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy, mo
     assert "Select all (3)" in page and page.count('name="only"') == 3 and page.count('name="companies"') == 3
 
 
-def test_a_research_stop_is_one_line_with_the_reason_folded(db, policy):
-    """D-078: the research stop is one short line; the model's longer reason sits under Why."""
+def test_nothing_to_offer_is_one_line_with_the_checks_folded(db, policy):
+    """D-078, D-088: the stop is one short line; what each pain point's check found sits under Why."""
     cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
     db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed', started_at=now(), "
            "finished_at=now() WHERE campaign_id=%s AND company_id=%s", (cid, alpha))
-    task = db.one("INSERT INTO engine_research_tasks(campaign_id, company_id, stage, kind, objective, scope, limits, "
-                  "idempotency_key, max_attempts, status, termination_reason, started_at, finished_at) "
-                  "VALUES (%s,%s,'research','research','test','{}','{}','test:research',1,'completed','completed',now(),now()) "
-                  "RETURNING id", (cid, alpha))
-    reason = "The homepage and the sheet do not show a problem we can point to."
-    db.run("INSERT INTO engine_company_research(company_id, campaign_id, task_id, version, priority_lenses, opportunities, "
-           "nothing_solid) VALUES (%s,%s,%s,1,'[]',0,%s)", (alpha, cid, task["id"], J({"reason": reason})))
-    step = next(s for s in board.statuses(db, cid) if s.company["name"] == "Alpha Fixture").steps[1]     # D-086: no Screened step
-    assert step.status == "stopped" and len(step.detail) < 70 and step.why.endswith(reason)
-    assert step.why.startswith("Your pain points: ")                                                       # D-086: what each check found
+    db.run("UPDATE engine_pain_points SET status='not_found' WHERE company_id=%s", (alpha,))
+    db.run("UPDATE engine_companies SET state='rejected', termination_reason='insufficient_evidence' WHERE id=%s", (alpha,))
+    step = research_step(db, cid, "Alpha Fixture")
+    assert (step.status, step.detail) == ("stopped", "nothing to offer")
+    assert step.why == "Your pain points: 1 quote not on its page; and the sheet suggests no automation for this company"
     page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(f"/engine/companies/{alpha}?campaign={cid}")
-    assert "<summary>Why</summary>" in page.text and reason in page.text
+    assert "<summary>Why</summary>" in page.text and "1 quote not on its page" in page.text
 
 
 def test_detail_pages_have_a_back_button_and_a_linkedin_icon_by_the_name(db, policy):

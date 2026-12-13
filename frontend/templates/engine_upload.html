@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% from "_ui.html" import crumbs %}{% block title %}Add companies{% endblock %}
 {% block content %}
 <header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine')]) }}<h1>Add companies</h1>
-<p class="page-sub">One company or many. Each list becomes its own campaign, and every company in it is researched.</p></div>
+<p class="page-sub">One company or many. Each list becomes its own campaign; the app checks your evidence, finds the contacts and drafts the messages.</p></div>
 {% if mode == 'file' %}<div class="actions"><a class="btn secondary" href="/engine/upload-template.xlsx">Download the template</a></div>{% endif %}</header>
 
 <nav class="filters" aria-label="How to add">
@@ -21,7 +21,7 @@
 <aside class="well paste-hint" id="p-hint"><h2>What helps</h2>
 <ul class="points">
   <li><b>Needed:</b> each company's name.</li>
-  <li><b>Needed for research:</b> its website. A company without one is listed as left out.</li>
+  <li><b>Useful:</b> its website, so the app can look up email addresses.</li>
   <li><b>Useful:</b> country or city, what the company struggles with, and where you saw it (a link and date).</li>
   <li><b>Contacts:</b> up to {{ max_contacts }} per company, with name and title, and LinkedIn, email or phone if you have them.</li>
 </ul>
@@ -32,16 +32,17 @@
 <fieldset class="well"><legend>Your list</legend>
 <div class="field"><label for="u-file">File (.xlsx or .csv)</label><input id="u-file" type="file" name="file" accept=".xlsx,.csv" required></div>
 <ul class="points">
-  <li>One row per pain point or contact. Repeat the company's name and website on each of its rows.</li>
+  <li>One row per pain point, automation or contact. Repeat the company's name (and website) on each of its rows.</li>
   <li>A pain point counts as evidence when it has the page's Link and a Quote copied from that page. The app opens the page to check the quote; a LinkedIn quote counts as yours.</li>
+  <li>With no evidenced pain point, the first Automation row is offered instead, as a question.</li>
   <li>Up to {{ max_contacts }} contacts per company. A company with none gets one found for it.</li>
-  <li>Only Company is required. Add the Website too: a company without one is left out, because research needs it.</li>
+  <li>Only Company is required. Any other column is kept as context for the drafts.</li>
 </ul></fieldset>
 
 <fieldset><legend class="visually-hidden">Campaign settings</legend><div class="fields">
 <div class="field"><label for="u-name">Campaign name</label><input id="u-name" type="text" name="name" maxlength="120" placeholder="Left blank: the file's name and today's date"></div>
 <div class="field"><label for="u-budget">Budget per company (USD)</label><input id="u-budget" type="number" name="company_usd" min="0.10" max="2.00" step="0.01" value="{{ '%.2f' % default_usd|float }}" required aria-describedby="u-budget-note">
-<p class="note" id="u-budget-note">Research stops for a company when it reaches this. The board flags it.</p></div>
+<p class="note" id="u-budget-note">Work on a company stops when it reaches this (contact lookups and drafts). The board flags it.</p></div>
 </div></fieldset>
 <p><button>Upload and start</button></p>
 </form>

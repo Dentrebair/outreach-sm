@@ -1,7 +1,8 @@
 """Screening (D-041, D-042, D-043): Maps record, Indeed, homepage and conditional reviews, one model call, code decides.
 
-For a company from an uploaded list (D-086) it only reads the homepage and checks your pain points (their links and
-quotes), with no model call and no score, and hands the company to research; the board shows it as part of Researched.
+For a company from an uploaded list (D-088) it only checks the sheet's pain points (their links and quotes), with no
+model call, and hands the company to `sheet.prepare`, which chooses the offer and queues the buyer step; there is no
+research or verification for it.
 
 Screening makes no web search (its search ceiling is 0, AT-09). The one exception is the targeted search for a
 company whose viability or complexity is unknown but which shows a specific promising signal (D-036, D-043): it runs
@@ -295,10 +296,6 @@ def record(ctx: TaskContext, deps: ScreeningDeps, co: dict, *, dimensions: dict,
     """Write the assessment and the state change in one transaction. Code, not the model, changes state."""
     cid = str(co["id"])
     today = deps.today()
-    if route_name not in ("research", "inactive", "targeted_search") and ctx.db.one(
-            "SELECT 1 AS x FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s", (ctx.task["campaign_id"], cid)):
-        notes = notes + [f"you uploaded this company, so it is researched although screening routed it to {route_name}"]
-        route_name = "research"                                                # D-068
     with ctx.db.tx() as c:
         state = c.execute("SELECT state FROM engine_companies WHERE id=%s FOR UPDATE", (cid,)).fetchone()["state"]
         if state != CompanyState.NEW:
@@ -391,10 +388,12 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
             return record(ctx, deps, co, dimensions=_empty_dimensions(), score=None, coverage=Decimal("0"), route_name="inactive",
                           notes=["Maps lists the business as permanently closed"])
         notes = list(ctx.partial.get("notes") or [])
-        sheet = from_sheet(ctx, co)               # D-079: your sheet carries the pain points; no job or review pulls
-        if sheet and "jobs" not in ctx.partial:
-            notes.append("jobs and reviews: not pulled, the uploaded sheet carries the pain points")
-            ctx.save_partial(jobs=True, reviews=True, notes=notes)
+        if from_sheet(ctx, co):                   # D-088: the sheet is the research; check its quotes, then offer
+            if "linked" not in ctx.partial:
+                notes += collect_linked(ctx, deps, co)
+                ctx.save_partial(linked=True, notes=notes)
+            from dentrebair.engine.sheet import prepare
+            return prepare(ctx, co, notes)
         if "jobs" not in ctx.partial:
             notes.append(collect_jobs(ctx, deps, co)[0])
             ctx.save_partial(jobs=True, notes=notes)
@@ -407,9 +406,6 @@ def make_handlers(deps: ScreeningDeps) -> dict[str, Handler]:
         if "linked" not in ctx.partial:
             notes += collect_linked(ctx, deps, co)
             ctx.save_partial(linked=True, notes=notes)
-        if sheet:                                 # D-086: no screening score for your list; research starts at once
-            return record(ctx, deps, co, dimensions=_empty_dimensions(), score=None, coverage=Decimal("0"), route_name="research",
-                          notes=notes + ["not scored: you uploaded this company, so it goes straight to research"])
         return assess(ctx, deps, co, notes, followup_done=False)
 
     def screen_followup(ctx: TaskContext) -> dict[str, Any]:

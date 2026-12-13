@@ -1,14 +1,17 @@
-"""D-068: a list of companies the operator uploads, with each company's pain points and up to four contacts.
+"""D-068, D-088: a list of companies the operator uploads, with each company's pain points, automation suggestions and
+up to four contacts.
 
-One row per pain point or contact (.xlsx or .csv); rows with the same website are one company. D-074: a pain point with
-a link and a quote copied from that page becomes evidence once screening finds the quote on the page (a LinkedIn quote
-counts as the operator's, unchecked); one without them is a hint that steers research and is never stated as a fact. An upload makes its own campaign with a
-per-company budget (default `engine.budgets.upload_company_usd`). Every company goes on to research, whatever its
-screening score (the operator chose it). The challenge steers research and the buyer step as the operator's note, never
-as a fact; a linked page becomes evidence only when screening can read it and it names the company. Uploaded contacts
-are tied to the company by the operator (anchor `operator_upload`): the buyer step chooses among them and searches the
-web for people only when a company has none. An uploaded email is a recipient the operator supplied; an uploaded
-LinkedIn profile goes onto the LinkedIn route (D-063) even when its owner has not posted recently, flagged as such.
+One row per pain point, automation or contact (.xlsx or .csv); rows with the same website (or, without one, the same
+name) are one company. Only the company's name is required; every other value is taken as given, and a value the app
+cannot use is reported as a warning, never a reason to leave the row out. Columns the app has no field for are kept
+per company as the operator's context for the drafts (`engine_company_notes.extra`).
+
+D-088: the sheet is the research. A pain point counts as evidence once its quote is found on its linked page (a
+LinkedIn quote counts as the operator's, unchecked); the first evidenced one becomes the opportunity. A company with
+none is offered the sheet's first automation suggestion, which states no fact about the company. Uploaded contacts are
+tied to the company by the operator (anchor `operator_upload`): the buyer step chooses among them and looks on the web
+only when none of them owns the problem. An uploaded email is a recipient the operator supplied; an uploaded LinkedIn
+profile goes onto the LinkedIn route (D-063).
 """
 from __future__ import annotations
 
@@ -18,11 +21,11 @@ import io
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Callable
+from typing import Any
 
 from dentrebair.engine.buyers import person_key
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.identity import canonical_domain, domain_resolves, find_ambiguous, find_existing
+from dentrebair.engine.identity import canonical_domain, find_ambiguous, find_existing
 from dentrebair.engine.registry import load_registry
 from dentrebair.engine.repo import create_campaign
 from dentrebair.engine.sourcing import _insert, screen_if_ready
@@ -32,21 +35,24 @@ from dentrebair.integrations.reachhunt.client import linkedin_handle
 from dentrebair.persistence.db import Database, J
 
 COLUMNS = ["Company", "Website", "Country", "City", "Pain point", "Evidence type", "Link", "Quote", "Date", "Angle",
-           "Contact name", "Title", "LinkedIn", "Email", "Phone"]
+           "Automation", "Why it fits", "Contact name", "Title", "LinkedIn", "Email", "Phone"]
 COLUMN_NOTES = {
     "Company": "Required. The company's name.",
-    "Website": "Optional, but research needs it: a company without one is listed as left out. Rows with the same "
-               "website are one company.",
+    "Website": "Optional. Rows with the same website are one company. Without one, the app cannot look up email "
+               "addresses, so give the contacts' LinkedIn or email.",
     "Country": "Optional. Two-letter code (IN, AE, SA, GB, US) or the country's name.",
     "City": "Optional.",
     "Pain point": "Optional. What the company struggles with, one per row (repeat the company on each row). "
-                  "Without a link and a quote it is a hint: it guides research and is never written as a fact.",
+                  "It counts only with a link and a quote; without them it is left unused.",
     "Evidence type": "Optional. Where it was seen: job posting, LinkedIn post, news, review, company page.",
     "Link": "The exact page that shows the pain point. Needed for it to count as evidence.",
     "Quote": "A sentence copied word for word from that page. The app opens the page and checks the quote is "
              "there; LinkedIn posts cannot be opened, so a LinkedIn quote counts as yours, unchecked.",
     "Date": "Optional. When it was said (YYYY-MM-DD).",
     "Angle": "Optional. How we could help with it: a hint for the drafts, never stated as a fact.",
+    "Automation": "Optional, on a row of its own. An automation to offer when no pain point has evidence; the message "
+                  "names it as common for businesses like theirs and asks whether it applies.",
+    "Why it fits": "Optional. Why that automation suits this kind of business: a hint for the drafts, never a fact.",
     "Contact name": "Optional. One contact per row, up to four per company. With no contact, the app finds one.",
     "Title": "The contact's job title. Used to choose the best contact for the opportunity.",
     "LinkedIn": "Optional. Their profile link (linkedin.com/in/...). With one, the first message goes on LinkedIn.",
@@ -65,6 +71,8 @@ HEADERS = {
     "quote": "quote", "evidence quote": "quote", "exact quote": "quote", "evidence": "quote",
     "evidence type": "evidence_type", "source type": "evidence_type", "type": "evidence_type",
     "angle": "angle", "our angle": "angle", "how we can help": "angle",
+    "automation": "automation", "automations": "automation", "suggested automation": "automation", "automation idea": "automation",
+    "offer": "automation", "why it fits": "why_fits", "why": "why_fits", "fit": "why_fits", "rationale": "why_fits",
     "contact name": "contact_name", "contact": "contact_name", "full name": "contact_name", "person": "contact_name",
     "title": "title", "role": "title", "designation": "title", "job title": "title", "position": "title",
     "linkedin": "linkedin", "linkedin url": "linkedin", "linkedin profile": "linkedin", "profile": "linkedin",
@@ -106,14 +114,15 @@ class PainPoint:
     quote: str | None = None
     said_on: dt.date | None = None
     angle: str | None = None
+    kind: str = "pain_point"                     # or 'automation' (D-088)
 
 
 @dataclass
 class Company:
     line: int
     name: str
-    domain: str
-    website: str
+    domain: str | None
+    website: str | None
     country: str | None
     city: str | None
     challenge: str | None = None
@@ -121,6 +130,7 @@ class Company:
     challenge_date: dt.date | None = None
     contacts: list[Contact] = field(default_factory=list)
     pain_points: list[PainPoint] = field(default_factory=list)
+    extra: dict[str, list[str]] = field(default_factory=dict)       # columns the app has no field for (D-088)
 
 
 @dataclass
@@ -196,49 +206,66 @@ def _date(value: Any) -> dt.date | None:
 
 
 def parse(filename: str, data: bytes) -> Parsed:
-    """Group the rows by company website and check every value. Nothing is written."""
+    """Group the rows by company (website, else name) and read every value. Nothing is written. Only a row without a
+    company name is left out; anything else the app cannot use is a warning (D-088)."""
     raw = read_rows(filename, data)
     if not raw:
         raise UploadError("the file has a header row but no data")
     names = {h: _header(h) for h in raw[0][1]}
-    found = set(names.values())
-    if "company" not in found:
+    if "company" not in set(names.values()):
         raise UploadError("the first row needs a Company column (the company's name)")
-    warnings = [f"column {h!r} is not one the app reads; ignored" for h, k in names.items() if k is None]
     rejected: list[tuple[int, str]] = []
+    warnings: list[str] = []
     companies: dict[str, Company] = {}
-    no_site: set[str] = set()
     for line, cells in raw:
         v: dict[str, Any] = {}
+        extra: dict[str, str] = {}
         for h, cell in cells.items():
             key = names.get(h) or _header(h)
-            if key and key not in v:
+            if key is None:
+                if _text(cell):
+                    extra[h] = _text(cell)
+            elif key not in v:
                 v[key] = cell if key == "challenge_date" else _text(cell)
         name, website, country = v.get("company"), v.get("website"), _country(v.get("country"))
-        if v.get("country") and not country:
-            warnings.append(f"line {line}: country {v['country']!r} is not a two-letter code or a known name; left blank")
-        domain = canonical_domain(website if not website or "//" in website else f"https://{website}")
-        if not name or len(name) < 2:
+        if not name:
             rejected.append((line, "needs the company's name"))
             continue
-        if not domain:
-            if name.lower() not in no_site:            # one line per company, not one per contact row
-                no_site.add(name.lower())
-                rejected.append((line, f"{name}: no website, so it cannot be researched; add its website and add it again"))
-            continue
-        co = companies.get(domain)
+        if v.get("country") and not country:
+            warnings.append(f"line {line}: country {v['country']!r} is not a two-letter code or a known name; left blank")
+        url = website if not website or "//" in website else f"https://{website}"
+        domain = canonical_domain(url)
+        if website and not domain:
+            warnings.append(f"line {line}: website {website[:80]!r} is not a web address; left blank")
+            url = None
+        key = domain or f"name:{' '.join(name.lower().split())}"
+        co = companies.get(key)
         if co is None:
-            co = companies[domain] = Company(line, name[:200], domain, website if "//" in website else f"https://{website}",
-                                             country, v.get("city"))
+            co = companies[key] = Company(line, name[:200], domain, url if domain else None, country, v.get("city"))
         elif co.name.lower() != name.lower() or (country and co.country and co.country != country):
             warnings.append(f"line {line}: {domain} is already listed as {co.name}{f' ({co.country})' if co.country else ''}; kept that")
         if country and not co.country:
             co.country = country
+        for h, value in extra.items():
+            seen = co.extra.setdefault(h, [])
+            if value not in seen:
+                seen.append(value[:1000])
         _pain_point(line, v, co, warnings)
-        contact = _contact(line, v, co, rejected)
+        _automation(line, v, co, warnings)
+        contact = _contact(line, v, co, warnings)
         if contact:
             co.contacts.append(contact)
     return Parsed(list(companies.values()), rejected, warnings)
+
+
+def _add_point(line: int, p: PainPoint, co: Company, warnings: list[str]) -> None:
+    same = (p.kind, " ".join(p.text.lower().split()), p.url, p.quote)
+    if any((q.kind, " ".join(q.text.lower().split()), q.url, q.quote) == same for q in co.pain_points):
+        return                                      # the same row repeated on a contact row
+    if len(co.pain_points) >= MAX_PAIN_POINTS:
+        warnings.append(f"line {line}: {co.name} has more than {MAX_PAIN_POINTS} pain points and automations; this one was left out")
+        return
+    co.pain_points.append(p)
 
 
 def _pain_point(line: int, v: dict, co: Company, warnings: list[str]) -> None:
@@ -258,44 +285,46 @@ def _pain_point(line: int, v: dict, co: Company, warnings: list[str]) -> None:
             said_on = _date(v["challenge_date"])
         except ValueError:
             warnings.append(f"line {line}: date {_text(v['challenge_date'])!r} not understood; left blank")
-    p = PainPoint(line, text[:2000], (v.get("evidence_type") or "")[:60] or None, url, (v.get("quote") or "")[:1500] or None,
-                  said_on, (v.get("angle") or "")[:600] or None)
-    same = (" ".join(p.text.lower().split()), p.url, p.quote)
-    if any((" ".join(q.text.lower().split()), q.url, q.quote) == same for q in co.pain_points):
-        return                                      # the same pain point repeated on a contact row
-    if len(co.pain_points) >= MAX_PAIN_POINTS:
-        warnings.append(f"line {line}: {co.name} has more than {MAX_PAIN_POINTS} pain points; this one was left out")
-        return
-    co.pain_points.append(p)
+    _add_point(line, PainPoint(line, text[:2000], (v.get("evidence_type") or "")[:60] or None, url,
+                               (v.get("quote") or "")[:1500] or None, said_on, (v.get("angle") or "")[:600] or None), co, warnings)
     if co.challenge is None:
-        co.challenge, co.challenge_url, co.challenge_date = p.text, p.url, p.said_on
+        co.challenge, co.challenge_url, co.challenge_date = text[:2000], url, said_on
 
 
-def _contact(line: int, v: dict, co: Company, rejected: list[tuple[int, str]]) -> Contact | None:
+def _automation(line: int, v: dict, co: Company, warnings: list[str]) -> None:
+    """D-088: an automation the operator suggests for the company, with why it fits that kind of business."""
+    text = v.get("automation")
+    if text:
+        _add_point(line, PainPoint(line, text[:2000], angle=(v.get("why_fits") or "")[:600] or None, kind="automation"),
+                   co, warnings)
+    elif v.get("why_fits"):
+        warnings.append(f"line {line}: 'why it fits' needs its automation in the same row; ignored")
+
+
+def _contact(line: int, v: dict, co: Company, warnings: list[str]) -> Contact | None:
     name = v.get("contact_name")
     rest = [v.get(k) for k in ("title", "linkedin", "email", "phone")]
     if not name:
         if any(rest):
-            rejected.append((line, f"{co.name}: a contact needs a name; this row's contact was left out"))
+            warnings.append(f"line {line}: {co.name}: a contact needs a name; this row's contact was left out")
         return None
     if not person_key(name) or len(name) < 3:
-        rejected.append((line, f"{co.name}: {name!r} is not a person's name; contact left out"))
+        warnings.append(f"line {line}: {co.name}: {name!r} is not a person's name; contact left out")
         return None
     if any(person_key(c.name) == person_key(name) for c in co.contacts):
-        rejected.append((line, f"{co.name}: {name} is listed twice; the first row was kept"))
-        return None
+        return None                                 # the same person repeated on a pain point row
     if len(co.contacts) >= MAX_CONTACTS:
-        rejected.append((line, f"{co.name}: more than {MAX_CONTACTS} contacts; {name} was left out"))
+        warnings.append(f"line {line}: {co.name}: more than {MAX_CONTACTS} contacts; {name} was left out")
         return None
     linkedin, email = v.get("linkedin"), (v.get("email") or "").lower() or None
     if linkedin and not linkedin_handle(linkedin if "//" in linkedin else f"https://{linkedin}"):
-        rejected.append((line, f"{co.name}: {name}'s LinkedIn {linkedin[:80]!r} is not a profile link (linkedin.com/in/...); "
-                               "contact kept without it"))
+        warnings.append(f"line {line}: {co.name}: {name}'s LinkedIn {linkedin[:80]!r} is not a profile link "
+                        "(linkedin.com/in/...); contact kept without it")
         linkedin = None
     elif linkedin and "//" not in linkedin:
         linkedin = f"https://{linkedin}"
     if email and not EMAIL_RE.match(email):
-        rejected.append((line, f"{co.name}: {name}'s email {email!r} is not an address; contact kept without it"))
+        warnings.append(f"line {line}: {co.name}: {name}'s email {email!r} is not an address; contact kept without it")
         email = None
     return Contact(line, name[:80], (v.get("title") or "")[:100] or None, linkedin, email, v.get("phone"))
 
@@ -309,18 +338,12 @@ class UploadResult:
 
 
 def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes, campaign_name: str | None,
-                  company_usd: Decimal | None, actor: str, resolve: Callable[[str], bool] = domain_resolves,
-                  is_mock: bool = False, campaign_id: str | None = None) -> UploadResult:
+                  company_usd: Decimal | None, actor: str, is_mock: bool = False,
+                  campaign_id: str | None = None) -> UploadResult:
     """Make the upload's campaign and its companies, notes and contacts, in the order given; queue screening for the
     first batch (D-071: the operator starts each next one with `release_next`). `campaign_id`: a pasted list's campaign, made when the text was read (D-069); it is used instead of a new one."""
     parsed = parse(filename, data)
-    rejected = list(parsed.rejected)
-    companies = []
-    for co in parsed.companies:
-        if resolve(co.domain):
-            companies.append(co)
-        else:
-            rejected.append((co.line, f"{co.name}: {co.domain} does not exist (no DNS record)"))
+    rejected, companies = list(parsed.rejected), parsed.companies
     if not companies:
         raise UploadError("no company in the file could be imported", sorted(rejected))
     per = company_usd if company_usd is not None else cfg.budgets.upload_company_usd
@@ -358,19 +381,21 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                                      place=None, search_term=None, registry=registry, is_mock=is_mock)
                 outcome = "needs_review" if amb else "created"
             c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, challenge_url, "
-                      "challenge_date, position) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                      (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date, position))
+                      "challenge_date, position, extra) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                      (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date, position,
+                       J({h: "; ".join(vals)[:1500] for h, vals in co.extra.items()})))
             for seq, p in enumerate(co.pain_points, start=1):
+                checked = p.kind == "pain_point" and p.url
                 c.execute("INSERT INTO engine_pain_points(campaign_id, company_id, upload_id, seq, line, text, evidence_type, url, "
-                          "quote, said_on, angle, status, checked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                          "quote, said_on, angle, kind, status, checked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                           (cid, company_id, uid, seq, p.line, p.text, p.evidence_type, p.url, p.quote, p.said_on, p.angle,
-                           "unchecked" if p.url else "no_link", None if p.url else dt.datetime.now(dt.timezone.utc)))
+                           p.kind, "unchecked" if checked else "no_link", None if checked else dt.datetime.now(dt.timezone.utc)))
             for pos, ct in enumerate(co.contacts, start=1):
                 _store_contact(c, company_id, uid, pos, ct, is_mock)
             report["contacts"] += len(co.contacts)
             audit(c, actor, "engine:company_uploaded", "engine_company", company_id,
                   {"campaign_id": cid, "upload_id": uid, "outcome": outcome, "contacts": len(co.contacts),
-                   "challenge": bool(co.challenge), "pain_points": len(co.pain_points)})
+                   "challenge": bool(co.challenge), "pain_points": len(co.pain_points), "extra_columns": sorted(co.extra)})
         report[outcome].append({"line": co.line, "name": co.name, "domain": co.domain, "company_id": company_id})
     release_next(db, cfg, cid)
     report["rejected"] = sorted(rejected)
@@ -547,13 +572,17 @@ def note_line(points: list[dict]) -> str | None:
         return None
     lines = []
     for p in points:
+        if p["kind"] == "automation":
+            why = f" Why it fits (the operator's view, not a fact): {' '.join(p['angle'].split())[:300]}" if p["angle"] else ""
+            lines.append(f"A{p['seq']} (an automation the operator suggests, not a fact): {' '.join(p['text'].split())[:600]}.{why}")
+            continue
         when = f", {p['said_on'].isoformat()}" if p["said_on"] else ""
         kind = f"{p['evidence_type']}, " if p["evidence_type"] else ""
         state = ("evidence: its page is in the company sources; cite that source, not this line"
                  if p["status"] in EVIDENCED else "a lead to check, not evidence; never state it as a fact or cite it")
         angle = f" Operator's angle (an idea for the message, not a fact): {' '.join(p['angle'].split())[:300]}" if p["angle"] else ""
         lines.append(f"P{p['seq']} ({kind}{state}{when}): {' '.join(p['text'].split())[:600]}.{angle}")
-    return "Operator's pain points from their sheet:\n" + "\n".join(lines)
+    return "Operator's pain points and automation suggestions from their sheet:\n" + "\n".join(lines)
 
 
 def uploaded_contacts(db: Database, campaign_id: str, company_id: str) -> list[dict]:

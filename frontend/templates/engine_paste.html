@@ -2,7 +2,7 @@
 {% block content %}
 <header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine'), ('Add companies', '/engine/upload')]) }}
 <h1>Check what was read</h1>
-<p class="page-sub">{{ p.companies|length }} compan{{ 'y' if p.companies|length == 1 else 'ies' }} ready to research. Reading the text cost ${{ '%.3f' % p.cost_usd }}. Nothing has started yet.</p></div></header>
+<p class="page-sub">{{ p.companies|length }} compan{{ 'y' if p.companies|length == 1 else 'ies' }} ready to start. Reading the text cost ${{ '%.3f' % p.cost_usd }}. Nothing has started yet.</p></div></header>
 
 {% if error %}<div class="banner warn" role="alert"><p><b>Nothing was started.</b> {{ error }}</p></div>{% endif %}
 
@@ -25,9 +25,9 @@
 <div class="fields">
 <div class="field"><label for="s-name">Campaign name</label><input id="s-name" type="text" name="name" maxlength="120" value="{{ p.campaign.name }}"></div>
 <div class="field"><label for="s-budget">Budget per company (USD)</label><input id="s-budget" type="number" name="company_usd" min="0.10" max="2.00" step="0.01" value="{{ '%.2f' % default_usd|float }}" required aria-describedby="s-budget-note">
-<p class="note" id="s-budget-note">Research stops for a company when it reaches this. The board flags it.</p></div>
+<p class="note" id="s-budget-note">Work on a company stops when it reaches this (contact lookups and drafts). The board flags it.</p></div>
 </div>
-<p><button>Start researching</button></p></form>
+<p><button>Start</button></p></form>
 {% endif %}
 
 <section><h2>Your text</h2>

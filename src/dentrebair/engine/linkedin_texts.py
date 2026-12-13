@@ -42,7 +42,7 @@ class LinkedInTexts(StrictModel):
     draft_id: str = Field(max_length=64)
     note: str = Field(min_length=20, max_length=600)            # the limit is checked by code, with a readable message
     message: str = Field(min_length=20, max_length=1500)
-    claims: list[str] = Field(min_length=1, max_length=4)       # K labels of the approved claims used in either text
+    claims: list[str] = Field(max_length=4)       # K labels of the approved claims used; none for an automation offer (D-088)
 
 
 # ---------------------------------------------------------------- checks

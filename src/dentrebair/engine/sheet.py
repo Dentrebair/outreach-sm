@@ -1,0 +1,113 @@
+"""D-088: an uploaded company goes straight from its sheet to contacts and drafts.
+
+The operator's sheet is the research. Once screening's first part has checked the pain points' links and quotes
+(`screening.collect_linked`), this step chooses what to offer, with no model call:
+
+1. the first pain point, in the sheet's order, whose quote was found on its page (or a pasted LinkedIn quote): an
+   evidence-backed offer, drafted at L2; every evidenced pain point becomes an approved claim the drafts may cite;
+2. otherwise the sheet's first automation suggestion: an offer that states no fact about the company, drafted at L1
+   as a question (`sheet_offer='automation'`, no claims);
+3. otherwise nothing: the company stops with "nothing to offer".
+
+It writes the records the buyer and draft steps read (a research row, the claims, the opportunity, a verification
+and a solution, all marked as from the sheet) and queues the buyer step. Code, not a model, decides all of it.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from dentrebair.engine.enums import CompanyReason, CompanyState
+from dentrebair.engine.opportunities import source_basis
+from dentrebair.engine.states import audit, transition_company
+from dentrebair.engine.tasks import TaskContext
+from dentrebair.persistence.db import J
+
+ACTOR = "engine:sheet"
+SCORE = {"pain_point": Decimal("80"), "automation": Decimal("50")}     # evidenced offers rank above automation offers
+MAX_CLAIMS = 4
+TRUST = [{"status": "proposed", "kind": "walkthrough",
+          "description": "a short walkthrough of how this would work in their business"}]
+
+
+def choose(points: list[dict]) -> tuple[str, dict, list[dict]] | None:
+    """(kind, the row offered, the evidenced pain points to cite) or None. Sheet order decides."""
+    from dentrebair.engine.uploads import EVIDENCED
+    evidenced = [p for p in points if p["kind"] == "pain_point" and p["status"] in EVIDENCED and p["evidence_id"]]
+    if evidenced:
+        return "pain_point", evidenced[0], evidenced[:MAX_CLAIMS]
+    offers = [p for p in points if p["kind"] == "automation"]
+    return ("automation", offers[0], []) if offers else None
+
+
+def prepare(ctx: TaskContext, co: dict, notes: list[str]) -> dict[str, Any]:
+    """Choose the offer and write its records; queue the buyer step. Stops the company when there is nothing to offer."""
+    from dentrebair.engine.buyers import queue_buyer
+    from dentrebair.engine.uploads import pain_points
+    cid, camp = str(co["id"]), str(ctx.task["campaign_id"])
+    points = pain_points(ctx.db, camp, cid)
+    picked = choose(points)
+    with ctx.db.tx() as c:
+        state = c.execute("SELECT state FROM engine_companies WHERE id=%s FOR UPDATE", (cid,)).fetchone()["state"]
+        if state != CompanyState.NEW:
+            return {"skipped": f"company became {state} before its sheet was read"}
+        version = c.execute("SELECT COALESCE(MAX(version),0)+1 AS v FROM engine_company_research WHERE company_id=%s",
+                            (cid,)).fetchone()["v"]
+        if picked is None:
+            reason = ("none of your pain points has a quote found on its page, and the sheet suggests no automation"
+                      if points else "your sheet has no pain point or automation for this company")
+            c.execute("INSERT INTO engine_company_research(company_id, campaign_id, task_id, version, priority_lenses, "
+                      "opportunities, nothing_solid, notes) VALUES (%s,%s,%s,%s,'[]',0,%s,%s)",
+                      (cid, camp, ctx.task["id"], version, J({"reason": reason}), J(notes)))
+            transition_company(c, cid, CompanyState.REJECTED, actor=ACTOR, reason=CompanyReason.INSUFFICIENT_EVIDENCE)
+            audit(c, ACTOR, "engine:sheet_nothing", "engine_company", cid, {"reason": reason})
+            return {"offer": None, "reason": reason, "notes": notes}
+        kind, row, cite = picked
+        rid = str(c.execute("INSERT INTO engine_company_research(company_id, campaign_id, task_id, version, priority_lenses, "
+                            "opportunities, notes) VALUES (%s,%s,%s,%s,'[]',1,%s) RETURNING id",
+                            (cid, camp, ctx.task["id"], version, J(notes + [f"offer from your sheet: {kind}"]))).fetchone()["id"])
+        claim_ids = []
+        for p in cite:
+            source = c.execute("SELECT * FROM engine_evidence WHERE id=%s", (p["evidence_id"],)).fetchone()
+            claim = str(c.execute(
+                "INSERT INTO engine_claims(company_id, research_id, text, lens, classification, basis, outreach_eligible, "
+                "verification) VALUES (%s,%s,%s,'work','reported_claim',%s,true,'confirmed') RETURNING id",
+                (cid, rid, p["text"][:600], source_basis(source, co["canonical_domain"]).value)).fetchone()["id"])
+            c.execute("INSERT INTO engine_claim_evidence(claim_id, evidence_id, relation, quote) VALUES (%s,%s,'supports',%s)",
+                      (claim, p["evidence_id"], (p["quote"] or source["excerpt"])[:600]))
+            claim_ids.append(claim)
+        offer = row["text"][:300]
+        hint = (row["angle"] or "").strip()
+        evidenced = kind == "pain_point"
+        current = row["text"] if evidenced else "not known: an offer from your sheet, no fact about the company"
+        oid = str(c.execute(
+            "INSERT INTO engine_opportunities(company_id, campaign_id, research_id, title, category, process, constraint_text, "
+            "current_state, desired_state, gap, value_hypothesis, dimensions, score, coverage, enrichment_eligible, verdict, "
+            "sheet_offer) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'{}',%s,1,false,%s,%s) RETURNING id",
+            (cid, camp, rid, offer, "problem_resolution" if evidenced else "capability_unlock", row["text"], row["text"],
+             current, hint or offer, row["text"], hint or offer, SCORE[kind],
+             "supported" if evidenced else "validation_first", kind)).fetchone()["id"])
+        for i, claim in enumerate(claim_ids):
+            c.execute("INSERT INTO engine_opportunity_claims(opportunity_id, claim_id, role) VALUES (%s,%s,%s)",
+                      (oid, claim, "current_state" if i == 0 else "supporting"))
+        why = ("the pain point's quote was found on its page" if evidenced else
+               "no pain point has evidence; offered the automation your sheet suggests, stating no fact about the company")
+        vid = str(c.execute(
+            "INSERT INTO engine_verifications(company_id, campaign_id, opportunity_id, task_id, verdict, model_verdict, reasons, "
+            "existing_solution, non_ai_alternative, feasibility, urgency, economics) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'{}','{}',%s,%s,'{}') RETURNING id",
+            (cid, camp, oid, ctx.task["id"], "supported" if evidenced else "validation_first",
+             "supported" if evidenced else "validation_first", J([f"from your sheet (D-088): {why}"]),
+             J({"status": "plausible"}), J({"status": "unknown", "note": "not assessed: from your sheet"}))).fetchone()["id"])
+        c.execute("INSERT INTO engine_solutions(company_id, campaign_id, opportunity_id, verification_id, task_id, current_process, "
+                  "proposed_process, outcome, steps, options, recommended, design, trust, economics, notes) "
+                  "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'[]',%s,'conventional_automation','{}',%s,%s,%s)",
+                  (cid, camp, oid, vid, ctx.task["id"], current, hint or offer, hint or offer,
+                   J([{"kind": "conventional_automation", "sufficient": True}]), J(TRUST),
+                   J({"roi": "not_computed", "basis": "not computed: from your sheet"}), J(["from your sheet (D-088)"])))
+        transition_company(c, cid, CompanyState.SCREENED, actor=ACTOR)
+        transition_company(c, cid, CompanyState.RESEARCHED, actor=ACTOR)
+        audit(c, ACTOR, "engine:sheet_offer", "engine_opportunity", oid,
+              {"kind": kind, "row": row["seq"], "claims": len(claim_ids)})
+    queued = queue_buyer(ctx.db, camp, cid, oid)
+    return {"offer": kind, "opportunity_id": oid, "claims": len(claim_ids), "buyer": queued, "notes": notes}

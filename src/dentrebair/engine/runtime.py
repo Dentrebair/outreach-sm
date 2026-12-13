@@ -138,9 +138,9 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
         if s.apify_token:
             from dentrebair.engine.providers.apify import ApifyClient
             apify = ApifyClient(s.apify_token.get_secret_value())
-        if places is None:
+        if places is None:                    # D-088: no company search unless sourcing.company_search is on
             from dentrebair.engine.providers.apify import ApifyPlaces
-            places = [ApifyPlaces(apify)] if apify else []
+            places = [ApifyPlaces(apify)] if apify and p.get("sourcing.company_search", False) else []
         if jobs is None:
             from dentrebair.engine.providers.apify import ApifyJobs
             jobs = [ApifyJobs(apify, limit=cfg.screening.indeed_limit)] if apify else []

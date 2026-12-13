@@ -1,6 +1,7 @@
 # Plan: an industry offer when no pain point has evidence, with honest estimates (D-087)
 
-Status: **plan approved** by the operator 2026-12-13. Nothing built yet.
+Status: **superseded by D-088** (`docs/plan-sheet-first.md`): the operator dropped this plan on 2026-12-13 ("I don't want you to
+implement that"); the sheet now carries the automation offers. Not built.
 
 The aim (operator, 2026-12-13): when research finds no pain point with checked evidence, do not drop the company.
 Understand its business and propose two high-leverage automations that firms of its kind can use. No invented

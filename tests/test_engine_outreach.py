@@ -459,7 +459,7 @@ def test_redraft_is_the_next_version_of_the_same_draft(db, drafted):
     assert t["status"] == "completed", t.get("last_error")
     row = draft_of(db, x.oid)
     assert (row["id"], row["version"], row["body"], row["status"]) == (before["id"], 2, REDRAFT, "ready")
-    assert row["recipient"] == before["recipient"] and row["prompt_version"] == "v3"
+    assert row["recipient"] == before["recipient"] and row["prompt_version"] == "v4"
     assert db.one("SELECT count(*) AS n FROM engine_drafts WHERE opportunity_id=%s", (x.oid,))["n"] == 1
     assert dr.active_approval(db, x.did) is None and opp_row(db, x.oid)["state"] == "ready_for_review"
     assert [v["version"] for v in db.all("SELECT version FROM engine_draft_versions WHERE draft_id=%s ORDER BY version",

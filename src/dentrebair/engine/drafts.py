@@ -63,7 +63,7 @@ class DraftOutput(StrictModel):
     opportunity_id: str = Field(max_length=64)
     subject: str = Field(min_length=3, max_length=120)
     body: str = Field(min_length=20, max_length=1500)
-    claims: list[str] = Field(min_length=1, max_length=4)       # K labels of the approved claims used
+    claims: list[str] = Field(max_length=4)       # K labels of the approved claims used; none for an automation offer (D-088)
     proof: bool                                                 # whether the body cites the trust item offered
     arguments: Arguments
 
@@ -83,6 +83,7 @@ class CheckContext:
     source_terms: list[str] = field(default_factory=list)
     company_name: str = ""
     max_paragraph_words: int = 200
+    offer: bool = False                          # D-088: an automation offer from the sheet, which cites no claim
 
 
 def paragraphs(body: str) -> list[str]:
@@ -120,7 +121,7 @@ def content_problems(text: str, cited: list[str], ctx: CheckContext, *, allowed_
     unknown = [k for k in cited if k not in ctx.claims]
     if unknown:
         problems.append(f"cites {', '.join(unknown)}, which {'is' if len(unknown) == 1 else 'are'} not approved claims")
-    if not [k for k in cited if k in ctx.claims]:
+    if not ctx.offer and not [k for k in cited if k in ctx.claims]:
         problems.append("cites no approved company-specific claim")
     allowed = numbers_in(" ".join([ctx.claims[k] for k in cited if k in ctx.claims] + [ctx.proof_text]))
     stray = sorted({format(x, "f") for x in numbers_in(text) - allowed}, key=float)
@@ -201,6 +202,7 @@ class DraftInputs:
     readiness: sales.ReadinessResult
     buyer: dict | None                          # contact row with fit and best email
     proof: dict | None                          # registry entry of the trust item, when it exists
+    context: dict = field(default_factory=dict)  # D-088: the sheet's other columns for this company (the operator's notes)
 
 
 def gather(db: Database, cfg: EngineConfig, opportunity_id: str) -> DraftInputs:
@@ -220,7 +222,8 @@ def gather(db: Database, cfg: EngineConfig, opportunity_id: str) -> DraftInputs:
     ready = sales.readiness(company=co, opp=opp, verification=ver, solution=sol, usable=usable, sales=assessment, buyer=buyer, cfg=cfg)
     item = assessment["trust"]["item"]
     proof = item["registry"] if item and item.get("status") == "exists" else None
-    return DraftInputs(opp, co, ver, sol, usable, assessment, ready, buyer, proof)
+    note = db.one("SELECT extra FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s", (opp["campaign_id"], co["id"]))
+    return DraftInputs(opp, co, ver, sol, usable, assessment, ready, buyer, proof, (note or {}).get("extra") or {})
 
 
 def deliverable(buyer: dict | None) -> bool:
@@ -240,7 +243,7 @@ def check_context(d: DraftInputs, cfg: EngineConfig, readiness: Readiness, cited
                         economics_computed=d.solution["economics"]["roi"] == "computed", max_words=cfg.outreach.max_words,
                         urgency_terms=cfg.outreach.urgency_terms, roi_terms=cfg.outreach.roi_terms,
                         source_terms=cfg.outreach.source_terms, company_name=d.company.get("name") or "",
-                        max_paragraph_words=cfg.outreach.max_paragraph_words)
+                        max_paragraph_words=cfg.outreach.max_paragraph_words, offer=d.opp.get("sheet_offer") == "automation")
 
 
 # ---------------------------------------------------------------- the task
@@ -282,7 +285,15 @@ def brief_lines(d: DraftInputs, today: dt.date, level: Readiness, *, head: list[
                   + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
                   f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
     b = d.buyer
-    return _company_lines(d.company, today) + head + [
+    offer = ([f"Offer mode (D-088): {d.opp['title']} is an automation from the operator's sheet, not a fact about the "
+              f"company. Why it fits businesses like theirs (a hint, not a fact): {d.opp['value_hypothesis']}. There are no "
+              "approved claims: return claims as an empty list, state nothing about the company as fact, name the "
+              "automation as something common for businesses like theirs and ask whether it applies."]
+             if d.opp.get("sheet_offer") == "automation" else [])
+    context = ([("Operator's notes from the sheet (context for the angle and tone; never state them as facts, and "
+                 "use no number from them): " + "; ".join(f"{k}: {v}" for k, v in d.context.items()))[:1500]]
+               if d.context else [])
+    return _company_lines(d.company, today) + head + offer + context + [
         f"Readiness: {FRAMING[level]}",
         f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
         f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",

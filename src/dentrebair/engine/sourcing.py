@@ -123,7 +123,8 @@ def make_handlers(deps: SourcingDeps) -> dict[str, Handler]:
     def source_maps(ctx: TaskContext) -> dict[str, Any]:
         scope = SourceScope.parse_json(ctx.task["scope"])
         if not deps.places:
-            raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no Maps provider configured")
+            raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE,
+                           "the app does not search for companies (D-088, sourcing.company_search is off); upload a list instead")
         if scope.place_ids:
             res = ctx.call("sourcing", "by_place_ids", PlaceIds(place_ids=scope.place_ids), Places, deps.places)
         elif scope.term and scope.city and scope.max_places:

@@ -155,6 +155,28 @@ def pain_summary(pains: list[dict]) -> str:
     return "; ".join(f"{n} {label}" for label, n in counts.items()) or "no pain points in your sheet for this company"
 
 
+def _sheet_step(screened: Step, co: dict, opp: dict | None, pains: list[dict]) -> Step:
+    """D-088: checking the sheet's pain points and choosing the offer, shown in place of screening and research."""
+    from dentrebair.engine.uploads import EVIDENCED
+    step = Step("Evidence checked", screened.status, screened.detail, screened.action, retry_task=screened.retry_task)
+    if screened.detail.startswith("running now"):
+        step.detail = "checking your pain points' links and quotes, " + screened.detail
+    if screened.status != "done" and co["state"] == "new":
+        return step
+    if opp is not None:
+        n = sum(1 for p in pains if p["kind"] == "pain_point" and p["status"] in EVIDENCED)
+        step.status, step.action = "done", ""
+        step.detail = (f"no pain point has evidence; offering your automation: {opp['title']}"
+                       if opp.get("sheet_offer") == "automation" else
+                       f"{n} pain point{'s' if n != 1 else ''} with evidence; offering: {opp['title']}")
+    elif co["state"] == "rejected":
+        step.status, step.detail = "stopped", "nothing to offer"
+        step.why = "Your pain points: " + pain_summary(pains) + "; and the sheet suggests no automation for this company"
+        step.action = ("Open the company to see each pain point's check. Fix the quotes (copied word for word from the page) "
+                       "or links, or add an Automation row, then upload the list again.")
+    return step
+
+
 def _task_step(step: Step, task: dict | None, done_detail: str = "", q: Queue | None = None) -> bool:
     """Fill a step from its task. True when the task completed."""
     if task is None:
@@ -286,7 +308,7 @@ def _group(rows: list[dict], key: str) -> dict[str, list[dict]]:
 def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps: list[dict], opp: dict | None,
             draft: dict | None, assessment: dict | None, cost: Decimal, budget: Decimal, campaign_id: str,
             q: Queue | None = None, threshold: int = 70) -> CompanyStatus:
-    from dentrebair.engine.uploads import EVIDENCED, pain_points, uploaded_contacts
+    from dentrebair.engine.uploads import pain_points, uploaded_contacts
     contacts = uploaded_contacts(db, campaign_id, str(co["id"])) if note else []
     pains = pain_points(db, campaign_id, str(co["id"])) if note else []
     added = Step("Added", "done", "from your upload" if note else "found by a Maps search or import")
@@ -322,11 +344,6 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
                          "ORDER BY version DESC LIMIT 1", (str(co["id"]), campaign_id))
             if why and why["nothing_solid"] and why["nothing_solid"].get("reason"):
                 researched.why = why["nothing_solid"]["reason"]
-            if note is not None and not any(p["status"] in EVIDENCED for p in pains):
-                researched.detail = "no opportunity: none of your pain points had checkable evidence"
-                researched.why = "Your pain points: " + pain_summary(pains) + (f". {researched.why}" if researched.why else "")
-                researched.action = ("Open the company to see each pain point's check. Fix the quotes (copied word for word "
-                                     "from the page) or links, then upload the list again.")
 
     if opp is not None and _task_step(verified, t.get("verify"), opp["title"], q):
         verified.detail = f"{opp['title']}: {(opp['verdict'] or 'no verdict').replace('_', ' ')}"
@@ -379,13 +396,8 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
         sent.status, sent.detail = "waiting", "your review"
         sent.action = ("Open the drafts: the email fails a check, so edit it, then press Send." if draft["status"] == "blocked"
                        else "Open the drafts, read them and press Send.")
-    if note is not None:                          # D-086: for your list, screening is only research's first part
-        if screened.status != "done" and researched.status == "todo":
-            for f in ("status", "detail", "action", "retry_task"):
-                setattr(researched, f, getattr(screened, f))
-            if screened.detail.startswith("running now"):
-                researched.detail = "reading the homepage and checking your pain points' links, " + screened.detail
-        steps.remove(screened)
+    if note is not None:                          # D-088: your sheet is the research: no research or verification step
+        steps = [added, _sheet_step(screened, co, opp, pains), contact, channel, drafted, sent]
     for before, step in zip(steps, steps[1:]):
         if step.status == "todo" and before.status in ("todo", "working"):
             step.detail = f"starts by itself after {before.name.lower()}"

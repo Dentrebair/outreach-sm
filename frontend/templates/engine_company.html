@@ -39,9 +39,12 @@
 <input type="hidden" name="company" value="{{ s.company.id }}"><button>Try again</button></form>{% endif %}
 {% if s.draft and s.current.name == 'Sent' and s.current.status == 'waiting' %}<p><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></p>{% endif %}
 </section>
-{% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">Your pain points</h2>
-{% if s.pain_points %}<ol class="pain-points">
-{% for p in s.pain_points %}<li><p>{{ p.text }}</p>
+{% if s.note %}<section aria-labelledby="note-head"><h2 id="note-head">From your sheet</h2>
+{% set pains = s.pain_points|selectattr('kind', 'equalto', 'pain_point')|list %}
+{% set offers = s.pain_points|selectattr('kind', 'equalto', 'automation')|list %}
+{% if pains %}<h3>Your pain points</h3>
+<ol class="pain-points">
+{% for p in pains %}<li><p>{{ p.text }}</p>
 <dl class="meta">
 <dt>Check</dt><dd class="pain-{{ 'ok' if p.status in ('found', 'pasted') else 'hint' }}">{{ pain_words[p.status] }}{% if p.status_note and p.status not in ('found', 'pasted', 'no_link') %} ({{ p.status_note }}){% endif %}</dd>
 {% if p.evidence_type %}<dt>Seen in</dt><dd>{{ p.evidence_type }}</dd>{% endif %}
@@ -50,8 +53,19 @@
 {% if p.said_on %}<dt>Date</dt><dd>{{ p.said_on|day }}</dd>{% endif %}
 {% if p.angle %}<dt>Angle</dt><dd>{{ p.angle }}</dd>{% endif %}
 </dl></li>{% endfor %}</ol>
-<p class="note">A checked pain point is evidence research can cite. The others only guide it; the drafts never state them as facts.</p>
-{% else %}<p class="muted">No pain points in your upload.</p>{% endif %}
+<p class="note">A pain point whose quote was found on its page (or a LinkedIn quote you pasted) is evidence the drafts can cite. The others are not used.</p>
+{% endif %}
+{% if offers %}<h3>Your automation suggestions</h3>
+<ol class="pain-points">
+{% for p in offers %}<li><p>{{ p.text }}</p>
+{% if p.angle %}<dl class="meta"><dt>Why it fits</dt><dd>{{ p.angle }}</dd></dl>{% endif %}</li>{% endfor %}</ol>
+<p class="note">Offered only when no pain point has evidence. The message names it as common for businesses like theirs and asks; it states nothing about the company.</p>
+{% endif %}
+{% if s.note.extra %}<h3>Other columns</h3>
+<dl class="meta">{% for k, v in s.note.extra.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+<p class="note">Context for the drafts' angle and tone; never stated as fact.</p>
+{% endif %}
+{% if not pains and not offers and not s.note.extra %}<p class="muted">Nothing but the company and its contacts in your sheet.</p>{% endif %}
 </section>{% endif %}
 
 <section aria-labelledby="cost-head"><h2 id="cost-head">Cost</h2>

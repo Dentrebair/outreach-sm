@@ -60,9 +60,9 @@ def test_screening_checks_each_quote_on_its_page_and_takes_a_linkedin_quote_as_y
     tid = db.one("SELECT id FROM engine_research_tasks WHERE company_id=%s AND kind='screen'", (co,))["id"]
     run_one(db, rt.gateway, rt.handlers, owner="test", task_id=str(tid))
     assert fetcher.calls.count(NEWS) == 1 and not any("linkedin" in u for u in fetcher.calls)   # each page opened once
-    notes = db.one("SELECT notes FROM engine_company_assessments WHERE company_id=%s", (co,))["notes"]
-    assert "jobs and reviews: not pulled, the uploaded sheet carries the pain points" in notes          # D-079
-    assert not any(n.startswith(("jobs:", "trustpilot", "google lowest")) for n in notes)
+    notes = db.one("SELECT notes FROM engine_company_research WHERE company_id=%s", (co,))["notes"]    # D-088: the sheet step
+    assert any(n.startswith("your pain points: ") for n in notes)
+    assert not any(n.startswith(("jobs:", "trustpilot", "google lowest", "homepage")) for n in notes)
     points = uploads.pain_points(db, res.campaign_id, co)
     assert [p["status"] for p in points] == ["found", "not_found", "pasted", "no_link"]
     page = db.one("SELECT * FROM engine_evidence WHERE id=%s", (points[0]["evidence_id"],))
@@ -181,7 +181,6 @@ def test_the_error_banner_lists_each_error_once_with_how_many_companies_it_stopp
     from tests.conftest import make_settings
     from tests.helpers import make_rt
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
-    client.app.state.resolve = lambda d: True
     page = client.get("/engine/upload?mode=file")
     csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     data = csv_bytes("Alpha Fixture,alpha-fixture.example,AE,,,,,,,,,,,,", "Beta Fixture,beta-fixture.example,AE,,,,,,,,,,,,")
@@ -193,4 +192,4 @@ def test_the_error_banner_lists_each_error_once_with_how_many_companies_it_stopp
            "WHERE campaign_id=%s AND kind='screen'", (cid,))
     home = client.get(f"/engine?campaign={cid}")
     assert "2 companies stopped on an error." in home.text
-    assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Researched, 2 companies:" in home.text
+    assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Evidence checked, 2 companies:" in home.text

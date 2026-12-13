@@ -138,7 +138,8 @@ def readiness(*, company: dict, opp: dict, verification: dict, solution: dict, u
     evidence_score = _dim(opp, "evidence_quality").get("score")
     gates = [
         Gate(Readiness.L1, "verified company identity", company.get("identity_status") == "confirmed"),
-        Gate(Readiness.L1, "at least one usable company-specific claim", bool(usable)),
+        Gate(Readiness.L1, "at least one usable company-specific claim, or an automation offer from the sheet (D-088)",
+             bool(usable) or opp.get("sheet_offer") == "automation"),
         Gate(Readiness.L1, "plausible opportunity (verified, not contradicted)", verification.get("verdict") in VERIFIED
              and opp["state"] in OPEN_STATES),
         Gate(Readiness.L1, "relevant buyer role", opp["category"] in cfg.buyers.roles),

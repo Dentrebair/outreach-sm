@@ -77,6 +77,9 @@ budgets:
   fallback_cost_per_1k_tokens: 0.02
   search_cost_per_query: 0.017       # Exa: $7/1k auto searches + $1/1k highlighted pages (10 results)
 
+sourcing:
+  company_search: false         # D-088: the app never searches for companies (Maps or web discovery); lists are uploaded
+
 research:
   max_source_chars: 20000
   max_fetch_bytes: 2000000
