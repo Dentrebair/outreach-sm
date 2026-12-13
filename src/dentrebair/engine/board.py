@@ -166,7 +166,9 @@ def _sheet_step(screened: Step, co: dict, opp: dict | None, pains: list[dict]) -
     if opp is not None:
         n = sum(1 for p in pains if p["kind"] == "pain_point" and p["status"] in EVIDENCED)
         step.status, step.action = "done", ""
-        step.detail = (f"no pain point has evidence; offering your automation: {opp['title']}"
+        step.detail = ("nothing specific in your sheet; the drafts offer an automation that fits their kind of business"
+                       if opp.get("sheet_offer") == "general" else
+                       f"no pain point has evidence; offering from your sheet: {opp['title']}"
                        if opp.get("sheet_offer") == "automation" else
                        f"{n} pain point{'s' if n != 1 else ''} with evidence; offering: {opp['title']}")
     elif co["state"] == "rejected":

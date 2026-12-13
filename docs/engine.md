@@ -638,6 +638,15 @@ automation offer is drafted at L1 with no claims (`CheckContext.offer`); the she
 Company search is off (`sourcing.company_search: false`). Plan and details: `docs/plan-sheet-first.md`. Where the
 older text below says an uploaded company is screened or researched, D-088 replaces it.
 
+**D-089: every tab, and no stop.** `uploads.read_sheets` reads every tab of a workbook, each with its own header row;
+`parse` ties rows to one company by Company ID, then website, then name. Proposed solution, Primary opportunity and
+Task hypothesis columns count as Automation; the row's Primary metric and Validation question join its hint; a
+Decision-maker or Professional email column feeds the contact. A Role with no person, a Company email and every other
+unknown column are kept as context. `sheet.choose` always returns an offer: an evidenced pain point, else an
+Automation row, else an unchecked pain point (asked), else `sheet_offer='general'` (migration 033), where the drafts
+pick an automation that fits the business the sheet describes and ask whether it applies. "Nothing to offer" now only
+appears on companies stopped before D-089.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

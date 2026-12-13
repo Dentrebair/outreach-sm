@@ -7,7 +7,11 @@ The operator's sheet is the research. Once screening's first part has checked th
    evidence-backed offer, drafted at L2; every evidenced pain point becomes an approved claim the drafts may cite;
 2. otherwise the sheet's first automation suggestion: an offer that states no fact about the company, drafted at L1
    as a question (`sheet_offer='automation'`, no claims);
-3. otherwise nothing: the company stops with "nothing to offer".
+3. D-089: otherwise the sheet's first pain point whose quote was not found, offered the same way, as a question;
+4. otherwise a general offer (`sheet_offer='general'`): the drafts choose an automation that fits the business the
+   sheet describes (its industry, business model and other columns) and ask whether it applies.
+
+No company stops here for want of an offer (D-089).
 
 It writes the records the buyer and draft steps read (a research row, the claims, the opportunity, a verification
 and a solution, all marked as from the sheet) and queues the buyer step. Code, not a model, decides all of it.
@@ -17,31 +21,38 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from dentrebair.engine.enums import CompanyReason, CompanyState
+from dentrebair.engine.enums import CompanyState
 from dentrebair.engine.opportunities import source_basis
 from dentrebair.engine.states import audit, transition_company
 from dentrebair.engine.tasks import TaskContext
 from dentrebair.persistence.db import J
 
 ACTOR = "engine:sheet"
-SCORE = {"pain_point": Decimal("80"), "automation": Decimal("50")}     # evidenced offers rank above automation offers
+SCORE = {"pain_point": Decimal("80"), "automation": Decimal("50"), "general": Decimal("30")}   # evidenced offers first
+QUESTION_OFFERS = ("automation", "general")          # offers that state no company fact and are asked as a question
+GENERAL = {"text": "An automation that fits their kind of business", "angle": None, "seq": None}
 MAX_CLAIMS = 4
 TRUST = [{"status": "proposed", "kind": "walkthrough",
           "description": "a short walkthrough of how this would work in their business"}]
 
 
-def choose(points: list[dict]) -> tuple[str, dict, list[dict]] | None:
-    """(kind, the row offered, the evidenced pain points to cite) or None. Sheet order decides."""
+def asks(opp: dict | None) -> bool:
+    """True for an offer from the sheet that states no fact about the company (D-088, D-089)."""
+    return bool(opp) and opp.get("sheet_offer") in QUESTION_OFFERS
+
+
+def choose(points: list[dict]) -> tuple[str, dict, list[dict]]:
+    """(kind, the row offered, the evidenced pain points to cite). Sheet order decides; there is always an offer."""
     from dentrebair.engine.uploads import EVIDENCED
     evidenced = [p for p in points if p["kind"] == "pain_point" and p["status"] in EVIDENCED and p["evidence_id"]]
     if evidenced:
         return "pain_point", evidenced[0], evidenced[:MAX_CLAIMS]
-    offers = [p for p in points if p["kind"] == "automation"]
-    return ("automation", offers[0], []) if offers else None
+    offers = [p for p in points if p["kind"] == "automation"] or [p for p in points if p["kind"] == "pain_point"]
+    return ("automation", offers[0], []) if offers else ("general", GENERAL, [])
 
 
 def prepare(ctx: TaskContext, co: dict, notes: list[str]) -> dict[str, Any]:
-    """Choose the offer and write its records; queue the buyer step. Stops the company when there is nothing to offer."""
+    """Choose the offer and write its records; queue the buyer step."""
     from dentrebair.engine.buyers import queue_buyer
     from dentrebair.engine.uploads import pain_points
     cid, camp = str(co["id"]), str(ctx.task["campaign_id"])
@@ -53,15 +64,6 @@ def prepare(ctx: TaskContext, co: dict, notes: list[str]) -> dict[str, Any]:
             return {"skipped": f"company became {state} before its sheet was read"}
         version = c.execute("SELECT COALESCE(MAX(version),0)+1 AS v FROM engine_company_research WHERE company_id=%s",
                             (cid,)).fetchone()["v"]
-        if picked is None:
-            reason = ("none of your pain points has a quote found on its page, and the sheet suggests no automation"
-                      if points else "your sheet has no pain point or automation for this company")
-            c.execute("INSERT INTO engine_company_research(company_id, campaign_id, task_id, version, priority_lenses, "
-                      "opportunities, nothing_solid, notes) VALUES (%s,%s,%s,%s,'[]',0,%s,%s)",
-                      (cid, camp, ctx.task["id"], version, J({"reason": reason}), J(notes)))
-            transition_company(c, cid, CompanyState.REJECTED, actor=ACTOR, reason=CompanyReason.INSUFFICIENT_EVIDENCE)
-            audit(c, ACTOR, "engine:sheet_nothing", "engine_company", cid, {"reason": reason})
-            return {"offer": None, "reason": reason, "notes": notes}
         kind, row, cite = picked
         rid = str(c.execute("INSERT INTO engine_company_research(company_id, campaign_id, task_id, version, priority_lenses, "
                             "opportunities, notes) VALUES (%s,%s,%s,%s,'[]',1,%s) RETURNING id",
@@ -91,7 +93,9 @@ def prepare(ctx: TaskContext, co: dict, notes: list[str]) -> dict[str, Any]:
             c.execute("INSERT INTO engine_opportunity_claims(opportunity_id, claim_id, role) VALUES (%s,%s,%s)",
                       (oid, claim, "current_state" if i == 0 else "supporting"))
         why = ("the pain point's quote was found on its page" if evidenced else
-               "no pain point has evidence; offered the automation your sheet suggests, stating no fact about the company")
+               "nothing specific in your sheet; a general offer that fits their kind of business, stating no fact about "
+               "the company" if kind == "general" else
+               "no pain point has evidence; offered what your sheet suggests, stating no fact about the company")
         vid = str(c.execute(
             "INSERT INTO engine_verifications(company_id, campaign_id, opportunity_id, task_id, verdict, model_verdict, reasons, "
             "existing_solution, non_ai_alternative, feasibility, urgency, economics) "

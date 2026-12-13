@@ -69,7 +69,7 @@ def test_missing_required_columns_import_nothing():
 
 def test_bad_values_are_reported_row_by_row_and_good_parts_kept():
     p = uploads.parse("list.csv", csv_bytes(
-        "Alpha Fixture,alpha-fixture.example,United Arab Emirates,,,,,,Manager,,,",           # contact with no name
+        "Alpha Fixture,alpha-fixture.example,United Arab Emirates,,,,,,Manager,,mgr@alpha-fixture.example,",  # no name
         "Alpha Fixture,alpha-fixture.example,AE,,,,,Lina Fixture,CFO,https://example.com/lina,not-an-address,+971 4 000",
         "Alpha Fixture,alpha-fixture.example,AE,,,,,Lina Fixture,CFO,,,",                     # listed twice
         "Gamma Fixture,,AE,,,,,,,,,",                                                         # no website
@@ -86,6 +86,7 @@ def test_bad_values_are_reported_row_by_row_and_good_parts_kept():
     assert p.rejected == []                                                 # D-088: nothing but a missing name leaves a row out
     said = " | ".join(p.warnings)
     assert "line 2: Alpha Fixture: a contact needs a name" in said and "line 3: Alpha Fixture: Lina Fixture's LinkedIn" in said
+    assert alpha.extra.get("Title") == ["Manager"]                       # D-089: a role with no person is context
     assert "line 3: Alpha Fixture: Lina Fixture's email 'not-an-address' is not an address" in said and "line 4" not in said
     assert any("'Atlantis'" in w and "left blank" in w for w in p.warnings)
     assert any("not a web address" in w for w in p.warnings) and any("not understood" in w for w in p.warnings)
@@ -232,18 +233,89 @@ def test_an_automation_offer_is_drafted_as_a_question_that_cites_no_claim(db):
     assert "Offer mode (D-088): Quote drafting" in brief and "Team size: 40" in brief
 
 
-def test_with_nothing_to_offer_the_company_stops_and_says_why(db):
+def test_an_unchecked_pain_point_is_offered_as_a_question_rather_than_stopping(db):
+    """D-089 (was: stops with "nothing to offer"): with no evidence and no automation, the sheet's pain point is still
+    offered, stating no fact about the company."""
     rt, _, _ = make_engine(db, fetcher=FakeFetcher())
     res, co = screen_now(db, rt, (SHEET + "Alpha Fixture,alpha-fixture.example,AE,Quotes take days,"
                                   "https://www.linkedin.com/posts/someone-fixture,,,,,,\n").encode())
     points = uploads.pain_points(db, res.campaign_id, co)
     assert [(p["status"], p["evidence_id"]) for p in points] == [("no_quote", None)]
-    assert db.one("SELECT state, termination_reason FROM engine_companies WHERE id=%s", (co,)) == \
-        {"state": "rejected", "termination_reason": "insufficient_evidence"}
+    opp = db.one("SELECT * FROM engine_opportunities WHERE company_id=%s", (co,))
+    assert (opp["title"], opp["sheet_offer"], opp["verdict"]) == ("Quotes take days", "automation", "validation_first")
+    assert not db.one("SELECT 1 AS x FROM engine_opportunity_claims WHERE opportunity_id=%s", (opp["id"],))
+    assert db.one("SELECT state FROM engine_companies WHERE id=%s", (co,))["state"] == "researched"
     step = board.statuses(db, res.campaign_id, co)[0].steps[1]
-    assert (step.status, step.detail) == ("stopped", "nothing to offer") and "1 no quote the app could use" in step.why
+    assert (step.status, step.detail) == ("done", "no pain point has evidence; offering from your sheet: Quotes take days")
     line = uploads.note_line(points)
     assert line.startswith("Operator's pain points and automation suggestions") and "a lead to check, not evidence" in line
+
+
+GENERAL_BODY = ("Hello,\n\nMany small manufacturers answer the same order questions by email every day. We set up an "
+                "assistant that drafts those replies for the team to check.\n\nWould something like that help at Beta Fixture?")
+
+
+def test_with_nothing_in_the_sheet_a_general_offer_is_drafted_from_the_companys_description(db):
+    """D-089: a company with only its name and a description still gets drafts: a general automation, asked."""
+    rt, _, llm = make_engine(db, fetcher=FakeFetcher())
+    res, co = screen_now(db, rt, b"Company,Industry,Business model\n"
+                                 b"Beta Fixture,Metal fabrication,Builds custom parts for local factories\n")
+    opp = db.one("SELECT * FROM engine_opportunities WHERE company_id=%s", (co,))
+    assert (opp["sheet_offer"], opp["verdict"], opp["state"]) == ("general", "validation_first", "candidate")
+    assert board.statuses(db, res.campaign_id, co)[0].steps[1].detail == \
+        "nothing specific in your sheet; the drafts offer an automation that fits their kind of business"
+    llm.responses["engine_draft"] = drafter(body=GENERAL_BODY, subject="Order questions at Beta Fixture", claims=())
+    drain(db, rt)
+    d = draft_of(db, opp["id"])
+    assert d is not None, [t["last_error"] for t in db.all("SELECT last_error FROM engine_research_tasks WHERE company_id=%s", (co,))]
+    assert (d["readiness"], d["claims"], d["problems"]) == ("L1", [], [])
+    brief = [c["user"] for c in llm.calls if c["worker"] == "engine_draft"][-1]
+    assert "Offer mode (D-089)" in brief and "Industry: Metal fabrication" in brief
+
+
+def workbook(*tabs: tuple[str, list[list]]) -> bytes:
+    wb = Workbook()
+    wb.remove(wb.active)
+    for title, rows in tabs:
+        ws = wb.create_sheet(title)
+        for r in rows:
+            ws.append(r)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_every_tab_of_a_workbook_is_read_and_merged_by_company_id(db):
+    """D-089: each tab has its own columns; Company ID, website or name ties the rows to one company."""
+    data = workbook(
+        ("Companies", [["Company ID", "Company", "Website", "Industry"],
+                       ["C-1", "Alpha Fixture", "https://alpha-fixture.example", "Freight forwarding"],
+                       ["C-2", "Gamma Fixture", None, "Bakery"]]),
+        ("Process", [["Company ID", "Company", "Role", "Task hypothesis"],
+                     ["C-1", "Alpha Fixture", "Sales desk", "Draft freight quotes from emailed requests"]]),
+        ("Opportunities", [["Opportunity ID", "Company ID", "Company", "Proposed solution", "Primary metric",
+                            "Validation question", "Source URL"],
+                           ["OP-1", "C-1", "Alpha Fixture", "Draft freight quotes from emailed requests", "Quote turnaround",
+                            "How long does a quote take today?", "https://alpha-fixture.example/quote"]]),
+        ("Decision-Makers", [["Company ID", "Company", "Contact name", "Title", "LinkedIn URL", "Professional email",
+                              "Company email"],
+                             ["C-1", "Alpha Fixture", "Lina Fixture", "Head of Sales", None, "lina@alpha-fixture.example",
+                              "info@alpha-fixture.example"]]),
+        ("Sales Pipeline", [["Company ID", "Company", "Primary opportunity", "Decision-maker"],
+                            ["C-1", "Alpha Fixture", "Draft freight quotes from emailed requests", "Lina Fixture"]]),
+        ("Notes", [["Topic", "Text"], ["Method", "Searched public pages"]]))
+    p = uploads.parse("list.xlsx", data)
+    assert [c.name for c in p.companies] == ["Alpha Fixture", "Gamma Fixture"] and p.rejected == []
+    assert p.warnings == ["tab 'Notes' has no Company or Company ID column; not read"]
+    alpha = p.companies[0]
+    [auto] = alpha.pain_points                                               # the same solution on three tabs is one
+    assert (auto.kind, auto.text, auto.url) == ("automation", "Draft freight quotes from emailed requests",
+                                                "https://alpha-fixture.example/quote")
+    assert auto.angle == "measured by Quote turnaround; question to ask: How long does a quote take today?"
+    [lina] = alpha.contacts                                                  # named on two tabs, one person
+    assert (lina.title, lina.email) == ("Head of Sales", "lina@alpha-fixture.example")
+    assert alpha.extra["Role"] == ["Sales desk"] and alpha.extra["Company email"] == ["info@alpha-fixture.example"]
+    assert alpha.extra["Industry"] == ["Freight forwarding"] and p.companies[1].domain is None
 
 
 # ================================================================ the buyer step

@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from pydantic import Field
 
+from dentrebair.engine.sheet import asks
 from dentrebair.agents.llm import LLMGateway
 from dentrebair.agents.prompts import load_file_prompt
 from dentrebair.engine import llm as engine_llm
@@ -243,7 +244,7 @@ def check_context(d: DraftInputs, cfg: EngineConfig, readiness: Readiness, cited
                         economics_computed=d.solution["economics"]["roi"] == "computed", max_words=cfg.outreach.max_words,
                         urgency_terms=cfg.outreach.urgency_terms, roi_terms=cfg.outreach.roi_terms,
                         source_terms=cfg.outreach.source_terms, company_name=d.company.get("name") or "",
-                        max_paragraph_words=cfg.outreach.max_paragraph_words, offer=d.opp.get("sheet_offer") == "automation")
+                        max_paragraph_words=cfg.outreach.max_paragraph_words, offer=asks(d.opp))
 
 
 # ---------------------------------------------------------------- the task
@@ -285,11 +286,18 @@ def brief_lines(d: DraftInputs, today: dt.date, level: Readiness, *, head: list[
                   + "; ".join(f"{s['value']} {s['label']}" for s in d.proof.get("stats", [])) if d.proof else
                   f"proposed, does not exist yet (offer it, never say it exists): {item.get('description') or item['kind']}")
     b = d.buyer
-    offer = ([f"Offer mode (D-088): {d.opp['title']} is an automation from the operator's sheet, not a fact about the "
-              f"company. Why it fits businesses like theirs (a hint, not a fact): {d.opp['value_hypothesis']}. There are no "
-              "approved claims: return claims as an empty list, state nothing about the company as fact, name the "
-              "automation as something common for businesses like theirs and ask whether it applies."]
-             if d.opp.get("sheet_offer") == "automation" else [])
+    rule = ("There are no approved claims: return claims as an empty list, state nothing about the company as fact, "
+            "name the automation as something common for businesses like theirs and ask whether it applies.")
+    if d.opp.get("sheet_offer") == "general":
+        offer = ["Offer mode (D-089): the operator's sheet names no specific automation for this company. Choose one "
+                 "high-leverage automation that is common for a business of the kind the operator's notes describe "
+                 "(industry, business model); if the notes say nothing about the business, choose one that fits most "
+                 "small companies, such as answering repeated customer questions. " + rule]
+    elif asks(d.opp):
+        offer = [f"Offer mode (D-088): {d.opp['title']} comes from the operator's sheet, not a fact about the company. "
+                 f"Why it fits businesses like theirs (a hint, not a fact): {d.opp['value_hypothesis']}. " + rule]
+    else:
+        offer = []
     context = ([("Operator's notes from the sheet (context for the angle and tone; never state them as facts, and "
                  "use no number from them): " + "; ".join(f"{k}: {v}" for k, v in d.context.items()))[:1500]]
                if d.context else [])

@@ -1,14 +1,16 @@
 """D-068, D-088: a list of companies the operator uploads, with each company's pain points, automation suggestions and
 up to four contacts.
 
-One row per pain point, automation or contact (.xlsx or .csv); rows with the same website (or, without one, the same
-name) are one company. Only the company's name is required; every other value is taken as given, and a value the app
+One row per pain point, automation or contact (.xlsx or .csv). D-089: every tab of a workbook is read, each with its
+own header row; rows with the same Company ID, website or (without one) name are one company, whichever tab they are
+on. Only the company's name is required; every other value is taken as given, and a value the app
 cannot use is reported as a warning, never a reason to leave the row out. Columns the app has no field for are kept
 per company as the operator's context for the drafts (`engine_company_notes.extra`).
 
 D-088: the sheet is the research. A pain point counts as evidence once its quote is found on its linked page (a
 LinkedIn quote counts as the operator's, unchecked); the first evidenced one becomes the opportunity. A company with
-none is offered the sheet's first automation suggestion, which states no fact about the company. Uploaded contacts are
+none is offered the sheet's first automation suggestion, which states no fact about the company; D-089: failing that,
+an unchecked pain point or a general automation, asked as a question, so no company stops for want of an offer. Uploaded contacts are
 tied to the company by the operator (anchor `operator_upload`): the buyer step chooses among them and looks on the web
 only when none of them owns the problem. An uploaded email is a recipient the operator supplied; an uploaded LinkedIn
 profile goes onto the LinkedIn route (D-063).
@@ -61,6 +63,7 @@ COLUMN_NOTES = {
 }
 HEADERS = {
     "company": "company", "company name": "company", "name": "company", "organisation": "company", "organization": "company",
+    "company id": "company_id", "company code": "company_id",
     "website": "website", "company website": "website", "domain": "website", "url": "website",
     "country": "country", "city": "city",
     "challenge": "challenge", "challenges": "challenge", "pain point": "challenge", "pain points": "challenge",
@@ -73,10 +76,15 @@ HEADERS = {
     "angle": "angle", "our angle": "angle", "how we can help": "angle",
     "automation": "automation", "automations": "automation", "suggested automation": "automation", "automation idea": "automation",
     "offer": "automation", "why it fits": "why_fits", "why": "why_fits", "fit": "why_fits", "rationale": "why_fits",
+    "proposed solution": "automation", "primary opportunity": "automation", "task hypothesis": "automation",
+    "opportunity": "automation", "solution": "automation", "use case": "automation", "ai opportunity": "automation",
+    "automation opportunity": "automation", "validation question": "question", "question to ask": "question",
+    "primary metric": "metric", "metric": "metric", "source url": "source_url",
     "contact name": "contact_name", "contact": "contact_name", "full name": "contact_name", "person": "contact_name",
+    "decision maker": "contact_name", "decision maker name": "contact_name",
     "title": "title", "role": "title", "designation": "title", "job title": "title", "position": "title",
     "linkedin": "linkedin", "linkedin url": "linkedin", "linkedin profile": "linkedin", "profile": "linkedin",
-    "email": "email", "email address": "email", "phone": "phone", "mobile": "phone", "phone number": "phone",
+    "email": "email", "email address": "email", "professional email": "email", "work email": "email", "phone": "phone", "mobile": "phone", "phone number": "phone",
 }
 COUNTRIES = {"india": "IN", "united arab emirates": "AE", "uae": "AE", "saudi arabia": "SA", "ksa": "SA", "qatar": "QA",
              "oman": "OM", "kuwait": "KW", "bahrain": "BH", "united kingdom": "GB", "uk": "GB", "england": "GB",
@@ -152,31 +160,45 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
-def read_rows(filename: str, data: bytes) -> list[tuple[int, dict[str, Any]]]:
-    """(line number, {header: cell}) for every non-empty row of the first sheet (.xlsx) or the CSV."""
-    if filename.lower().endswith(".xlsx"):
-        from openpyxl import load_workbook
-        try:
-            ws = load_workbook(io.BytesIO(data), read_only=True, data_only=True).worksheets[0]
-        except Exception as exc:
-            raise UploadError(f"could not open the spreadsheet: {type(exc).__name__}") from exc
-        grid = [list(r) for r in ws.iter_rows(values_only=True)]
-    elif filename.lower().endswith(".csv"):
-        try:
-            grid = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
-        except UnicodeDecodeError as exc:
-            raise UploadError("the CSV is not UTF-8 text; save it as CSV UTF-8 or upload the .xlsx") from exc
-    else:
-        raise UploadError("upload an .xlsx or .csv file")
-    if not grid:
-        raise UploadError("the file is empty")
+@dataclass
+class Sheet:
+    title: str | None                               # the tab's name; None for a CSV
+    headers: list[str]
+    rows: list[tuple[int, dict[str, Any]]]          # (line number, {header: cell}) for every non-empty row
+
+
+def _grid_sheet(title: str | None, grid: list[list[Any]]) -> Sheet | None:
+    if not any(_text(c) for r in grid for c in r):
+        return None
     headers = [_text(h) or "" for h in grid[0]]
     rows = []
     for n, cells in enumerate(grid[1:], start=2):
         row = {headers[i]: cells[i] for i in range(min(len(headers), len(cells))) if headers[i]}
         if any(_text(v) for v in row.values()):
             rows.append((n, row))
-    return rows
+    return Sheet(title, headers, rows)
+
+
+def read_sheets(filename: str, data: bytes) -> list[Sheet]:
+    """Every tab of an .xlsx that has a header row (D-089), or the one table of a CSV."""
+    if filename.lower().endswith(".xlsx"):
+        from openpyxl import load_workbook
+        try:
+            book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            sheets = [_grid_sheet(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in book.worksheets]
+        except Exception as exc:
+            raise UploadError(f"could not open the spreadsheet: {type(exc).__name__}") from exc
+    elif filename.lower().endswith(".csv"):
+        try:
+            sheets = [_grid_sheet(None, list(csv.reader(io.StringIO(data.decode("utf-8-sig")))))]
+        except UnicodeDecodeError as exc:
+            raise UploadError("the CSV is not UTF-8 text; save it as CSV UTF-8 or upload the .xlsx") from exc
+    else:
+        raise UploadError("upload an .xlsx or .csv file")
+    sheets = [sh for sh in sheets if sh is not None]
+    if not sheets:
+        raise UploadError("the file is empty")
+    return sheets
 
 
 def _header(name: str) -> str | None:
@@ -205,128 +227,184 @@ def _date(value: Any) -> dt.date | None:
     raise ValueError(text)
 
 
+ROW_ONLY = ("question", "metric", "source_url")     # used with the row's automation; otherwise kept as context
+
+
 def parse(filename: str, data: bytes) -> Parsed:
-    """Group the rows by company (website, else name) and read every value. Nothing is written. Only a row without a
-    company name is left out; anything else the app cannot use is a warning (D-088)."""
-    raw = read_rows(filename, data)
-    if not raw:
-        raise UploadError("the file has a header row but no data")
-    names = {h: _header(h) for h in raw[0][1]}
-    if "company" not in set(names.values()):
-        raise UploadError("the first row needs a Company column (the company's name)")
+    """Read every tab and group its rows by company: Company ID, else website, else name (D-089). Nothing is written.
+    Only a row whose company cannot be named is left out; anything else the app cannot use is a warning (D-088)."""
+    sheets = read_sheets(filename, data)
+    multi = len(sheets) > 1
     rejected: list[tuple[int, str]] = []
     warnings: list[str] = []
-    companies: dict[str, Company] = {}
-    for line, cells in raw:
-        v: dict[str, Any] = {}
-        extra: dict[str, str] = {}
-        for h, cell in cells.items():
-            key = names.get(h) or _header(h)
-            if key is None:
-                if _text(cell):
-                    extra[h] = _text(cell)
-            elif key not in v:
-                v[key] = cell if key == "challenge_date" else _text(cell)
-        name, website, country = v.get("company"), v.get("website"), _country(v.get("country"))
+    readable = []
+    for sh in sheets:
+        names = {h: _header(h) for h in sh.headers}
+        if {"company", "company_id"} & set(names.values()):
+            readable.append((sh, names))
+        elif multi:
+            warnings.append(f"tab {sh.title!r} has no Company or Company ID column; not read")
+    if not readable:
+        raise UploadError("no tab has a Company column (the company's name)" if multi else
+                          "the first row needs a Company column (the company's name)")
+    if not any(sh.rows for sh, _ in readable):
+        raise UploadError("the file has a header row but no data")
+    companies: list[Company] = []
+    index: dict[str, Company] = {}                  # "id:…", a domain, "name:…" -> the company
+    for sh, names in readable:
+        tab = f"tab {sh.title!r} " if multi else ""
+        for line, cells in sh.rows:
+            at = f"{tab}line {line}"
+            v: dict[str, Any] = {}
+            extra: dict[str, str] = {}
+            source: dict[str, str] = {}
+            for h, cell in cells.items():
+                key = names.get(h) or _header(h)
+                if key is None:
+                    if _text(cell):
+                        extra[h] = _text(cell)
+                elif key not in v and (key == "challenge_date" or _text(cell)):
+                    v[key] = cell if key == "challenge_date" else _text(cell)
+                    source[key] = h
+            if not v.get("automation"):
+                extra |= {source[k]: v.pop(k) for k in ROW_ONLY if v.get(k)}
+            if not v.get("contact_name") and v.get("title"):
+                extra[source["title"]] = v.pop("title")     # a role with no person is context (D-089)
+            co = _company_for(at, line, v, index, companies, rejected, warnings, tab)
+            if co is None:
+                continue
+            for h, value in extra.items():
+                seen = co.extra.setdefault(h, [])
+                if value[:1000] not in seen:
+                    seen.append(value[:1000])
+            _pain_point(at, line, v, co, warnings)
+            _automation(at, line, v, co, warnings)
+            contact = _contact(at, line, v, co, warnings)
+            if contact:
+                co.contacts.append(contact)
+    return Parsed(companies, rejected, warnings)
+
+
+def _company_for(at: str, line: int, v: dict, index: dict[str, Company], companies: list[Company],
+                 rejected: list[tuple[int, str]], warnings: list[str], tab: str) -> Company | None:
+    """The row's company, found by Company ID, then website, then name (only where a website cannot disagree), or
+    created when the row names it. Every key the row carries then points at that company."""
+    name, ident, country = v.get("company"), v.get("company_id"), _country(v.get("country"))
+    website = v.get("website")
+    if v.get("country") and not country:
+        warnings.append(f"{at}: country {v['country']!r} is not a two-letter code or a known name; left blank")
+    url = website if not website or "//" in website else f"https://{website}"
+    domain = canonical_domain(url)
+    if website and not domain:
+        warnings.append(f"{at}: website {website[:80]!r} is not a web address; left blank")
+    id_key = f"id:{ident.lower()}" if ident else None
+    name_key = f"name:{' '.join(name.lower().split())}" if name else None
+    co = (index.get(id_key) if id_key else None) or (index.get(domain) if domain else None)
+    if co is None and name_key in index and (not domain or not index[name_key].domain):
+        co = index[name_key]
+    if co is None:
         if not name:
-            rejected.append((line, "needs the company's name"))
-            continue
-        if v.get("country") and not country:
-            warnings.append(f"line {line}: country {v['country']!r} is not a two-letter code or a known name; left blank")
-        url = website if not website or "//" in website else f"https://{website}"
-        domain = canonical_domain(url)
-        if website and not domain:
-            warnings.append(f"line {line}: website {website[:80]!r} is not a web address; left blank")
-            url = None
-        key = domain or f"name:{' '.join(name.lower().split())}"
-        co = companies.get(key)
-        if co is None:
-            co = companies[key] = Company(line, name[:200], domain, url if domain else None, country, v.get("city"))
-        elif co.name.lower() != name.lower() or (country and co.country and co.country != country):
-            warnings.append(f"line {line}: {domain} is already listed as {co.name}{f' ({co.country})' if co.country else ''}; kept that")
-        if country and not co.country:
-            co.country = country
-        for h, value in extra.items():
-            seen = co.extra.setdefault(h, [])
-            if value not in seen:
-                seen.append(value[:1000])
-        _pain_point(line, v, co, warnings)
-        _automation(line, v, co, warnings)
-        contact = _contact(line, v, co, warnings)
-        if contact:
-            co.contacts.append(contact)
-    return Parsed(list(companies.values()), rejected, warnings)
+            rejected.append((line, f"{tab}needs the company's name" if not ident else
+                             f"{tab}Company ID {ident!r} is not named on any tab"))
+            return None
+        co = Company(line, name[:200], domain, url if domain else None, country, v.get("city"))
+        companies.append(co)
+    elif domain and co.domain == domain and name and co.name.lower() != name.lower() and not id_key:
+        warnings.append(f"{at}: {domain} is already listed as {co.name}{f' ({co.country})' if co.country else ''}; kept that")
+    if domain and not co.domain:
+        co.domain, co.website = domain, url
+    if country and not co.country:
+        co.country = country
+    if v.get("city") and not co.city:
+        co.city = v["city"]
+    for k in (id_key, domain, name_key):
+        if k:
+            index.setdefault(k, co)
+    return co
 
 
-def _add_point(line: int, p: PainPoint, co: Company, warnings: list[str]) -> None:
-    same = (p.kind, " ".join(p.text.lower().split()), p.url, p.quote)
-    if any((q.kind, " ".join(q.text.lower().split()), q.url, q.quote) == same for q in co.pain_points):
-        return                                      # the same row repeated on a contact row
+def _add_point(at: str, p: PainPoint, co: Company, warnings: list[str]) -> None:
+    text = " ".join(p.text.lower().split())
+    for q in co.pain_points:
+        if p.kind == "automation" == q.kind and " ".join(q.text.lower().split()) == text:
+            q.url = q.url or p.url                  # the same automation on another tab: keep what it adds
+            more = [part for part in (p.angle or "").split("; ") if part and part not in (q.angle or "")]
+            q.angle = "; ".join([q.angle] * bool(q.angle) + more)[:600] or None
+            return
+        if (q.kind, " ".join(q.text.lower().split()), q.url, q.quote) == (p.kind, text, p.url, p.quote):
+            return                                  # the same row repeated on a contact row
     if len(co.pain_points) >= MAX_PAIN_POINTS:
-        warnings.append(f"line {line}: {co.name} has more than {MAX_PAIN_POINTS} pain points and automations; this one was left out")
+        warnings.append(f"{at}: {co.name} has more than {MAX_PAIN_POINTS} pain points and automations; this one was left out")
         return
     co.pain_points.append(p)
 
 
-def _pain_point(line: int, v: dict, co: Company, warnings: list[str]) -> None:
+def _pain_point(at: str, line: int, v: dict, co: Company, warnings: list[str]) -> None:
     """D-074: a row's pain point, with its link, quote, date and angle. The first one is also the company's note."""
     text = v.get("challenge")
     if not text:
         if v.get("quote") or v.get("challenge_url"):
-            warnings.append(f"line {line}: a link or quote needs its pain point in the same row; ignored")
+            warnings.append(f"{at}: a link or quote needs its pain point in the same row; ignored")
         return
     url = v.get("challenge_url")
     if url and not re.match(r"^https?://", url):
-        warnings.append(f"line {line}: link {url[:80]!r} is not a web address; ignored")
+        warnings.append(f"{at}: link {url[:80]!r} is not a web address; ignored")
         url = None
     said_on = None
     if _text(v.get("challenge_date")):
         try:
             said_on = _date(v["challenge_date"])
         except ValueError:
-            warnings.append(f"line {line}: date {_text(v['challenge_date'])!r} not understood; left blank")
-    _add_point(line, PainPoint(line, text[:2000], (v.get("evidence_type") or "")[:60] or None, url,
-                               (v.get("quote") or "")[:1500] or None, said_on, (v.get("angle") or "")[:600] or None), co, warnings)
+            warnings.append(f"{at}: date {_text(v['challenge_date'])!r} not understood; left blank")
+    _add_point(at, PainPoint(line, text[:2000], (v.get("evidence_type") or "")[:60] or None, url,
+                             (v.get("quote") or "")[:1500] or None, said_on, (v.get("angle") or "")[:600] or None), co, warnings)
     if co.challenge is None:
         co.challenge, co.challenge_url, co.challenge_date = text[:2000], url, said_on
 
 
-def _automation(line: int, v: dict, co: Company, warnings: list[str]) -> None:
-    """D-088: an automation the operator suggests for the company, with why it fits that kind of business."""
+def _automation(at: str, line: int, v: dict, co: Company, warnings: list[str]) -> None:
+    """D-088: an automation the operator suggests for the company, with why it fits that kind of business. D-089: a
+    proposed solution or opportunity column counts too; its metric and validation question become part of the hint."""
     text = v.get("automation")
-    if text:
-        _add_point(line, PainPoint(line, text[:2000], angle=(v.get("why_fits") or "")[:600] or None, kind="automation"),
-                   co, warnings)
-    elif v.get("why_fits"):
-        warnings.append(f"line {line}: 'why it fits' needs its automation in the same row; ignored")
+    if not text:
+        if v.get("why_fits"):
+            warnings.append(f"{at}: 'why it fits' needs its automation in the same row; ignored")
+        return
+    hint = [v.get("why_fits"), v.get("metric") and f"measured by {v['metric']}",
+            v.get("question") and f"question to ask: {v['question']}"]
+    url = v.get("source_url") if re.match(r"^https?://", v.get("source_url") or "") else None
+    _add_point(at, PainPoint(line, text[:2000], url=url, angle="; ".join(h for h in hint if h)[:600] or None,
+                             kind="automation"), co, warnings)
 
 
-def _contact(line: int, v: dict, co: Company, warnings: list[str]) -> Contact | None:
+def _contact(at: str, line: int, v: dict, co: Company, warnings: list[str]) -> Contact | None:
     name = v.get("contact_name")
-    rest = [v.get(k) for k in ("title", "linkedin", "email", "phone")]
     if not name:
-        if any(rest):
-            warnings.append(f"line {line}: {co.name}: a contact needs a name; this row's contact was left out")
+        if v.get("linkedin") or v.get("email"):
+            warnings.append(f"{at}: {co.name}: a contact needs a name; this row's contact was left out")
         return None
     if not person_key(name) or len(name) < 3:
-        warnings.append(f"line {line}: {co.name}: {name!r} is not a person's name; contact left out")
-        return None
-    if any(person_key(c.name) == person_key(name) for c in co.contacts):
-        return None                                 # the same person repeated on a pain point row
-    if len(co.contacts) >= MAX_CONTACTS:
-        warnings.append(f"line {line}: {co.name}: more than {MAX_CONTACTS} contacts; {name} was left out")
+        warnings.append(f"{at}: {co.name}: {name!r} is not a person's name; contact left out")
         return None
     linkedin, email = v.get("linkedin"), (v.get("email") or "").lower() or None
     if linkedin and not linkedin_handle(linkedin if "//" in linkedin else f"https://{linkedin}"):
-        warnings.append(f"line {line}: {co.name}: {name}'s LinkedIn {linkedin[:80]!r} is not a profile link "
+        warnings.append(f"{at}: {co.name}: {name}'s LinkedIn {linkedin[:80]!r} is not a profile link "
                         "(linkedin.com/in/...); contact kept without it")
         linkedin = None
     elif linkedin and "//" not in linkedin:
         linkedin = f"https://{linkedin}"
     if email and not EMAIL_RE.match(email):
-        warnings.append(f"line {line}: {co.name}: {name}'s email {email!r} is not an address; contact kept without it")
+        warnings.append(f"{at}: {co.name}: {name}'s email {email!r} is not an address; contact kept without it")
         email = None
-    return Contact(line, name[:80], (v.get("title") or "")[:100] or None, linkedin, email, v.get("phone"))
+    title = (v.get("title") or "")[:100] or None
+    for c in co.contacts:                           # the same person on another row or tab: keep what it adds
+        if person_key(c.name) == person_key(name):
+            c.title, c.linkedin, c.email, c.phone = c.title or title, c.linkedin or linkedin, c.email or email, c.phone or v.get("phone")
+            return None
+    if len(co.contacts) >= MAX_CONTACTS:
+        warnings.append(f"{at}: {co.name}: more than {MAX_CONTACTS} contacts; {name} was left out")
+        return None
+    return Contact(line, name[:80], title, linkedin, email, v.get("phone"))
 
 
 # ---------------------------------------------------------------- writing it
