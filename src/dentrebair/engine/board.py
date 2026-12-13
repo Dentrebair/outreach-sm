@@ -131,6 +131,21 @@ class CompanyStatus:
         return any(s.status == "working" and s.detail.startswith("running") for s in self.steps)
 
     @property
+    def queued_no(self) -> int | None:
+        """D-096: its place in the list while it waits for its batch."""
+        waiting = self.note is not None and self.note.get("released_at") is None and self.company["identity_status"] == "confirmed"
+        return self.note.get("position") if waiting else None
+
+    @property
+    def active(self) -> bool:
+        """D-096: work is queued or running for it now, so the list shows a progress ring instead of Run."""
+        return not self.queued_no and self.current.status == "working"
+
+    @property
+    def percent(self) -> int:
+        return round(100 * self.done_steps / len(self.steps)) if self.steps else 0
+
+    @property
     def done_steps(self) -> int:
         return sum(1 for s in self.steps if s.status == "done")
 
@@ -322,8 +337,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
     flags: list[str] = []
 
     if note is not None and note.get("released_at") is None and co["identity_status"] == "confirmed":
-        screened.detail = (f"waiting its turn: number {note['position']} in your list; it starts once the companies "
-                           "before it have their drafts ready or are left out")
+        screened.detail = f"queued, no. {note['position']}"           # D-096: short; the batch note explains the rule
     elif co["identity_status"] != "confirmed":
         screened.status = "waiting"
         screened.detail = co["identity_note"] or "may be the same business as another company"

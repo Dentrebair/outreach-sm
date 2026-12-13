@@ -678,6 +678,10 @@ without a website is used, with a note that its domain was not checked.
 `linkedin.misses` collects them per contact (contacts with a profile link excluded). The company and draft pages show
 `_ui.miss_warning` and `in_link(..., miss)` draws a crossed-out LinkedIn icon with the reason.
 
+**D-096: the list page.** `CompanyStatus.queued_no`, `.active` and `.percent` drive "Queued, no. N" and the progress
+ring (`_ui.ring`). `GET /engine/campaigns/{id}/progress?ids=...` returns each company's percent and whether work is
+still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. `PER_PAGE` (25) sets the page size.
+
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
 the text are dropped and listed on the check page (`/engine/paste/{campaign}`); nothing is written to companies or

@@ -568,6 +568,20 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .in-link { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-input); color: var(--color-ink-2); }
 .in-link:hover { color: var(--color-ink); background: var(--color-paper-2); }
 .in-link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+/* D-096: the progress ring that stands in for Run while a company is worked on */
+.ring { display: inline-grid; place-items: center; width: var(--control-h); height: var(--control-h); vertical-align: middle; }
+.ring svg { transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 3.5; }
+.ring-track { stroke: var(--color-rule-2); }
+.ring-fill { stroke: var(--color-accent-2); stroke-linecap: round; transition: stroke-dasharray 400ms ease-out; }
+@media (prefers-reduced-motion: no-preference) {
+  .ring svg { animation: ring-turn 2.4s linear infinite; }
+}
+@keyframes ring-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-block: var(--space-md); }
+.no-contact > summary { cursor: pointer; list-style-position: inside; }
+.no-contact > summary h3 { display: inline; }
+.no-contact > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .in-miss, .in-miss:hover { color: var(--color-error); background: none; cursor: help; }
 .in-link .icon { width: 20px; height: 20px; }
 

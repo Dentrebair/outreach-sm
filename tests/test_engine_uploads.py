@@ -586,7 +586,7 @@ def test_a_list_is_worked_on_ten_companies_at_a_time_in_its_order(db, cfg_engine
     assert (b.count, b.current, b.waiting) == (3, 1, 13)
     later = board.statuses(db, cid)[10]
     assert later.company["name"] == "Co11 Fixture" and later.current.name == "Evidence checked"
-    assert "number 11 in your list" in later.current.detail and later.current.status == "todo"
+    assert later.current.detail == "queued, no. 11" and later.queued_no == 11 and later.current.status == "todo"
 
     settle(db, cid, first[:9])
     assert uploads.release_next(db, cfg_engine, cid) == [] and len(screened(db, cid)) == 10   # one still at work

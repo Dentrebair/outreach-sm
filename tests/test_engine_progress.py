@@ -151,7 +151,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     assert st.status == "stopped" and st.retry_task and "Try again" in st.action
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={cid}")
-    assert "3 companies stopped on an error" in page.text and "Select all (3)" in page.text      # D-078: Run, not Try again for 3
+    assert "3 companies stopped on an error" in page.text and "Select all on this page" in page.text      # D-078: Run, not Try again for 3
     assert page.text.count('aria-label="Run: ') == 3
     token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
@@ -186,7 +186,11 @@ def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy, mo
     client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token, "companies": [ids["Alpha Fixture"], ids["Gamma Fixture"]]})
     assert queued() == 3
     page = client.get(f"/engine?campaign={cid}").text                                      # D-081: every row, always
-    assert "Select all (3)" in page and page.count('aria-label="Run: ') == 3 and page.count('name="companies"') == 3
+    assert "Select all on this page" in page and page.count('name="companies"') == 3
+    assert page.count('class="ring"') == 3 and page.count('aria-label="Run: ') == 0             # D-096: a ring while it runs
+    progress = client.get(f"/engine/campaigns/{cid}/progress?ids={ids['Alpha Fixture']},{ids['Beta Fixture']}").json()
+    assert set(progress) == {ids["Alpha Fixture"], ids["Beta Fixture"]}
+    assert progress[ids["Beta Fixture"]]["active"] is True and progress[ids["Beta Fixture"]]["total"] >= 6
 
 
 def test_nothing_to_offer_is_one_line_with_the_checks_folded(db, policy):
@@ -213,3 +217,18 @@ def test_detail_pages_have_a_back_button_and_a_linkedin_icon_by_the_name(db, pol
     page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(f"/engine/companies/{alpha}?campaign={cid}").text
     assert f'<a class="btn secondary back" href="/engine?campaign={cid}">' in page
     assert 'href="https://www.linkedin.com/in/lina-fixture"' in page and 'aria-label="Lina Fixture on LinkedIn"' in page
+
+
+def test_the_list_comes_in_pages_and_a_waiting_company_shows_its_place(db, policy, monkeypatch):
+    """D-096: 25 companies a page, with Previous and Next; a company waiting for its batch reads "Queued, no. N"."""
+    from dentrebair.api import app as web
+    monkeypatch.setattr(web, "PER_PAGE", 2)
+    rows = [f"Fixture {n:02d},fixture-{n:02d}.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,," for n in range(1, 16)]
+    cid = upload(db, EngineConfig.load(), csv_bytes(*rows)).campaign_id
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    first = client.get(f"/engine?campaign={cid}").text
+    assert "Page 1 of 8, companies 1 to 2 of 15" in first and ">Next</a>" in first and ">Previous</a>" not in first
+    assert first.count('name="companies"') == 2 and "Fixture 01" in first and "Fixture 03" not in first
+    last = client.get(f"/engine?campaign={cid}&page=8").text
+    assert "Page 8 of 8, companies 15 to 15 of 15" in last and "Fixture 15" in last and ">Next</a>" not in last
+    assert "Queued, no. 15" in last and "waiting its turn" not in last

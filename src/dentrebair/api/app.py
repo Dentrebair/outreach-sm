@@ -57,6 +57,7 @@ FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "MEETING", "VALIDATED_OPPORTUNITY", "OTHER"})
 HOST_REFUSED = "the operator UI only answers on localhost"
+PER_PAGE = 25                                   # D-096: companies per page on the list page
 ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
                 422: "Check the form"}
 REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, shown on the review page it returns to
@@ -603,7 +604,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.get("/engine", response_class=HTMLResponse)
     def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
-                    user: str = Depends(operator)):
+                    page: int = 1, user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
@@ -626,7 +627,16 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       m=metrics(db, cid) if cid else None, camp=camp,
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
                       just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
+                      page=page, per_page=PER_PAGE,
                       batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
+
+    @app.get("/engine/campaigns/{campaign_id}/progress")
+    def engine_progress(campaign_id: str, ids: str = "", user: str = Depends(operator)):
+        """D-096: how far each company is, for the rings on the list page (polled every 5 seconds while any shows)."""
+        wanted = [uid(i) for i in ids.split(",") if i.strip()][:PER_PAGE]
+        found = board.statuses(runtime().db, uid(campaign_id), company_ids=wanted) if wanted else []
+        return {str(s.company["id"]): {"active": s.active, "percent": s.percent, "done": s.done_steps,
+                                       "total": len(s.steps), "step": s.current.name} for s in found}
 
     def upload_page(request: Request, *, mode: str = "paste", status: int = 200, **ctx):
         cfg = engine_cfg()

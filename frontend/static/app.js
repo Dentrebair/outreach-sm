@@ -74,7 +74,8 @@ document.addEventListener("change", function (e) {
 document.addEventListener("change", function (e) {
   var name = e.target.getAttribute && e.target.getAttribute("data-select-all");
   if (!name || !e.target.form) return;
-  e.target.form.querySelectorAll('input[name="' + name + '"]').forEach(function (b) { b.checked = e.target.checked; });
+  var scope = document.getElementById(e.target.getAttribute("data-select-in") || "") || e.target.form;   // D-096: this page's rows
+  scope.querySelectorAll('input[name="' + name + '"]').forEach(function (b) { b.checked = e.target.checked; });
 });
 
 // D-090: a delete button asks first; Cancel keeps the form from being sent.
@@ -82,3 +83,34 @@ document.addEventListener("click", function (e) {
   var b = e.target.closest && e.target.closest("[data-confirm]");
   if (b && !window.confirm(b.getAttribute("data-confirm"))) e.preventDefault();
 });
+
+// D-096: a company being worked on shows a ring instead of Run. Every 5 seconds the ring fills to the steps done; when a
+// company's work ends (drafts ready, stopped, or waiting for you) the page reloads once to show what to do next.
+(function () {
+  var table = document.querySelector("[data-progress]");
+  if (!table || !window.fetch) return;
+  function tick() {
+    var rings = table.querySelectorAll(".ring[data-company]");
+    if (!rings.length) return;
+    var ids = Array.prototype.map.call(rings, function (r) { return r.getAttribute("data-company"); });
+    fetch(table.getAttribute("data-progress") + "?ids=" + ids.join(","), { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data) return;
+        var ended = false;
+        rings.forEach(function (ring) {
+          var p = data[ring.getAttribute("data-company")];
+          if (!p || !p.active) { ended = true; return; }
+          ring.querySelector(".ring-fill").setAttribute("stroke-dasharray", p.percent + " 100");
+          ring.setAttribute("aria-valuenow", p.percent);
+          ring.setAttribute("title", "Working: " + p.step);
+          var steps = table.querySelector('[data-steps="' + ring.getAttribute("data-company") + '"]');
+          if (steps) steps.textContent = p.done + " of " + p.total + " steps done";
+        });
+        if (ended) window.location.reload();
+        else setTimeout(tick, 5000);
+      })
+      .catch(function () { setTimeout(tick, 15000); });
+  }
+  setTimeout(tick, 5000);
+})();
