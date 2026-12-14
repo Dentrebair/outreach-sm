@@ -895,7 +895,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        linkedin_approval=dr.active_approval(db, str(draft["id"]), "linkedin"),
                        versions=db.all("SELECT * FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft["id"],)),
                        checks=dr.problems(db, engine_cfg(), draft, part="email") if live else [],
-                       warns=dr.warnings(db, engine_cfg(), draft) if live else {"email": [], "linkedin": []},    # D-102
+                       warns=_shown_warnings(dr.warnings(db, engine_cfg(), draft)) if live else {"email": [], "linkedin": []},    # D-102
                        linkedin_checks=dr.problems(db, engine_cfg(), draft, part="linkedin") if draft["status"] != "rejected" else [],
                        recipient_problem=dr.recipient_problem(db, draft))
             ctx.update(engine_send_context(db, draft, opp))
@@ -915,11 +915,12 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                            "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
             if on_linkedin and not draft["recipient"] and email_waits_for_linkedin(db, oid):      # D-063 step 6: approved now, the address is found only if needed
                 ctx.update(recipient_problem=None, recipient_later=True)
+            from dentrebair.engine.linkedin_send import email_wait
             from dentrebair.engine.sending import EngineSender
             from dentrebair.policies.jurisdiction import rule_for
             editing = request.query_params.get("edit")      # D-066: one part's texts open for editing in place
             ctx.update(editing=editing if editing in ("email", "linkedin") and live else None,
-                       email_waits=email_waits_for_linkedin(db, oid), dry_run=EngineSender(runtime(), engine_cfg()).is_dry_run(),
+                       email_waits=email_waits_for_linkedin(db, oid), email_wait=email_wait(db, engine_cfg()), dry_run=EngineSender(runtime(), engine_cfg()).is_dry_run(),
                        country_check=rule_for(opp["country"], runtime().policy) == "review",
                        notice=REVIEW_NOTICES.get(request.query_params.get("done", "")))
         return render(request, "engine_opportunity.html", **ctx)
@@ -1005,6 +1006,10 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         out["outcomes"] = db.all("SELECT * FROM engine_outcomes WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
         out["suggestion"] = next((e["suggested"] for e in reversed(out["events"]) if e["suggested"]), None)
         return out
+
+    def _shown_warnings(w: dict) -> dict:
+        """D-108: the email's word count shows beside it (amber when over), so it is not repeated in the sheet note."""
+        return {**w, "email": [x for x in w["email"] if not re.match(r"body has \d+ words", x)]}
 
     def email_waits_for_linkedin(db, opportunity_id) -> bool:
         """D-063: on the LinkedIn route the email goes only once LinkedIn got no answer in time. D-105: unless the

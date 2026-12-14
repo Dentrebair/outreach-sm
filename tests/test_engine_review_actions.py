@@ -235,12 +235,12 @@ def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, writ
     from tests.test_engine_email_lookup import FakeReachHunt
     w = build(db, policy, written, approve=False)
     client, html, csrf = page(w)
-    points = html.split('id="email-head"', 1)[1].split("</ul>", 1)[0]
-    assert ">Find email</button>" in points and "Words</span>" in points and "Version" not in points
+    points = html.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
+    assert 'aria-label="Find email"' in points and "Words</span>" in points and "Version" not in points
     assert "next mailbox in rotation" not in points and "LinkedIn first; email if no answer" in points
     client.app.state.outreach_deps = lambda: (FakeReachHunt(), w.s)
     r = client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "find_email"}, follow_redirects=False)
     assert r.status_code == 303
     assert db.one("SELECT status FROM engine_email_lookups WHERE opportunity_id=%s", (w.x.oid,))["status"] == "adding"
-    points = client.get(f"/engine/opportunities/{w.x.oid}").text.split('id="email-head"', 1)[1].split("</ul>", 1)[0]
-    assert "Looking for it on ReachHunt" in points and ">Check again</button>" in points and "being added" not in points
+    points = client.get(f"/engine/opportunities/{w.x.oid}").text.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
+    assert "Searching ReachHunt, step" in points and 'aria-label="Check again"' in points and "being added" not in points

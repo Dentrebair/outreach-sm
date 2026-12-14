@@ -197,8 +197,8 @@ def test_the_review_page_shows_the_buyers_channel(db, policy, chosen):
     run_checks(db, chosen.rt.cfg, rh)
     assert check_for(db, chosen.oid)["route"] == "linkedin"
     page = TestClient(create_app(w.rt)).get(f"/engine/opportunities/{chosen.oid}").text
-    assert '<span class="point-label">Channel</span> LinkedIn first; email if no answer' in page
-    assert "No address yet" in page and ">Find email</button>" in page   # L3: looked for only if needed, or on request (D-067)
+    assert 'title="LinkedIn first; email if no answer">' in page and 'Channel</span></dt>' in page     # D-108: icon rows
+    assert "No address yet" in page and 'aria-label="Find email"' in page   # L3: looked for only if needed, or on request (D-067)
     assert "LinkedIn: LinkedIn first, then email if no answer in time. Active on LinkedIn and confirmed by full name (1,000 credits)" in page
 
 

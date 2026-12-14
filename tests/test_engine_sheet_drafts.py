@@ -106,7 +106,7 @@ def test_the_draft_page_says_it_is_the_sheets_text_and_the_list_links_to_it(db, 
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine/opportunities/{opp['id']}").text
     assert "page-split" not in page and "<h1>" in page                                  # a page of its own (D-104)
-    assert "From your sheet, word for word." in page and "None of these stop Send." in page
+    assert "From your sheet, word for word." in page and "none of these stop Send" in page
     assert "Hi Lina," in page and "Text, claims and verdict checks pass." not in page
     home = client.get(f"/engine?campaign={res.campaign_id}").text
     assert f'href="/engine/opportunities/{opp["id"]}"' in home and "Open drafts" in home and "page-split" not in home

@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import state, crumbs, in_link, miss_warning %}{% block title %}{{ opp.title }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, crumbs, in_link, miss_warning, stage %}{% block title %}{{ opp.title }}{% endblock %}
 {# D-100: how many more can go today, beside each section's head #}
 {% macro left_today(l, what, zero) %}{% if l.cap == 0 %}<span class="part-limit out">{{ zero }}</span>{% elif l.reached %}<span class="part-limit out">Limit reached for today: {{ l.used }} of {{ l.cap }} {{ what }}s went</span>{% else %}<span class="part-limit">{{ l.left }} of {{ l.cap }} {{ what }}s left today</span>{% endif %}{% endmacro %}
 {% block content %}
@@ -31,8 +31,22 @@
   <button class="icon-btn{{ ' icon-btn-sm' if small }}" aria-label="Regenerate the {{ label }}" title="Regenerate the {{ label }} with the model">{{ icon('regenerate') }}</button></form>{% endmacro %}
 {% macro send_icon(label, why_not) %}<button type="{{ 'button' if why_not else 'submit' }}" class="icon-btn send"{% if why_not %} aria-disabled="true" disabled{% endif %} aria-label="{{ label }}" title="{{ why_not or label }}">{{ icon('send') }}</button>{% endmacro %}
 {# D-102: a text taken word for word from the operator's sheet; its checks are advice, not a block #}
-{% macro from_sheet(items) %}<div class="callout{{ ' warn' if items }}"><p><b>From your sheet, word for word.</b>{% if items %} Worth a look before you send. None of these stop Send.{% endif %}</p>
-{% if items %}<ul class="points">{% for c in items %}<li>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}</div>{% endmacro %}
+{% macro from_sheet(items) %}<div class="sheet-flag{{ ' warn' if items }}">{{ icon('sheet') }}<div><p><b>From your sheet, word for word.</b>{% if items %} Worth a look, none of these stop Send:{% endif %}</p>
+{% if items %}<ul class="points tight">{% for c in items %}<li>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}</div></div>{% endmacro %}
+{# D-108: one fact per row, an icon in place of its label (the label stays for screen readers and as the tooltip) #}
+{% macro fact(name, label) %}<div class="fact"><dt class="fact-icon" title="{{ label }}">{{ icon(name) }}<span class="visually-hidden">{{ label }}</span></dt>{{ caller() }}</div>{% endmacro %}
+{% macro tiny(action, name, label) %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="inline-action">{{ hidden(action) }}<button class="icon-btn icon-btn-sm" aria-label="{{ label }}" title="{{ label }}">{{ icon(name) }}</button></form>{% endmacro %}
+{# the buyer's channel as a pill: (stage, short label); the full sentence is its tooltip #}
+{% set channel_pill = {'queued': ('working', 'Checking LinkedIn'), 'adding': ('working', 'Adding on ReachHunt'),
+  'email_only': ('todo', 'Email only'), 'failed': ('todo', 'Email only'), 'planned': ('waiting', 'LinkedIn first'),
+  'inviting': ('waiting', 'LinkedIn first'), 'invited': ('waiting', 'LinkedIn first'), 'accepted': ('waiting', 'LinkedIn first'),
+  'messaged': ('waiting', 'LinkedIn first'), 'replied': ('done', 'Replied on LinkedIn'), 'emailing': ('working', 'Email going'),
+  'emailed': ('done', 'Emailed'), 'no_address': ('stopped', 'No address found'), 'withdrawn': ('stopped', 'Stopped')} %}
+{% set li_pill = {'queued': ('working', 'Checking LinkedIn'), 'adding': ('working', 'Adding on ReachHunt'), 'planned': ('todo', 'Not sent yet'),
+  'inviting': ('working', 'ReachHunt sending the request'), 'invited': ('waiting', 'Request sent'), 'accepted': ('done', 'Accepted'),
+  'messaged': ('waiting', 'First message sent'), 'replied': ('done', 'Replied'), 'emailing': ('working', 'No answer, email going'),
+  'emailed': ('done', 'No answer, emailed'), 'no_address': ('stopped', 'No answer, no address'), 'withdrawn': ('stopped', 'Stopped'),
+  'email_only': ('todo', 'Email only'), 'failed': ('todo', 'Email only')} %}
 {# D-066: one action rail per part, beside its text and following the scroll. Send is the approval of the version on
    screen. Edit opens the texts in place. Reject asks for a reason. The caller supplies the send control. #}
 {% macro rail(part, anchor, label, can_edit, can_regenerate, can_reject) %}
@@ -66,22 +80,26 @@
   {% if not li_locked %}{{ left_today(limits.linkedin_requests, 'connection request', 'The daily limit for connection requests is 0') }}{% endif %}
   <span class="badge {{ 'b-warn' if li_handing else 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Waiting for ReachHunt' if li_handing else 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
 </div>
-<ul class="points">
-  <li><span class="point-label">To</span> {{ linkedin.full_name }} on LinkedIn{% if linkedin.profile_url %}, <a href="{{ linkedin.profile_url }}" rel="noopener" target="_blank">profile</a>{% endif %}</li>
-  <li><span class="point-label">Status</span> {{ linkedin_state[linkedin.state]|first_upper }}</li>
-  {% if linkedin.waiting_for %}<li><span class="point-label">Waiting for</span> {% if linkedin.state == 'invited' and linkedin.accept_due_at %}Acceptance until {{ linkedin.accept_due_at|when }}, then the email{% elif linkedin.state == 'messaged' and linkedin.reply_due_at %}A reply until {{ linkedin.reply_due_at|when }}, then the email{% else %}{{ linkedin.waiting_for|first_upper }}{% endif %}</li>{% endif %}
-  {% if linkedin.invited_at %}<li><span class="point-label">Request sent</span> {{ (linkedin.invited_at|when) }}</li>{% endif %}
-  {% if linkedin.accepted_at %}<li><span class="point-label">Accepted</span> {{ (linkedin.accepted_at|when) }} (when the app saw it)</li>{% endif %}
-  {% if linkedin.messaged_at %}<li><span class="point-label">First message</span> {{ (linkedin.messaged_at|when) }}</li>{% endif %}
-  {% if linkedin.replied_at %}<li><span class="point-label">Reply</span> {{ (linkedin.replied_at|when) }}</li>{% endif %}
-  {% if linkedin.emailed_at %}<li><span class="point-label">Email sent</span> {{ (linkedin.emailed_at|when) }}</li>{% endif %}
-</ul>
+<dl class="facts">
+  {% call fact('person', 'To') %}<dd>{{ linkedin.full_name }}</dd>{% if linkedin.profile_url %}<dd>{{ in_link(linkedin.profile_url, linkedin.full_name) }}</dd>{% endif %}{% endcall %}
+  {% call fact('linkedin', 'Status') %}{% set p = li_pill.get(linkedin.state, ('todo', linkedin.state)) %}<dd>{{ stage(p[0], p[1], linkedin_state[linkedin.state]|first_upper) }}</dd>
+  {% if linkedin.waiting_for %}<dd class="muted">{% if linkedin.state == 'invited' and linkedin.accept_due_at %}acceptance until {{ linkedin.accept_due_at|when }}{% elif linkedin.state == 'messaged' and linkedin.reply_due_at %}a reply until {{ linkedin.reply_due_at|when }}{% else %}{{ linkedin.waiting_for }}{% endif %}</dd>{% endif %}{% endcall %}
+  {% if linkedin.invited_at %}{% call fact('clock', 'History') %}<dd class="events">
+    <span class="event" title="Connection request sent">{{ icon('send') }}{{ linkedin.invited_at|when }}</span>
+    {% if linkedin.accepted_at %}<span class="event" title="Accepted (when the app saw it)">{{ icon('approve') }}{{ linkedin.accepted_at|when }}</span>{% endif %}
+    {% if linkedin.messaged_at %}<span class="event" title="First message sent">{{ icon('words') }}{{ linkedin.messaged_at|when }}</span>{% endif %}
+    {% if linkedin.replied_at %}<span class="event event-good" title="They replied">{{ icon('person') }}{{ linkedin.replied_at|when }}</span>{% endif %}
+    {% if linkedin.emailed_at %}<span class="event" title="Email sent">{{ icon('mail') }}{{ linkedin.emailed_at|when }}</span>{% endif %}
+  </dd>{% endcall %}{% endif %}
+</dl>
+{% set wait_h = '%g'|format(email_wait) if email_wait else none %}
+<details class="fold-inline how"><summary>How LinkedIn and the email work together</summary>
 <ul class="points points-quiet">
-  <li>Send puts the connection request out with the note.</li>
-  <li>Accepted within {{ linkedin_cfg.send.accept_wait_hours|round(1)|replace('.0','') }} hours: the first message goes as soon as the app sees it.</li>
-  <li>Not accepted within {{ linkedin_cfg.send.accept_wait_hours|round(1)|replace('.0','') }} hours, or no reply within {{ linkedin_cfg.send.reply_wait_hours|round(1)|replace('.0','') }} hours of the first message: the email below goes, if you pressed its Send.</li>
+  <li>Send puts the connection request out with the note. Accepted: the first message goes as soon as the app sees it.</li>
+  {% if wait_h %}<li>Not accepted within {{ wait_h }} {{ 'hour' if wait_h == '1' else 'hours' }}, or no reply within {{ wait_h }} {{ 'hour' if wait_h == '1' else 'hours' }} of the first message: the email below goes, if you pressed its Send.</li>
+  {% else %}<li>Send now is chosen on the controls page: the email below goes when you press its Send, without waiting for LinkedIn.</li>{% endif %}
   <li>A reply on LinkedIn stops the email.</li>
-</ul>
+</ul></details>
 {% if draft.linkedin_rejected_reason %}<p class="callout bad">You rejected these texts: {{ (draft.linkedin_rejected_reason)|prose }}. Regenerate or edit them, then send.</p>{% endif %}
 {% if linkedin_checks %}<ul class="points points-bad">{% for c in linkedin_checks %}<li><span class="visually-hidden">Fails: </span>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}
 {% if draft.sheet_linkedin and li_open and not li_locked %}{{ from_sheet(warns.linkedin) }}{% endif %}
@@ -119,23 +137,28 @@
   {% if draft.status != 'sent' %}{{ left_today(limits.emails, 'email', 'No active mailbox, so no email can go') }}{% endif %}
   <span class="badge {{ 'b-ok' if draft.status in ('approved', 'sent') else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
 </div>
-<ul class="points">
-  {% set lk = lookups.get(draft.contact_id|string) %}{% set lk_open = lk and lk.status in ('queued', 'adding', 'finding') %}
-  {% set lk_email = lk.email if lk and lk.status == 'found' else none %}
-  {% set role = buyer.role if buyer and buyer.id|string == draft.contact_id|string else none %}
-  <li><span class="point-label">To</span>
-  {% if draft.recipient or lk_email %}{% if (draft.recipient or lk_email) == lk_email and lk.email_status == 'VALID' %}<span class="dot-ok" aria-hidden="true"></span><span class="visually-hidden">Found and rated valid: </span>{% endif %}{{ draft.recipient or lk_email }}{% if role %}<span class="muted">, {{ role }}</span>{% endif %}
-  {% if not draft.recipient %}<span class="sub">{% if lk.email_status != 'VALID' %}Rated {{ (lk.email_status or 'unknown')|lower|replace('_', ' ') }}, so not used. Edit the email to use it anyway.{% elif 'not on the company' in (lk.detail or '') %}Not on the company's own domain, so not used.{% else %}Used if LinkedIn gets no answer.{% endif %}</span>{% endif %}
-  {% else %}<span class="muted">{{ 'Looking for it on ReachHunt' if lk_open else 'No address found' if lk else 'No address yet' }}</span>
-  {% if lk %}<span class="sub">{% if lk_open %}Step {{ {'queued': 1, 'adding': 2, 'finding': 3}[lk.status] }} of 3: {{ {'queued': 'finding them on LinkedIn', 'adding': 'adding them on ReachHunt', 'finding': 'ReachHunt is searching for the email'}[lk.status] }}. Last checked {{ lk.updated_at|when }}. It checks again every {{ linkedin_cfg.send.poll_minutes }} minutes.{% elif lk.detail %}{{ lk.detail|first_upper }}.{% endif %}</span>{% endif %}{% endif %}
-  {% if open and not draft.recipient and not (lk_email and lk.email_status == 'VALID') %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="inline-action">{{ hidden('find_email') }}<button class="secondary">{{ 'Check again' if lk_open else 'Find email' }}</button></form>{% endif %}</li>
-  {% if linkedin %}<li><span class="point-label">Channel</span> {{ email_channel.get(linkedin.state) or linkedin_state[linkedin.state]|first_upper }}{% if linkedin.reason and linkedin.route == 'email' and not misses.get(draft.contact_id|string) %}<span class="sub">{{ linkedin.reason|first_upper }}</span>{% endif %}
-  {% if linkedin.state in ('queued', 'adding') %}<span class="sub">Step {{ 1 if linkedin.state == 'queued' else 2 }} of 2: {{ 'finding them on LinkedIn' if linkedin.state == 'queued' else 'found and active, adding them on ReachHunt' }}. Last checked {{ linkedin.updated_at|when }}. It checks again every {{ linkedin_cfg.send.poll_minutes }} minutes.</span>
-  {% if open %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="inline-action">{{ hidden('check_linkedin') }}<button class="secondary">Check now</button></form>{% endif %}{% endif %}</li>{% endif %}
-  {% if email_from %}<li><span class="point-label">From</span> {{ email_from }}</li>{% endif %}
-  <li><span class="point-label">Words</span> {{ words }} of {{ max_words }}</li>
-  {% if dry_run and open %}<li><span class="point-label">Sending</span> Live sending is off: Send records a dry run and nothing leaves.</li>{% endif %}
-</ul>
+{% set lk = lookups.get(draft.contact_id|string) %}{% set lk_open = lk and lk.status in ('queued', 'adding', 'finding') %}
+{% set lk_email = lk.email if lk and lk.status == 'found' else none %}
+{% set role = buyer.role if buyer and buyer.id|string == draft.contact_id|string else none %}
+{% set addr = draft.recipient or lk_email %}{% set rated_ok = lk_email and addr == lk_email and lk.email_status == 'VALID' %}
+<dl class="facts">
+  {% call fact('person', 'To') %}
+  {% if addr %}<dd>{% if rated_ok %}<span class="ok-mark" title="Found and rated valid">{{ icon('approve') }}<span class="visually-hidden">Found and rated valid: </span></span>{% endif %}{{ addr }}</dd>{% if role %}<dd class="muted">{{ role }}</dd>{% endif %}
+  {% elif lk_open %}<dd>{{ stage('working', 'Searching ReachHunt, step ' ~ {'queued': 1, 'adding': 2, 'finding': 3}[lk.status] ~ ' of 3', {'queued': 'Finding them on LinkedIn', 'adding': 'Adding them on ReachHunt', 'finding': 'ReachHunt is searching for the email'}[lk.status] ~ '. It checks again every ' ~ linkedin_cfg.send.poll_minutes ~ ' minutes.') }}</dd><dd class="muted">checked {{ lk.updated_at|when }}</dd>
+  {% else %}<dd class="muted">{{ 'No address found' if lk else 'No address yet' }}</dd>{% endif %}
+  {% if open and not draft.recipient and not rated_ok %}<dd>{{ tiny('find_email', 'regenerate' if lk_open else 'search', 'Check again' if lk_open else 'Find email') }}</dd>{% endif %}
+  {% if addr and not draft.recipient %}<dd class="sub">{% if lk.email_status != 'VALID' %}Rated {{ (lk.email_status or 'unknown')|lower|replace('_', ' ') }}, so not used. Edit the email to use it anyway.{% elif 'not on the company' in (lk.detail or '') %}Not on the company's own domain, so not used.{% elif email_waits %}Used if LinkedIn gets no answer.{% endif %}</dd>
+  {% elif lk and not lk_open and not addr and lk.detail %}<dd class="sub">{{ lk.detail|first_upper }}.</dd>{% endif %}
+  {% endcall %}
+  {% if linkedin %}{% call fact('linkedin', 'Channel') %}{% set p = channel_pill.get(linkedin.state, ('todo', linkedin.state)) %}
+  <dd>{{ stage(p[0], p[1], email_channel.get(linkedin.state) or linkedin_state[linkedin.state]|first_upper) }}</dd>
+  {% if linkedin.state in ('queued', 'adding') %}<dd class="muted">checked {{ linkedin.updated_at|when }}</dd>{% if open %}<dd>{{ tiny('check_linkedin', 'regenerate', 'Check LinkedIn now') }}</dd>{% endif %}{% endif %}
+  {% if linkedin.reason and linkedin.route == 'email' and not misses.get(draft.contact_id|string) %}<dd class="sub">{{ linkedin.reason|first_upper }}</dd>{% endif %}
+  {% endcall %}{% endif %}
+  {% if email_from %}{% call fact('mail', 'From') %}<dd>{{ email_from }}</dd>{% endcall %}{% endif %}
+  {% call fact('words', 'Words') %}<dd class="{{ 'words-over' if words > max_words }}">{{ words }} of {{ max_words }} words{% if words > max_words %}<span class="visually-hidden">, over the limit</span>{% endif %}</dd>{% endcall %}
+  {% if dry_run and open %}{% call fact('pause', 'Sending') %}<dd class="muted">Live sending is off: Send records a dry run and nothing leaves.</dd>{% endcall %}{% endif %}
+</dl>
 {% if draft.email_rejected_reason %}<p class="callout bad">You rejected this email: {{ (draft.email_rejected_reason)|prose }}. Regenerate or edit it, then send.</p>{% endif %}
 {% set to_problem = recipient_problem if draft.recipient and draft.status != 'rejected' else None %}
 {% if checks or to_problem or (image_problem and open) %}
