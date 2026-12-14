@@ -290,9 +290,9 @@ mailbox, no emergency stop):
   containing `{` or `}` wait (ReachHunt spin syntax). Once the request has gone, the note and message are locked (an
   edit or regenerate is refused); rejecting the LinkedIn DM before the message goes deletes the campaign and starts
   the email path.
-  At most `engine.linkedin.send.max_requests_per_day` (25, D-104) a day, at any hour (D-080);
+  At most `engine.linkedin.send.max_requests_per_day` (25, D-104) a day, at any hour (D-080): the campaign's daily window is the 10 hours from the moment it starts (D-109);
 - accepted at any time before `accept_wait_hours` (24, D-104) from the request: ReachHunt sends the approved first message on
-  acceptance, at any hour (operator, 2026-12-11); the app only watches the conversation for that message and never
+  acceptance, within the campaign's daily 10-hour window (D-109); the app only watches the conversation for that message and never
   sends it itself, so it cannot go twice. A late acceptance still gets the message from ReachHunt;
 - a reply on LinkedIn ends the email path. D-104: no ReachHunt email search runs for a LinkedIn-route buyer before
   the email path starts (finding an address is free once they are connected, paid before), and ReachHunt never looks

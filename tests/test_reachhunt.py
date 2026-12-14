@@ -318,8 +318,10 @@ def test_connect_campaign_is_written_in_the_workflow_format_for_one_lead():
     assert seen[-1][1] == "/api/v1/conversations/urn%3Ali%3A1%3A2/messages" and seen[-1][2] == {"accountId": "acct", "text": "Thanks"}
 
 
-def test_send_any_time_opens_every_day_all_day_and_keeps_the_limits():
-    """D-084: ReachHunt's default schedule (Mon-Fri 9-18) held a Sunday request until Monday (seen 2026-12-13)."""
+def test_send_any_time_opens_every_day_from_now_for_10_hours_and_keeps_the_limits():
+    """D-084: ReachHunt's default schedule (Mon-Fri 9-18) held a Sunday request until Monday (seen 2026-12-13).
+    D-109: ReachHunt refuses more than 10 hours a day, so the window is the 10 hours from the current hour."""
+    import datetime as _dt
     import json as _json
     limits = {"perHour": 10, "dailyPerAccount": 20, "leadGapMinutes": 10, "timezone": "UTC", "timezoneByLead": True,
               "schedule": [{"day": d, "enabled": 0 < d < 6, "startHour": 9, "endHour": 18} for d in range(7)]}
@@ -328,9 +330,12 @@ def test_send_any_time_opens_every_day_all_day_and_keeps_the_limits():
     def handler(req):
         seen.append((req.method, req.url.raw_path.decode(), _json.loads(req.content or b"{}")))
         return ok({"campaign": {"id": "c1", "send": limits}})
-    client(handler).send_any_time("c1")
+    client(handler).send_any_time("c1", "Asia/Kolkata", _dt.datetime(2026, 12, 14, 3, 0, tzinfo=_dt.timezone.utc))   # 08:30 there
     method, path, body = seen[-1]
     assert (method, path) == ("PATCH", "/api/v1/campaigns/c1")
-    assert body["send"]["schedule"] == [{"day": d, "enabled": True, "startHour": 0, "endHour": 24} for d in range(7)]
+    assert body["send"]["schedule"] == [{"day": d, "enabled": True, "startHour": 8, "endHour": 18} for d in range(7)]
+    assert (body["send"]["timezone"], body["send"]["timezoneByLead"]) == ("Asia/Kolkata", False)
+    client(handler).send_any_time("c1", "Asia/Kolkata", _dt.datetime(2026, 12, 14, 17, 0, tzinfo=_dt.timezone.utc))  # 22:30
+    assert {(e["startHour"], e["endHour"]) for e in seen[-1][2]["send"]["schedule"]} == {(14, 24)}
     assert {k: body["send"][k] for k in ("perHour", "dailyPerAccount", "leadGapMinutes")} == {"perHour": 10, "dailyPerAccount": 20,
                                                                                             "leadGapMinutes": 10}

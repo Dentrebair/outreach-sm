@@ -242,7 +242,8 @@ def _planned(x: Ctx, row: dict) -> None:
         return _to_email(x, row, "ReachHunt did not create the campaign")
     _set(x.db, str(row["id"]), rh_campaign_id=cid)
     row["rh_campaign_id"] = cid
-    client.send_any_time(cid)                        # D-084: not only Mon-Fri 9:00-18:00
+    tz = x.sender.rt.settings.sending_timezone if hasattr(x.sender, "rt") else "UTC"
+    client.send_any_time(cid, tz, x.now)            # D-084, D-109: every day, a 10-hour window from now
     list_id = x.rh.lists.get("enrich")
     problem = campaign_problem(client.campaign(cid), note, list_id, str(row["lead_id"]), message)
     if problem:

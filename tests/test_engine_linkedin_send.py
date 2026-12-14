@@ -66,7 +66,7 @@ class CampaignClient(ActivityClient):
     def campaign(self, cid):
         return self.campaigns[cid]
 
-    def send_any_time(self, cid):
+    def send_any_time(self, cid, timezone="UTC", now=None):
         self.calls.append(("send_any_time", cid))
 
     def start_campaign(self, cid):
