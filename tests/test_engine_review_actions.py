@@ -145,6 +145,24 @@ def test_the_email_send_on_the_linkedin_route_approves_it_for_later(db, policy, 
     assert 'title="Sent: it goes on its own if LinkedIn gets no answer"' in after
 
 
+def test_send_now_on_the_controls_page_sends_the_email_at_once_on_the_linkedin_route(db, policy, written):
+    """D-105: with Send now chosen, the email does not wait for LinkedIn; it asks for an address if there is none."""
+    w = build(db, policy, written, live=False, approve=False)
+    client, html, csrf = page(w)
+    ctl = client.get("/mailboxes").text
+    assert "Email after a LinkedIn request" in ctl and 'value="24" class="" aria-pressed="true"' in ctl
+    assert client.post("/controls", data={"csrf": csrf, "action": "email_wait", "hours": "7"}).status_code == 422
+    r = client.post("/controls", data={"csrf": csrf, "action": "email_wait", "hours": "0"}, follow_redirects=False)
+    assert r.status_code == 303 and 'value="0" class="" aria-pressed="true"' in client.get("/mailboxes").text
+    html = client.get(f"/engine/opportunities/{w.x.oid}").text
+    assert "when LinkedIn gets no answer" not in html and 'name="email" required' in html
+    r = client.post(f"/engine/drafts/{w.x.did}/send", follow_redirects=False,
+                    data={"csrf": csrf, "seen": seen_of(html), "email": f"sara.haddad@{DOMAIN}"})
+    assert r.status_code == 303 and "email_queued" not in r.headers["location"], r.text[:300]
+    assert [o["status"] for o in db.all("SELECT status FROM outbox WHERE engine_draft_id=%s", (w.x.did,))] == ["DRY_RUN_RECORDED"]
+    assert li(db, w.x.oid)["route"] == "linkedin"                     # LinkedIn carries on
+
+
 def test_the_email_send_asks_for_a_missing_recipient_first(db, policy, written):
     w = build(db, policy, written, live=False, approve=False)
     db.run("UPDATE engine_linkedin_outreach SET route='email', state='emailing' WHERE opportunity_id=%s", (w.x.oid,))

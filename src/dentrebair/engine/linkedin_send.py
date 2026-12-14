@@ -83,6 +83,25 @@ class Ctx:
         self.live, self.why_not = live, why_not
 
 
+EMAIL_WAIT_KEY = "email_after_linkedin"
+EMAIL_WAIT_CHOICES = (0, 1, 4, 24)          # hours; 0: the email goes when you press Send (D-105)
+
+
+def email_wait(db: Database, cfg: Any) -> float:
+    """D-105: how long the email waits on LinkedIn, chosen on the controls page. 0 means no wait: Send sends the email
+    at once while LinkedIn carries on. Not chosen yet: the configured wait."""
+    row = db.one("SELECT value FROM system_controls WHERE key=%s", (EMAIL_WAIT_KEY,))
+    hours = ((row or {}).get("value") or {}).get("hours")
+    return float(hours) if hours in EMAIL_WAIT_CHOICES else float(cfg.linkedin.send.accept_wait_hours)
+
+
+def _hours(x: "Ctx", kind: str) -> float:
+    """The wait for acceptance ('accept') or for a reply ('reply'). With Send now the email does not wait, and LinkedIn
+    is watched for the configured time, after which an email that was not sent yet goes the usual way."""
+    chosen = email_wait(x.db, x.cfg)
+    return chosen if chosen else float(getattr(x.cfg.linkedin.send, f"{kind}_wait_hours"))
+
+
 def live_permitted(sender: Any) -> tuple[bool, str]:
     """The same gate as a live email: live sending on, controls attested, no emergency stop."""
     if sender.rt.repo.emergency_stopped():
@@ -296,7 +315,7 @@ def _inviting(x: Ctx, row: dict) -> None:
         return _to_email(x, row, f"ReachHunt could not send the request: {t.get('error') or 'failed'}")
     invited = _when(t.get("invitedAt")) if t else None
     if invited:
-        due = invited + dt.timedelta(hours=x.cfg.linkedin.send.accept_wait_hours)
+        due = invited + dt.timedelta(hours=_hours(x, "accept"))
         _move(x, row, "invited", "ReachHunt sent the connection request", invited_at=invited, accept_due_at=due,
               invite_state=t.get("inviteState"), conversation_id=t.get("conversationId") or None,
               waiting_for=f"acceptance until {due:%Y-%m-%d %H:%M} UTC; then the email")
@@ -339,8 +358,13 @@ def _invited(x: Ctx, row: dict, *, target: dict | None = None) -> None:
               conversation_id=t.get("conversationId") or row.get("conversation_id"),
               waiting_for="sending the approved first message")
         return _accepted(x, row)
+    hours = _hours(x, "accept")                     # D-105: a changed choice applies to requests already sent
+    due = row["invited_at"] + dt.timedelta(hours=hours) if row.get("invited_at") else row["accept_due_at"]
+    if due != row["accept_due_at"]:
+        _set(x.db, str(row["id"]), accept_due_at=due)
+        row["accept_due_at"] = due
     if x.now >= row["accept_due_at"]:
-        return _to_email(x, row, f"not accepted within {x.cfg.linkedin.send.accept_wait_hours:g} hours")
+        return _to_email(x, row, f"not accepted within {hours:g} hours")
     _wait(x, row, f"acceptance until {row['accept_due_at']:%Y-%m-%d %H:%M} UTC; then the email")
 
 
@@ -390,7 +414,7 @@ def _accepted(x: Ctx, row: dict) -> None:
 
 
 def _messaged_now(x: Ctx, row: dict, conv: str, message_id: str, when: dt.datetime) -> None:
-    due = when + dt.timedelta(hours=x.cfg.linkedin.send.reply_wait_hours)
+    due = when + dt.timedelta(hours=_hours(x, "reply"))
     _move(x, row, "messaged", "the approved first message was sent", conversation_id=conv, message_id=message_id or None,
           messaged_at=when, reply_due_at=due, waiting_for=f"a reply until {due:%Y-%m-%d %H:%M} UTC; then the email")
     x.stats["messaged"] += 1
@@ -403,8 +427,13 @@ def _messaged(x: Ctx, row: dict) -> None:
               replied_at=_when(reply.get("createdAt")) or x.now)
         x.stats["replied"] += 1
         return
+    hours = _hours(x, "reply")
+    due = row["messaged_at"] + dt.timedelta(hours=hours) if row.get("messaged_at") else row["reply_due_at"]
+    if due != row["reply_due_at"]:
+        _set(x.db, str(row["id"]), reply_due_at=due)
+        row["reply_due_at"] = due
     if x.now >= row["reply_due_at"]:
-        return _to_email(x, row, f"no reply within {x.cfg.linkedin.send.reply_wait_hours:g} hours of the first message")
+        return _to_email(x, row, f"no reply within {hours:g} hours of the first message")
     _wait(x, row, f"a reply until {row['reply_due_at']:%Y-%m-%d %H:%M} UTC; then the email")
 
 

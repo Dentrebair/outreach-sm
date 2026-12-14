@@ -300,6 +300,9 @@ mailbox, no emergency stop):
 - no acceptance, or no reply within `reply_wait_hours` (24, D-104) of the first message: the address (the draft's own,
   else Reacher again through `retry_pending`, else a ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, as soon
   as it is due, at any hour and any day (D-071). No address found: `no_address`.
+- D-105: the wait is chosen on Mailboxes & sending controls (Send now, 1, 4 or 24 hours; stored as the
+  `email_after_linkedin` control; unset means the configured hours). With Send now, Send on the email sends it at once
+  and LinkedIn carries on beside it; with hours, both waits above use the chosen hours, also for requests already sent.
 `dentrebair engine linkedin --send` runs one step; `--loop` repeats the checks, lookups and sends every
 `engine.linkedin.send.poll_minutes` (2, D-080); the worker in the web service does the same every run, so an acceptance
 or a due email is acted on within about 2 minutes. These runs read ReachHunt's stored copy of LinkedIn, so they add no

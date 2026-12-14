@@ -429,6 +429,8 @@ label { display: inline-block; margin-bottom: var(--space-2xs); }
 .tile-value { font: 400 var(--text-xl)/1.1 var(--font-outlier); font-variant-numeric: tabular-nums; color: var(--color-ink); }
 .tile-row { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--control-h); }
 .tiles-note { margin-top: var(--space-sm); }
+.tile-full { grid-column: 1 / -1; }
+.seg { flex-wrap: wrap; gap: var(--space-xs); }
 .tiles-note .points { margin-top: var(--space-xs); }
 .switch { position: relative; width: 3.25rem; min-width: 3.25rem; min-height: 1.75rem; height: 1.75rem; padding: 0; border-radius: 999px;
   background: var(--color-rule-2); border: 1px solid var(--color-rule-2); }

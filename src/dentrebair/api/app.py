@@ -107,7 +107,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                                              "not_found": "no address found", "failed": "gave up"}
     templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
         "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
-        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 24 hours",
+        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in time",
         "inviting": "LinkedIn: waiting for ReachHunt to send the connection request", "invited": "LinkedIn: connection request sent",
         "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
         "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
@@ -913,7 +913,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        linkedin_pending=on_linkedin and db.one(
                            "SELECT 1 AS x FROM engine_research_tasks WHERE kind=%s AND scope->>'draft_id'=%s "
                            "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
-            if on_linkedin and not draft["recipient"]:      # D-063 step 6: approved now, the address is found only if needed
+            if on_linkedin and not draft["recipient"] and email_waits_for_linkedin(db, oid):      # D-063 step 6: approved now, the address is found only if needed
                 ctx.update(recipient_problem=None, recipient_later=True)
             from dentrebair.engine.sending import EngineSender
             from dentrebair.policies.jurisdiction import rule_for
@@ -1007,8 +1007,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return out
 
     def email_waits_for_linkedin(db, opportunity_id) -> bool:
-        """D-063: on the LinkedIn route the email goes only once LinkedIn got no answer in time."""
-        from dentrebair.engine.linkedin_send import BEFORE_EMAIL
+        """D-063: on the LinkedIn route the email goes only once LinkedIn got no answer in time. D-105: unless the
+        controls page says Send now."""
+        from dentrebair.engine.linkedin_send import BEFORE_EMAIL, email_wait
+        if email_wait(db, engine_cfg()) == 0:
+            return False
         li = db.one("SELECT route, state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (opportunity_id,))
         return li is not None and li["route"] == "linkedin" and li["state"] in BEFORE_EMAIL
 
@@ -1320,6 +1323,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     # ------------------------------------------------------------------ mailboxes & controls
     @app.get("/mailboxes", response_class=HTMLResponse)
     def mailboxes(request: Request, user: str = Depends(operator)):
+        from dentrebair.engine.linkedin_send import EMAIL_WAIT_CHOICES, email_wait
         r = runtime()
         mbx.sync_mailboxes(r)
         day = mbx.sending_day(r.settings.sending_timezone)
@@ -1328,6 +1332,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return render(request, "mailboxes.html", rows=rows, day=day, global_limit=r.settings.daily_global_email_limit,
                       global_live=sum(live.values()),
                       auto=r.repo.get_control("auto_send_activation"),
+                      email_wait=email_wait(r.db, engine_cfg()), email_wait_choices=EMAIL_WAIT_CHOICES,
                       suppressions=r.db.all("SELECT * FROM suppressions ORDER BY created_at DESC LIMIT 100"))
 
     @app.post("/mailboxes/{mid}/action", dependencies=[Depends(csrf)])
@@ -1348,7 +1353,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return back("/mailboxes")
 
     @app.post("/controls", dependencies=[Depends(csrf)])
-    def controls(action: str = Form(...), next: str = Form("/mailboxes"), user: str = Depends(operator)):
+    def controls(action: str = Form(...), next: str = Form("/mailboxes"), hours: str = Form(""), user: str = Depends(operator)):
         r = runtime()
         if action == "emergency_stop":
             r.repo.set_control("emergency_stop", {"active": True}, user)
@@ -1366,6 +1371,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 for c in r.db.all("SELECT DISTINCT campaign_id FROM prospects p JOIN campaigns c ON c.id=p.campaign_id "
                                   "WHERE p.state='CONTACTS_READY' AND c.status='RUNNING'"):
                     runner.start(str(c["campaign_id"]))
+        elif action == "email_wait":                   # D-105: how long the email waits on LinkedIn
+            from dentrebair.engine.linkedin_send import EMAIL_WAIT_CHOICES, EMAIL_WAIT_KEY
+            if not hours.isdigit() or int(hours) not in EMAIL_WAIT_CHOICES:
+                raise HTTPException(422, "pick Send now, 1 hour, 4 hours or 24 hours")
+            r.repo.set_control(EMAIL_WAIT_KEY, {"hours": int(hours)}, user)
         elif action == "health_check":
             from dentrebair.execution.monitor import MailboxMonitor
             MailboxMonitor(r).check_health()

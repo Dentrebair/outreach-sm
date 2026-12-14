@@ -31,6 +31,12 @@
       <button name="action" value="health_check" class="icon-btn" aria-label="Run the mailbox health check" title="Log in to each mailbox and record whether it can send">{{ icon('pulse') }}</button>
       <span class="muted">Check now</span></form>
   </div>
+  <div class="tile tile-full">
+    <span class="tile-label" id="ew-label">Email after a LinkedIn request</span>
+    <form method="post" action="/controls" class="tile-row seg" role="group" aria-labelledby="ew-label"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="email_wait">
+    {% for h in email_wait_choices %}<button name="hours" value="{{ h }}" class="{{ '' if email_wait == h else 'secondary' }}" aria-pressed="{{ 'true' if email_wait == h else 'false' }}">{{ 'Send now' if h == 0 else '1 hour' if h == 1 else h ~ ' hours' }}</button>{% endfor %}</form>
+    <p class="note">{% if email_wait == 0 %}Send on an email sends it at once, even while the LinkedIn request is waiting.{% else %}An email you sent waits {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for the request to be accepted, then {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for a reply to the first message. A reply on LinkedIn stops it.{% endif %}</p>
+  </div>
 </div>
 <details class="fold-inline tiles-note"><summary>What auto send also needs</summary>
 <ul class="points points-quiet">

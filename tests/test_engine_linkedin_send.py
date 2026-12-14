@@ -341,6 +341,18 @@ def test_not_accepted_in_24_hours_finds_the_address_and_sends_the_approved_email
     assert r["state"] == "emailed" and draft_of(db, w.x.oid)["status"] == "sent"
 
 
+def test_the_wait_chosen_on_the_controls_page_applies_to_a_request_already_sent(db, w):
+    """D-105: 4 hours chosen after the request went: the email path starts 4 hours after it was sent."""
+    invited(w)
+    w.rt.repo.set_control("email_after_linkedin", {"hours": 4}, "operator")
+    due = MONDAY_10_DUBAI + dt.timedelta(hours=4)
+    go(w, due - dt.timedelta(minutes=1))
+    assert li(db, w.x.oid)["state"] == "invited"
+    go(w, due)
+    r = li(db, w.x.oid)
+    assert r["state"] == "emailing"
+
+
 def test_a_found_address_off_the_company_domain_is_not_used(db, w):
     invited(w)
     go(w, MONDAY_10_DUBAI + dt.timedelta(hours=24))
