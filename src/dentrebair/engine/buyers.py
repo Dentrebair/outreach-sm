@@ -440,7 +440,9 @@ def record(ctx: TaskContext, opp: dict, co: dict, people: list[Person], buyer_p:
                           "provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note",
                           (ids[key], em["email"], em["status"], em["source"], em["provider"],
                            dt.datetime.now(dt.timezone.utc) if em["provider"] else None, em["note"]))
-            if reason and not (em and usable(em)):
+            # D-104: ReachHunt (paid) looks only for the person contacted, and only when their email is needed. With
+            # LinkedIn in use that is after LinkedIn had its 24 hours (linkedin_send) or chose email (linkedin.run_checks).
+            if reason and not (em and usable(em)) and not linkedin and buyer_p and key == person_key(buyer_p.name):
                 queued += queue_lookup(c, ids[key], oid, reason)
         if buyer_p:
             bid = ids[person_key(buyer_p.name)]

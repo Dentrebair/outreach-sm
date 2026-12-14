@@ -10,7 +10,7 @@ import datetime as dt
 import pytest
 
 from dentrebair.engine import drafts as dr
-from dentrebair.engine.email_lookup import (escalation, find_now, first_name_matches, full_name_matches, retry_pending,
+from dentrebair.engine.email_lookup import (escalation, find_now, queue, first_name_matches, full_name_matches, retry_pending,
                                             run_lookups, same_company_name)
 from dentrebair.integrations.email_finder.reacher import NO_CONNECT
 from dentrebair.integrations.enrichment.adapter import EmailStatus, EnrichmentResult
@@ -311,19 +311,24 @@ def test_find_email_takes_a_confirmed_address_without_reachhunt(db, outreach):
     assert draft_of(db, x.oid)["recipient"] == f"s.haddad@{DOMAIN}" and rh.client.calls == [] and lookup(db, x.oid) is None
 
 
-def test_every_contact_is_looked_up_at_once_and_only_the_buyers_address_reaches_the_draft(db, outreach):
-    """D-080: the buyer step checks every contact (up to 4) side by side and queues ReachHunt for each one the mail
-    server could not confirm; another contact's address never clears the buyer's contact-pending."""
+def test_only_the_buyer_is_looked_up_on_reachhunt_and_only_their_address_reaches_the_draft(db, outreach):
+    """D-080: the buyer step checks every contact (up to 4) with the mail server side by side. D-104: ReachHunt (paid)
+    looks only for the buyer, the person contacted; another contact's address never clears the buyer's contact-pending."""
     x = outreach(email=FakeVerifier(verify="INVALID", find_status="INVALID"), reachhunt=True)
     rows = db.all("SELECT l.status, oc.is_buyer FROM engine_email_lookups l JOIN engine_opportunity_contacts oc "
                   "ON oc.contact_id=l.contact_id AND oc.opportunity_id=l.opportunity_id WHERE l.opportunity_id=%s", (x.oid,))
-    assert len(rows) == 2 and sorted(r["is_buyer"] for r in rows) == [False, True]
+    assert [r["is_buyer"] for r in rows] == [True]
     other = db.one("SELECT oc.contact_id FROM engine_opportunity_contacts oc WHERE oc.opportunity_id=%s AND NOT oc.is_buyer",
                    (x.oid,))["contact_id"]
     from dentrebair.engine.drafts import use_found_email
     assert use_found_email(db, x.rt.cfg, x.oid, str(other), "00000000-0000-0000-0000-000000000000", "o@x.example",
                            actor="test") is False
     assert opp_row(db, x.oid)["contact_pending"] is True
+    with db.tx() as c:                                   # D-104: one queued before the change waits, unpaid
+        queue(c, str(other), x.oid, "queued before D-104")
+    stats = run_lookups(db, x.rt.cfg, FakeReachHunt(FakeClient()))
+    assert stats["held"] >= 1
+    assert db.one("SELECT status FROM engine_email_lookups WHERE contact_id=%s", (other,))["status"] == "queued"
 
 
 # ---------------------------------------------------------------- D-094: a company without a website

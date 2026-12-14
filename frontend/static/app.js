@@ -75,9 +75,7 @@ document.addEventListener("change", function (e) {
   var name = e.target.getAttribute && e.target.getAttribute("data-select-all");
   if (!name || !e.target.form) return;
   var scope = document.getElementById(e.target.getAttribute("data-select-in") || "") || e.target.form;   // D-096: this page's rows
-  scope.querySelectorAll('input[name="' + name + '"]').forEach(function (b) {
-    if (!e.target.checked || b.offsetParent !== null) b.checked = e.target.checked;     // D-103: only the rows shown
-  });
+  scope.querySelectorAll('input[name="' + name + '"]').forEach(function (b) { b.checked = e.target.checked; });
 });
 
 // D-090: a delete button asks first; Cancel keeps the form from being sent.
@@ -109,33 +107,10 @@ document.addEventListener("click", function (e) {
           var steps = table.querySelector('[data-steps="' + ring.getAttribute("data-company") + '"]');
           if (steps) steps.textContent = p.done + " of " + p.total + " steps done";
         });
-        if (!ended) return setTimeout(tick, 5000);
-        var moved = document.getElementById("list-moved");     // D-103: a draft is open beside the list: never reload it
-        if (document.querySelector("[data-pane-open]") && moved) moved.hidden = false;
-        else window.location.reload();
+        if (ended) window.location.reload();
+        else setTimeout(tick, 5000);
       })
       .catch(function () { setTimeout(tick, 15000); });
   }
   setTimeout(tick, 5000);
-})();
-
-// D-103: the company list keeps its scroll position and filter when a company opens beside it.
-(function () {
-  var list = document.getElementById("list-scroll");
-  if (!list || !window.sessionStorage) return;
-  var key = "list:" + (list.getAttribute("data-key") || "");
-  var show = sessionStorage.getItem(key + ":show");
-  var pick = show && list.querySelector('.filters input[value="' + show + '"]');
-  if (pick) pick.checked = true;
-  var top = sessionStorage.getItem(key + ":top");
-  if (top !== null) list.scrollTop = parseInt(top, 10) || 0;
-  var cur = list.querySelector('.crow-main[aria-current="page"]');
-  if (cur) {
-    var r = cur.getBoundingClientRect(), box = list.getBoundingClientRect();
-    if (r.top < box.top || r.bottom > box.bottom) cur.scrollIntoView({ block: "nearest" });
-  }
-  list.addEventListener("change", function (e) {
-    if (e.target.name === "show") sessionStorage.setItem(key + ":show", e.target.value);
-  });
-  window.addEventListener("pagehide", function () { sessionStorage.setItem(key + ":top", String(list.scrollTop)); });
 })();

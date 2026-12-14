@@ -199,7 +199,7 @@ def test_the_review_page_shows_the_buyers_channel(db, policy, chosen):
     page = TestClient(create_app(w.rt)).get(f"/engine/opportunities/{chosen.oid}").text
     assert '<span class="point-label">Channel</span> LinkedIn first; email if no answer' in page
     assert "No address yet" in page and ">Find email</button>" in page   # L3: looked for only if needed, or on request (D-067)
-    assert "LinkedIn: LinkedIn first, then email if no answer in 4 hours. Active on LinkedIn and confirmed by full name (1,000 credits)" in page
+    assert "LinkedIn: LinkedIn first, then email if no answer in 24 hours. Active on LinkedIn and confirmed by full name (1,000 credits)" in page
 
 
 # ---------------------------------------------------------------- matching seen live (2026-12-11)

@@ -101,14 +101,12 @@ def test_regenerating_the_sheets_email_hands_it_to_the_model_and_its_checks_bloc
     assert dr.warnings(db, rt.cfg, d)["email"] == []
 
 
-def test_a_draft_opens_beside_its_list_and_says_it_is_the_sheets_text(db, policy):
+def test_the_draft_page_says_it_is_the_sheets_text_and_the_list_links_to_it(db, policy):
     _, _, res, co, opp = run_sheet(db)
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine/opportunities/{opp['id']}").text
-    assert 'class="page page-split"' in page and 'id="list-scroll"' in page and "data-pane-open" in page
-    assert f'href="/engine/opportunities/{opp["id"]}" aria-current="page"' in page      # marked in the list
-    assert '<h2 class="pane-title">' in page and 'class="btn secondary back"' not in page
+    assert "page-split" not in page and "<h1>" in page                                  # a page of its own (D-104)
     assert "From your sheet, word for word." in page and "None of these stop Send." in page
     assert "Hi Lina," in page and "Text, claims and verdict checks pass." not in page
     home = client.get(f"/engine?campaign={res.campaign_id}").text
-    assert "Pick a company" in home and "Open the first ready drafts" in home and 'data-group="ready"' in home
+    assert f'href="/engine/opportunities/{opp["id"]}"' in home and "Open drafts" in home and "page-split" not in home

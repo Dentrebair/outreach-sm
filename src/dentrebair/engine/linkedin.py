@@ -58,9 +58,11 @@ def queue_existing(db: Database, *, campaign_id: str | None = None) -> int:
 
 
 def run_checks(db: Database, cfg: EngineConfig, rh: Any, *, now: dt.datetime | None = None,
-               actor: str = ACTOR, contact_id: str | None = None) -> dict[str, Any]:
+               actor: str = ACTOR, contact_id: str | None = None, verifier: Any = None) -> dict[str, Any]:
     """Move every open check on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id). `contact_id`
-    (D-078, Check now on the drafts page): that person's check only."""
+    (D-078, Check now on the drafts page): that person's check only. D-104: a buyer sent to the email route gets their
+    address looked for then: Reacher first (`verifier`), ReachHunt only if Reacher has no confirmed address."""
+    from dentrebair.engine.email_lookup import retry_pending
     now = now or dt.datetime.now(dt.timezone.utc)
     stats: dict[str, Any] = {"searched": 0, "added": 0, "linkedin": 0, "email": 0, "failed": 0, "waiting": 0, "credits": 0}
     if not cfg.linkedin.enabled:
@@ -90,6 +92,11 @@ def run_checks(db: Database, cfg: EngineConfig, rh: Any, *, now: dt.datetime | N
                 stats["stopped"] = f"ReachHunt refused for lack of credits: {str(exc)[:200]}"
                 break
             stats["error"] = str(exc)[:300]
+    for cid in stats.pop("_email_route", []):
+        try:
+            retry_pending(db, cfg, verifier, reachhunt=cfg.buyers.reachhunt.enabled, contact_id=cid, actor=actor)
+        except Exception as exc:
+            stats["error"] = f"email lookup: {str(exc)[:280]}"
     return stats
 
 
@@ -105,6 +112,8 @@ def _decide(db: Database, row: dict, state: str, route: str, reason: str, stats:
               {"contact_id": str(row["contact_id"]), "route": route, "reason": reason,
                "credits": cols.get("credits", row["credits"])})
     stats["failed" if state == "failed" else route] += 1
+    if route == "email":
+        stats.setdefault("_email_route", []).append(str(row["contact_id"]))
 
 
 def _search(db: Database, cfg: EngineConfig, rh: Any, row: dict, now: dt.datetime, stats: dict, actor: str) -> None:

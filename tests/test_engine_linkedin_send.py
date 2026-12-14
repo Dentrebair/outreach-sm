@@ -2,7 +2,7 @@
 
 One approval covers the note, the first message and the email; on the LinkedIn route it may come before the address is
 known. The request goes through a one-person ReachHunt campaign that is read back before it starts. Accepted at any time
-before the 4-hour wait ends: the first message goes at once. No acceptance, or no reply to the message, in 4 hours: the
+before the 24-hour wait ends (D-104): the first message goes at once. No acceptance, or no reply to the message, in 24 hours: the
 address is found (ReachHunt's paid search waits until then) and the approved email goes through the normal sender.
 
 People, companies and texts are synthetic fixtures; ReachHunt is a fake, the mailbox is `FakeTransport`, and nothing
@@ -261,13 +261,13 @@ def test_a_request_goes_at_any_hour(db, w):
 def test_accepted_within_the_wait_sends_the_first_message_at_once_at_any_hour(db, w):
     invited(w)
     r = li(db, w.x.oid)
-    assert r["accept_due_at"] == MONDAY_10_DUBAI + dt.timedelta(hours=3)
+    assert r["accept_due_at"] == MONDAY_10_DUBAI + dt.timedelta(hours=24)
     w.rh.client.target["inviteState"] = "accepted"
-    late = MONDAY_10_DUBAI + dt.timedelta(hours=2, minutes=59)
+    late = MONDAY_10_DUBAI + dt.timedelta(hours=23, minutes=59)
     go(w, late)
     assert w.rh.client.sent == [] and w.rh.client.rh_sent == 1                 # ReachHunt's campaign sent it, not the app
     r = li(db, w.x.oid)
-    assert r["state"] == "messaged" and r["reply_due_at"] == late + dt.timedelta(hours=3)
+    assert r["state"] == "messaged" and r["reply_due_at"] == late + dt.timedelta(hours=24)
     go(w, late + dt.timedelta(minutes=5))
     assert w.rh.client.sent == [] and w.rh.client.rh_sent == 1                 # never twice
 
@@ -317,11 +317,13 @@ def test_a_reply_on_linkedin_ends_the_email_path(db, w):
 
 
 # ---------------------------------------------------------------- no answer: find the address, send the email
-def test_not_accepted_in_3_hours_finds_the_address_and_sends_the_approved_email(db, w):
+def test_not_accepted_in_24_hours_finds_the_address_and_sends_the_approved_email(db, w):
     invited(w)
     ap = dr.active_approval(db, w.x.did)
     assert not replied_on_linkedin(db, str(li(db, w.x.oid)["contact_id"]))       # D-080: the search is not held
-    due = MONDAY_10_DUBAI + dt.timedelta(hours=3)
+    due = MONDAY_10_DUBAI + dt.timedelta(hours=24)
+    go(w, due - dt.timedelta(minutes=1))                                          # D-104: no paid lookup before 24 hours
+    assert db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE opportunity_id=%s", (w.x.oid,))["n"] == 0
     go(w, due)
     r = li(db, w.x.oid)
     assert r["state"] == "emailing" and not replied_on_linkedin(db, str(r["contact_id"]))
@@ -341,16 +343,16 @@ def test_not_accepted_in_3_hours_finds_the_address_and_sends_the_approved_email(
 
 def test_a_found_address_off_the_company_domain_is_not_used(db, w):
     invited(w)
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=24))
     w.rh.client.lead_row.update(foundEmail="sara.haddad@gmail.example", emailStatus="valid")
     run_lookups(db, w.x.rt.cfg, w.rh)
     run_lookups(db, w.x.rt.cfg, w.rh)
     assert draft_of(db, w.x.oid)["recipient"] is None
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3, minutes=10))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=24, minutes=10))
     assert li(db, w.x.oid)["state"] == "no_address" and w.t.calls == []
 
 
-def test_no_reply_to_the_first_message_in_4_hours_sends_the_email(db, w):
+def test_no_reply_to_the_first_message_in_24_hours_sends_the_email(db, w):
     db.run("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at) "
            "SELECT contact_id, %s, 'VALID', 'pattern', 'fake', now() FROM engine_drafts WHERE id=%s", (SARA_EMAIL, w.x.did))
     em = db.one("SELECT id FROM engine_contact_emails WHERE email=%s", (SARA_EMAIL,))
@@ -360,7 +362,7 @@ def test_no_reply_to_the_first_message_in_4_hours_sends_the_email(db, w):
     w.rh.client.target["inviteState"] = "accepted"
     go(w, MONDAY_10_DUBAI + dt.timedelta(hours=1))
     assert li(db, w.x.oid)["state"] == "messaged" and w.t.calls == []
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=5))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=26))
     assert li(db, w.x.oid)["state"] == "emailed" and len(w.t.calls) == 1
 
 

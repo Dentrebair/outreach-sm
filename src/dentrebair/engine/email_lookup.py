@@ -178,7 +178,8 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
     from dentrebair.engine.linkedin_send import replied_on_linkedin
     for row in rows:
         try:
-            if not asked and replied_on_linkedin(db, str(row["contact_id"])):     # D-080: they answered on LinkedIn
+            if not asked and (replied_on_linkedin(db, str(row["contact_id"])) or      # D-080: they answered on LinkedIn
+                              (row["status"] == "queued" and _not_yet(db, row))):     # D-104: nothing paid for yet
                 stats["held"] = stats.get("held", 0) + 1
                 continue
             if row["status"] == "queued":
@@ -198,6 +199,22 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                 break
             stats["error"] = str(exc)[:300]
     return stats
+
+
+def _not_yet(db: Database, row: dict) -> bool:
+    """D-104: a lookup not started waits when the person is not the one contacted, or when LinkedIn still has its turn
+    with them (the check is open, or the request or first message is still within its 24 hours). Finding the address is
+    free once they are connected, paid before. Find email (`asked`) is never held."""
+    from dentrebair.engine.linkedin import OPEN
+    from dentrebair.engine.linkedin_send import BEFORE_EMAIL
+    if (row.get("reason") or "").startswith("Find email pressed"):        # the operator asked for it
+        return False
+    r = db.one("SELECT oc.is_buyer, lo.state, lo.route FROM engine_opportunity_contacts oc "
+               "LEFT JOIN engine_linkedin_outreach lo ON lo.contact_id=oc.contact_id AND lo.opportunity_id=oc.opportunity_id "
+               "WHERE oc.opportunity_id=%s AND oc.contact_id=%s", (row["opportunity_id"], row["contact_id"]))
+    if r is None or not r["is_buyer"]:
+        return True
+    return r["state"] is not None and (r["state"] in OPEN or (r["route"] == "linkedin" and r["state"] in BEFORE_EMAIL))
 
 
 def _set(db: Database, lid: str, **cols: Any) -> None:

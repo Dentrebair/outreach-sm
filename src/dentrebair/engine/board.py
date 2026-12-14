@@ -86,11 +86,6 @@ def queue_info(db: Database) -> Queue:
     return Queue({str(r["id"]): n for n, r in enumerate(rows)}, typical, worker_status(db))
 
 
-# D-101, D-103: where a company stands, for its badge and the list's filters: (key, label, stage tone), in filter order.
-GROUPS = (("ready", "Drafts ready", "waiting"), ("attention", "Needs you", "stopped"), ("working", "In progress", "working"),
-          ("queued", "Queued", "queued"), ("sent", "Sent", "done"), ("no_contact", "No contact found", "todo"))
-
-
 @dataclass
 class CompanyStatus:
     company: dict
@@ -153,22 +148,6 @@ class CompanyStatus:
     @property
     def done_steps(self) -> int:
         return sum(1 for s in self.steps if s.status == "done")
-
-    @property
-    def group(self) -> str:
-        """D-101: where it stands (see GROUPS)."""
-        st = self.current
-        if self.no_contact:
-            return "no_contact"
-        if self.queued_no:
-            return "queued"
-        if all(s.status == "done" for s in self.steps):
-            return "sent"
-        if st.status == "waiting" and self.draft is not None and self.draft["status"] != "rejected":
-            return "ready"
-        if st.status in ("waiting", "stopped"):
-            return "attention"
-        return "working" if st.status == "working" else "queued"
 
     @property
     def next_for_you(self) -> str:

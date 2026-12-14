@@ -290,14 +290,15 @@ mailbox, no emergency stop):
   containing `{` or `}` wait (ReachHunt spin syntax). Once the request has gone, the note and message are locked (an
   edit or regenerate is refused); rejecting the LinkedIn DM before the message goes deletes the campaign and starts
   the email path.
-  At most `engine.linkedin.send.max_requests_per_day` (10) a day, at any hour (D-080);
-- accepted at any time before `accept_wait_hours` (3, D-080) from the request: ReachHunt sends the approved first message on
+  At most `engine.linkedin.send.max_requests_per_day` (25, D-104) a day, at any hour (D-080);
+- accepted at any time before `accept_wait_hours` (24, D-104) from the request: ReachHunt sends the approved first message on
   acceptance, at any hour (operator, 2026-12-11); the app only watches the conversation for that message and never
   sends it itself, so it cannot go twice. A late acceptance still gets the message from ReachHunt;
-- a reply on LinkedIn ends the email path; ReachHunt's email search starts at once for every contact (D-080) and stops
-  only once they reply on LinkedIn (`replied_on_linkedin`);
-- no acceptance, or no reply within `reply_wait_hours` (3, D-080) of the first message: the address (the draft's own, or a
-  ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, as soon
+- a reply on LinkedIn ends the email path. D-104: no ReachHunt email search runs for a LinkedIn-route buyer before
+  the email path starts (finding an address is free once they are connected, paid before), and ReachHunt never looks
+  for the other contacts; the Find email button still looks for anyone at once;
+- no acceptance, or no reply within `reply_wait_hours` (24, D-104) of the first message: the address (the draft's own,
+  else Reacher again through `retry_pending`, else a ReachHunt lookup queued now) and the approved email through the normal sender, every send check again, as soon
   as it is due, at any hour and any day (D-071). No address found: `no_address`.
 `dentrebair engine linkedin --send` runs one step; `--loop` repeats the checks, lookups and sends every
 `engine.linkedin.send.poll_minutes` (2, D-080); the worker in the web service does the same every run, so an acceptance
@@ -680,7 +681,7 @@ without a website is used, with a note that its domain was not checked.
 
 **D-096: the list page.** `CompanyStatus.queued_no`, `.active` and `.percent` drive "Queued, no. N" and the progress
 ring (`_ui.ring`). `GET /engine/campaigns/{id}/progress?ids=...` returns each company's percent and whether work is
-still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. (D-101 replaced the pages with Kanban lanes; D-103 with the split list.)
+still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. (D-104: back to this list, after the D-101 lanes and the D-103 split view.)
 
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
@@ -772,9 +773,7 @@ the drafter to offer a different automation; a redraft must pass the offer check
 does and returns `Limit(used, cap, left, reached)` for `linkedin_requests`, `emails`, `linkedin_checks` and
 `email_lookups`. The app's `limits_today()` counts in the mode Send would use (dry-run counters while live sending is off).
 
-**D-101: the Kanban board** (lanes replaced by D-103). `CompanyStatus.group` puts each company in one of `board.GROUPS`: `ready` (drafts waiting for
-you), `attention` (stopped, or waiting on you without drafts), `working`, `queued`, `sent`, `no_contact`. The progress
-ring poller reads `[data-progress]` on the board and accepts up to 100 ids.
+**D-101: the Kanban board** and **D-103: the split view** were withdrawn by D-104.
 
 **D-102: drafts from the sheet.** `uploads.parse` reads `DRAFT_KEYS` (`email_subject`, `email_body`, `li_note`,
 `li_message`) by exact header or `_draft_header`'s word rules, keeping paragraphs (`_para`); a long text in the Email or
@@ -788,10 +787,9 @@ the operator's own text: `drafts.problems` then blocks only on the opportunity's
 clears its flag; with one LinkedIn text from the sheet, `queue_texts` asks the model for the other only (`only`), and its
 semantic check judges only the new text.
 
-**D-103: the split view.** `engine_split.html` (extends `base.html`, which now has a `pane` block inside `content`) holds
-the list's head, limits, progress and the company list (`.split-list`), with `{% block pane %}` on the right
-(`.split-pane`). `engine.html`, `engine_opportunity.html` and `engine_company.html` extend it when the route passes a
-`board` (`engine_list` in app.py, used by `/engine`, `/engine/opportunities/{oid}` and `/engine/companies/{id}` for an
-uploaded list), and `base.html` otherwise. Status filters are CSS (`:has`), the list keeps its scroll position and filter
-in `sessionStorage`, Select all ticks only shown rows, and the progress poller shows "Refresh the list" instead of
-reloading while a pane is open (`data-pane-open`).
+**D-104: LinkedIn gets 24 hours before a paid email lookup; the plain list is back.** `buyers.record` queues a
+ReachHunt lookup only for the buyer, and only when LinkedIn is not in use. With LinkedIn on, `linkedin.run_checks` runs
+`email_lookup.retry_pending` (Reacher, then ReachHunt) for a buyer it sends to the email route, and
+`linkedin_send._emailing` does the same when the email path starts after `accept_wait_hours` or `reply_wait_hours` (both 24).
+`max_requests_per_day` is 25. The list page is the D-098 list with the D-100 limits; a draft or a company opens on its own
+page.

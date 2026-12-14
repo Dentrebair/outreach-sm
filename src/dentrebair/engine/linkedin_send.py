@@ -409,7 +409,7 @@ def _messaged(x: Ctx, row: dict) -> None:
 
 
 def _emailing(x: Ctx, row: dict) -> None:
-    from dentrebair.engine.email_lookup import queue as queue_lookup
+    from dentrebair.engine.email_lookup import queue as queue_lookup, retry_pending
     if row.get("conversation_id") and _their_reply(x, row):
         _move(x, row, "replied", "they replied on LinkedIn before the email went; no email", replied_at=x.now)
         x.stats["replied"] += 1
@@ -425,9 +425,22 @@ def _emailing(x: Ctx, row: dict) -> None:
         lk = x.db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s ORDER BY created_at DESC LIMIT 1",
                       (row["contact_id"],))
         if lk is None:
+            # D-104: the address is looked for only now, after LinkedIn had its turn: Reacher first (free), then
+            # ReachHunt (paid) only if Reacher has no confirmed address.
+            found = retry_pending(x.db, x.cfg, getattr(x.sender, "verifier", None), reachhunt=True,
+                                  contact_id=str(row["contact_id"]), actor=x.actor)
+            if any(f["recipient_set"] for f in found):
+                return _wait(x, row, "Reacher found the email address; the email goes next")
+            if any(f["reachhunt_queued"] for f in found):
+                x.db.run("UPDATE engine_email_lookups SET reason = 'LinkedIn got no answer in time; Reacher: ' || reason "
+                         "WHERE contact_id=%s AND status='queued'", (row["contact_id"],))
+                return _wait(x, row, "Reacher had no confirmed address; ReachHunt is looking for it")
+            lk = x.db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s ORDER BY created_at DESC LIMIT 1",
+                          (row["contact_id"],))
+        if lk is None:
             with x.db.tx() as c:
                 queue_lookup(c, str(row["contact_id"]), str(row["opportunity_id"]),
-                             "LinkedIn got no answer in time (D-063); ReachHunt's email search")
+                             "LinkedIn got no answer in time and Reacher had no confirmed address; ReachHunt's email search")
             return _wait(x, row, "ReachHunt is looking for the email address")
         if lk["status"] in ("not_found", "failed", "found"):      # found but not attached: not valid, off-domain or suppressed
             _move(x, row, "no_address", f"no usable email address: {lk['detail'] or lk['status']}")

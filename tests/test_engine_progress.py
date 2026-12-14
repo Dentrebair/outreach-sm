@@ -111,15 +111,15 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     home = client.get(f"/engine?campaign={cid}")
     assert "Nothing is taking work from the queue." in home.text and "The worker has never run here." in home.text
-    assert "0 of 3 finished" in home.text and '<progress max="3" value="0"' in home.text
-    assert "Pick a company" in home.text and 'data-refresh="30"' in home.text
+    assert "0 of 3 companies finished" in home.text and '<progress max="3" value="0"' in home.text
+    assert "For you" in home.text and "Nothing moves until the worker runs" in home.text and 'data-refresh="30"' in home.text
     beat(db, 0)
     db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed', finished_at=now(), "
            "started_at=now() WHERE campaign_id=%s", (cid,))
     db.run("UPDATE engine_research_tasks SET status='stopped_budget', termination_reason='company_budget_exhausted' WHERE campaign_id=%s",
            (cid,))
     home = client.get(f"/engine?campaign={cid}")
-    assert "of 3 finished" not in home.text and "last took work just now" in home.text
+    assert "companies finished" not in home.text and "last took work just now" in home.text
     assert "a larger budget per company" in home.text
     page = client.get(f"/engine/companies/{db.one('SELECT id FROM engine_companies WHERE name=%s', ('Alpha Fixture',))['id']}"
                       f"?campaign={cid}")
@@ -151,7 +151,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     assert st.status == "stopped" and st.retry_task and "Try again" in st.action
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={cid}")
-    assert "3 companies stopped on an error" in page.text and "Select all shown" in page.text      # D-078: Run, not Try again for 3
+    assert "3 companies stopped on an error" in page.text and "Select all on this page" in page.text      # D-078: Run, not Try again for 3
     assert page.text.count('aria-label="Run: ') == 3
     token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
@@ -186,7 +186,7 @@ def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy, mo
     client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token, "companies": [ids["Alpha Fixture"], ids["Gamma Fixture"]]})
     assert queued() == 3
     page = client.get(f"/engine?campaign={cid}").text                                      # D-081: every row, always
-    assert "Select all shown" in page and page.count('name="companies"') == 3
+    assert "Select all on this page" in page and page.count('name="companies"') == 3
     assert page.count('class="ring"') == 3 and page.count('aria-label="Run: ') == 0             # D-096: a ring while it runs
     progress = client.get(f"/engine/campaigns/{cid}/progress?ids={ids['Alpha Fixture']},{ids['Beta Fixture']}").json()
     assert set(progress) == {ids["Alpha Fixture"], ids["Beta Fixture"]}
@@ -208,34 +208,30 @@ def test_nothing_to_offer_is_one_line_with_the_checks_folded(db, policy):
     assert "<summary>Why</summary>" in page.text and "1 quote not on its page" in page.text
 
 
-def test_a_company_opens_beside_the_list_with_a_linkedin_icon_by_the_name(db, policy):
-    """D-103: an uploaded list's company opens beside its list, marked there (the list replaces D-079's Back); a contact
-    with a LinkedIn profile has an icon link beside their name."""
+def test_detail_pages_have_a_back_button_and_a_linkedin_icon_by_the_name(db, policy):
+    """D-079: Back goes to the parent page; a contact with a LinkedIn profile has an icon link beside their name."""
     cid = upload(db, EngineConfig.load(), csv_bytes(
         "Alpha Fixture,alpha-fixture.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,"
         "https://www.linkedin.com/in/lina-fixture,,")).campaign_id
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
     page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(f"/engine/companies/{alpha}?campaign={cid}").text
-    assert 'id="list-scroll"' in page and 'class="btn secondary back"' not in page
-    assert f'href="/engine/companies/{alpha}?campaign={cid}" aria-current="page"' in page
+    assert f'<a class="btn secondary back" href="/engine?campaign={cid}">' in page
     assert 'href="https://www.linkedin.com/in/lina-fixture"' in page and 'aria-label="Lina Fixture on LinkedIn"' in page
 
 
-def test_the_list_sits_beside_the_open_company_with_filters_and_places_in_line(db, policy):
-    """D-103: every company is one row of the list on the left, with filters by where it stands; nothing is open on the
-    right until one is picked; a company waiting for its batch reads "Queued, no. N"."""
-    rows = [f"Fixture {n:02d},fixture-{n:02d}.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,," for n in range(1, 31)]
+def test_the_list_comes_in_pages_and_a_waiting_company_shows_its_place(db, policy, monkeypatch):
+    """D-096: 25 companies a page, with Previous and Next; a company waiting for its batch reads "Queued, no. N"."""
+    from dentrebair.api import app as web
+    monkeypatch.setattr(web, "PER_PAGE", 2)
+    rows = [f"Fixture {n:02d},fixture-{n:02d}.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,," for n in range(1, 16)]
     cid = upload(db, EngineConfig.load(), csv_bytes(*rows)).campaign_id
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
-    page = client.get(f"/engine?campaign={cid}").text
-    assert page.count('class="crow"') == 30 and page.count('name="companies"') == 30 and "Select all shown" in page
-    assert page.count('data-group="queued"') == 20 and "Queued, no. 30" in page and "waiting its turn" not in page
-    assert '<input type="radio" name="show" value="queued"> Queued <span class="chip-n">20</span>' in page
-    assert 'value="sent"' not in page                                 # a filter only for groups the list has
-    assert "Pick a company" in page and "data-pane-open" not in page and 'class="page page-split"' in page
-
-
-# ================================================================ today's limits (D-100)
+    first = client.get(f"/engine?campaign={cid}").text
+    assert "Page 1 of 8, companies 1 to 2 of 15" in first and ">Next</a>" in first and ">Previous</a>" not in first
+    assert first.count('name="companies"') == 2 and "Fixture 01" in first and "Fixture 03" not in first
+    last = client.get(f"/engine?campaign={cid}&page=8").text
+    assert "Page 8 of 8, companies 15 to 15 of 15" in last and "Fixture 15" in last and ">Next</a>" not in last
+    assert "Queued, no. 15" in last and "waiting its turn" not in last
 def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy, monkeypatch):
     """D-100: the list page shows each daily limit, used and left; a reached LinkedIn or email limit says so on the list
     page and beside the section head on the draft page."""

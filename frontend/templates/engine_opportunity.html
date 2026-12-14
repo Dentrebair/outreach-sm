@@ -1,17 +1,15 @@
-{% extends "engine_split.html" if board is defined and board is not none else "base.html" %}{% from "_ui.html" import state, crumbs, in_link, miss_warning %}{% block title %}{{ opp.title }}{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, crumbs, in_link, miss_warning %}{% block title %}{{ opp.title }}{% endblock %}
 {# D-100: how many more can go today, beside each section's head #}
 {% macro left_today(l, what, zero) %}{% if l.cap == 0 %}<span class="part-limit out">{{ zero }}</span>{% elif l.reached %}<span class="part-limit out">Limit reached for today: {{ l.used }} of {{ l.cap }} {{ what }}s went</span>{% else %}<span class="part-limit">{{ l.left }} of {{ l.cap }} {{ what }}s left today</span>{% endif %}{% endmacro %}
-{% block pane %}
-{% set split = board is defined and board is not none %}
+{% block content %}
 {% set buyer = (people|selectattr('is_buyer')|first) %}
-<header class="page-head"><div>{% if split %}<p class="pane-company"><a href="/engine/companies/{{ opp.company_id }}?campaign={{ opp.campaign_id }}">{{ opp.company }}</a></p>
-<h2 class="pane-title">{{ opp.title }}</h2>{% else %}{{ crumbs([('Ranked opportunities', '/engine?campaign=' ~ opp.campaign_id), (opp.company, '/engine/companies/' ~ opp.company_id ~ '?campaign=' ~ opp.campaign_id)]) }}
-<h1>{{ opp.title }}</h1>{% endif %}
+<header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine?campaign=' ~ opp.campaign_id), (opp.company, '/engine/companies/' ~ opp.company_id ~ '?campaign=' ~ opp.campaign_id)]) }}
+<h1>{{ opp.title }}</h1>
 <p class="page-sub"><span class="badge">{{ state(opp.state) }}</span>{% if opp.verdict %}<span class="badge">{{ state(opp.verdict) }}</span>{% endif %}
 {% if opp.readiness %}<span class="badge">{{ opp.readiness }}</span>{% endif %}{% if opp.contact_pending %}<span class="badge b-warn">Email address pending</span>{% endif %}
-{% if not split %}{{ opp.company }}{% if opp.city %}, {{ opp.city }}{% endif %}{% endif %}</p></div></header>
+{{ opp.company }}{% if opp.city %}, {{ opp.city }}{% endif %}</p></div></header>
 
-{% if not split %}<dl class="stats summary" aria-label="At a glance">
+<dl class="stats summary" aria-label="At a glance">
   <div class="stat"><dt>Score</dt><dd class="stat-value">{{ opp.score if opp.score is not none else '–' }}</dd><dd>{{ state(opp.verdict) if opp.verdict else 'Not verified' }}</dd></div>
   {% if opp.desire %}
   <div class="stat"><dt>Value</dt><dd class="stat-value">{{ opp.desire.commercial_value_score if opp.desire.commercial_value_score is not none else '–' }}<span class="of">/10</span></dd><dd>Commercial value</dd></div>
@@ -19,7 +17,7 @@
   <div class="stat"><dt>Proof</dt><dd>{% set t = opp.trust.item %}{% if t and t.status == 'exists' %}<a href="{{ t.registry.url }}" rel="noopener" target="_blank">{{ t.registry.title or t.registry.key }}</a>{% elif t %}Proposed{% else %}None{% endif %}</dd><dd>{{ state(opp.trust.status) }}</dd></div>
   {% endif %}
   <div class="stat"><dt>Buyer</dt><dd>{{ buyer.full_name if buyer else 'Not found' }}</dd><dd>{{ buyer.role if buyer else 'No one tied to the company' }}</dd></div>
-</dl>{% endif %}
+</dl>
 
 <nav class="toc" aria-label="On this page">{% if draft %}{% if on_linkedin %}<a href="#li-head">LinkedIn DM</a>{% endif %}<a href="#email-head">Email</a><a href="#image-head">Image</a>{% endif %}
 <a href="#case-head">Sales case</a>{% if sol %}<a href="#solution-head">Solution</a>{% endif %}<a href="#buyer-head">Buyer</a><a href="#claims-head">Claims and evidence</a>

@@ -15,7 +15,6 @@ import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
 from urllib.parse import quote, unquote
 
 import psycopg
@@ -58,6 +57,7 @@ FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "MEETING", "VALIDATED_OPPORTUNITY", "OTHER"})
 HOST_REFUSED = "the operator UI only answers on localhost"
+PER_PAGE = 25                                   # D-096: companies per page on the list page
 ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
                 422: "Check the form"}
 REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, shown on the review page it returns to
@@ -107,7 +107,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                                              "not_found": "no address found", "failed": "gave up"}
     templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
         "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
-        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 4 hours",
+        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in 24 hours",
         "inviting": "LinkedIn: waiting for ReachHunt to send the connection request", "invited": "LinkedIn: connection request sent",
         "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
         "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
@@ -609,44 +609,38 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         except ValueError:
             _404()
 
-    def engine_list(db: Any, cid: str | None) -> dict[str, Any]:
-        """D-103: the lists, and for an uploaded one its companies: the left side of the split view, shared by the list
-        page, a draft and a company's steps. `board` is None for a list that was not uploaded (the ranked table)."""
-        campaigns = db.all("SELECT id, name, status, config, created_at FROM engine_research_campaigns "
-                           "WHERE NOT (config ? 'pending') ORDER BY created_at DESC LIMIT 50")      # D-069: a pasted list not yet started
-        cid = cid or (str(campaigns[0]["id"]) if campaigns else None)
-        camp = next((c for c in campaigns if str(c["id"]) == cid), None) or \
-            (db.one("SELECT id, name, status, config, created_at FROM engine_research_campaigns WHERE id=%s", (cid,)) if cid else None)
-        up = is_upload_campaign(camp)
-        return dict(campaigns=campaigns, cid=cid, camp=camp, board=board.statuses(db, cid) if up else None,
-                    upload=db.one("SELECT * FROM engine_uploads WHERE campaign_id=%s ORDER BY created_at DESC LIMIT 1", (cid,)) if up else None,
-                    worker=board.worker_status(db), groups=board.GROUPS, limits=limits_today(),
-                    batches=batches(db, engine_cfg(), cid) if up else None)
-
     @app.get("/engine", response_class=HTMLResponse)
     def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
-                    user: str = Depends(operator)):
+                    page: int = 1, user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
+        campaign = uid(campaign)
         db = runtime().db
-        ctx = engine_list(db, uid(campaign))
-        cid = ctx["cid"]
-        if cid and ctx["camp"] is None:
+        campaigns = db.all("SELECT id, name, status, config, created_at FROM engine_research_campaigns "
+                           "WHERE NOT (config ? 'pending') ORDER BY created_at DESC LIMIT 50")      # D-069: a pasted list not yet started
+        cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
+        if cid and not any(str(c["id"]) == cid for c in campaigns):
             _404()
-        if ctx["board"] is None and cid:                 # a list that was not uploaded: the ranked table
-            ctx.update(rows=rank(db, cid, engine_cfg(), datetime.now(timezone.utc).date()), m=metrics(db, cid),
-                       drafts={str(d["opportunity_id"]): d for d in db.all(
-                           "SELECT d.opportunity_id, d.id, d.status, d.recipient FROM engine_drafts d WHERE d.campaign_id=%s", (cid,))},
-                       buyers={str(b["opportunity_id"]): b for b in db.all(
-                           "SELECT oc.opportunity_id, ct.full_name, ct.role FROM engine_opportunity_contacts oc JOIN engine_contacts ct "
-                           "ON ct.id=oc.contact_id JOIN engine_opportunities o ON o.id=oc.opportunity_id WHERE oc.is_buyer AND o.campaign_id=%s",
-                           (cid,))})
-        return render(request, "engine.html", **({"rows": [], "drafts": {}, "buyers": {}, "m": None} | ctx),
-                      just_uploaded=bool(uploaded), ran=ran, deleted=deleted, list_deleted=list_deleted)
+        rows = rank(db, cid, engine_cfg(), datetime.now(timezone.utc).date()) if cid else []
+        drafts = {str(d["opportunity_id"]): d for d in db.all(
+            "SELECT d.opportunity_id, d.id, d.status, d.recipient FROM engine_drafts d WHERE d.campaign_id=%s", (cid,))} if cid else {}
+        buyers = {str(b["opportunity_id"]): b for b in db.all(
+            "SELECT oc.opportunity_id, ct.full_name, ct.role FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+            "JOIN engine_opportunities o ON o.id=oc.opportunity_id WHERE oc.is_buyer AND o.campaign_id=%s", (cid,))} if cid else {}
+        camp = next((c for c in campaigns if str(c["id"]) == cid), None)
+        upload = None
+        if is_upload_campaign(camp):
+            upload = db.one("SELECT * FROM engine_uploads WHERE campaign_id=%s ORDER BY created_at DESC LIMIT 1", (cid,))
+        return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
+                      m=metrics(db, cid) if cid else None, camp=camp,
+                      board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
+                      just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
+                      page=page, per_page=PER_PAGE, limits=limits_today(),
+                      batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
     @app.get("/engine/campaigns/{campaign_id}/progress")
     def engine_progress(campaign_id: str, ids: str = "", user: str = Depends(operator)):
         """D-096: how far each company is, for the rings on the list page (polled every 5 seconds while any shows)."""
-        wanted = [uid(i) for i in ids.split(",") if i.strip()][:100]
+        wanted = [uid(i) for i in ids.split(",") if i.strip()][:PER_PAGE]
         found = board.statuses(runtime().db, uid(campaign_id), company_ids=wanted) if wanted else []
         return {str(s.company["id"]): {"active": s.active, "percent": s.percent, "done": s.done_steps,
                                        "total": len(s.steps), "step": s.current.name} for s in found}
@@ -744,11 +738,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         from dentrebair.engine.uploads import STATUS_WORDS
         names = {str(c["id"]): c["full_name"] for c in s.contacts} | {str(p["contact_id"]): p["full_name"] for p in others}
         missed = misses(db, list(names))
-        ctx = dict(s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db),
-                   pain_words=STATUS_WORDS, misses=missed, miss_list=[(names[k], v) for k, v in missed.items()])
-        if is_upload_campaign(camp):                     # D-103: beside the list's companies
-            ctx |= engine_list(db, cid) | {"selected": company_id}
-        return render(request, "engine_company.html", **ctx)
+        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db),
+                      pain_words=STATUS_WORDS, misses=missed, miss_list=[(names[k], v) for k, v in missed.items()])
 
     @app.post("/engine/campaigns/{campaign_id}/next-batch", dependencies=[Depends(csrf)])
     def engine_next_batch(campaign_id: str, user: str = Depends(operator)):
@@ -931,9 +922,6 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                        email_waits=email_waits_for_linkedin(db, oid), dry_run=EngineSender(runtime(), engine_cfg()).is_dry_run(),
                        country_check=rule_for(opp["country"], runtime().policy) == "review",
                        notice=REVIEW_NOTICES.get(request.query_params.get("done", "")))
-        camp = db.one("SELECT config FROM engine_research_campaigns WHERE id=%s", (opp["campaign_id"],))
-        if is_upload_campaign(camp):                     # D-103: beside the list's companies
-            ctx |= engine_list(db, str(opp["campaign_id"])) | {"selected": str(opp["company_id"])}
         return render(request, "engine_opportunity.html", **ctx)
 
     @app.get("/engine/drafts/{did}/image/{iid}")
@@ -1150,12 +1138,15 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                     raise HTTPException(409, f"no address yet: {why}")
             elif action == "check_linkedin":       # D-078: move this buyer's LinkedIn check on by one step, now
                 from dentrebair.engine.linkedin import run_checks
+                from dentrebair.engine.runtime import email_verifier
                 rh = reachhunt()
                 if rh is None:
                     raise HTTPException(409, "ReachHunt is not set up on this server (ENRICHMENT_PROVIDER=reachhunt and "
                                              "REACHHUNT_API_KEY), so LinkedIn cannot be checked")
                 contact = db.one("SELECT contact_id FROM engine_drafts WHERE id=%s", (did,))["contact_id"]
-                res = run_checks(db, engine_cfg(), rh, contact_id=str(contact), actor=user)
+                r = runtime()
+                res = run_checks(db, engine_cfg(), rh, contact_id=str(contact), actor=user,
+                                 verifier=email_verifier(r.settings, r.policy))
                 why = res.get("stopped") or res.get("error") or res.get("deferred") or res.get("skipped")
                 if why:
                     raise HTTPException(409, f"LinkedIn check: {why}")

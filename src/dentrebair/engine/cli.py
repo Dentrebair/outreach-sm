@@ -175,9 +175,9 @@ def _linkedin_checks(db) -> dict | None:
     """D-063: move LinkedIn checks on by one step (None when ReachHunt is not configured)."""
     from dentrebair.engine.config import EngineConfig
     from dentrebair.engine.linkedin import run_checks
-    from dentrebair.engine.runtime import reachhunt_provider
+    from dentrebair.engine.runtime import email_verifier, reachhunt_provider
     rh = reachhunt_provider(db=db)
-    return None if rh is None else run_checks(db, EngineConfig.load(get_policy()), rh)
+    return None if rh is None else run_checks(db, EngineConfig.load(get_policy()), rh, verifier=email_verifier())
 
 
 def _outreach(db) -> dict | None:

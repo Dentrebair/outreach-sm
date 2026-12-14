@@ -91,17 +91,17 @@ def test_the_request_goes_with_only_the_linkedin_dm_approved(db, policy, written
     dr.approve(db, w.x.rt.cfg, w.x.did, actor="operator", part="linkedin")
     invited(w)
     assert [c for c in w.rh.client.calls if c[0] == "start_campaign"]
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=24))
     assert li(db, w.x.oid)["state"] == "emailing"
     w.rh.client.lead_row.update(foundEmail=SARA_EMAIL, emailStatus="valid")
     run_lookups(db, w.x.rt.cfg, w.rh)
     run_lookups(db, w.x.rt.cfg, w.rh)
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3, minutes=10))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=24, minutes=10))
     r = li(db, w.x.oid)
     assert draft_of(db, w.x.oid)["recipient"] == SARA_EMAIL and w.t.calls == []      # the email waits for its own tick
     assert r["state"] == "emailing" and "your approval of the email" in r["waiting_for"]
     dr.approve(db, w.x.rt.cfg, w.x.did, actor="operator")
-    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=3, minutes=20))
+    go(w, MONDAY_10_DUBAI + dt.timedelta(hours=24, minutes=20))
     assert len(w.t.calls) == 1 and li(db, w.x.oid)["state"] == "emailed"
 
 
