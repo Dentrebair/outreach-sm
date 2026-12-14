@@ -235,11 +235,13 @@ def test_an_email_search_that_finds_nothing_ends_without_a_charge(db, queued):
     assert row["status"] == "not_found" and row["credits"] == 1000
 
 
-def test_daily_limit_keeps_lookups_queued(db, queued):
+def test_lookups_have_no_daily_cap(db, queued):
+    """D-106: a queued lookup starts however many started today; ReachHunt's own limits apply."""
     x, rh = queued, FakeReachHunt()
-    x.rt.cfg.buyers.reachhunt.max_lookups_per_day = 0
+    db.run("UPDATE engine_email_lookups SET started_at = now() WHERE contact_id <> (SELECT contact_id FROM engine_email_lookups "
+           "WHERE opportunity_id=%s LIMIT 1)", (x.oid,))
     stats = run_lookups(db, x.rt.cfg, rh)
-    assert lookup(db, x.oid)["status"] == "queued" and rh.client.calls == [] and "deferred" in stats
+    assert lookup(db, x.oid)["status"] != "queued" and rh.client.calls and "deferred" not in stats
 
 
 def test_switched_off_does_nothing(db, queued):

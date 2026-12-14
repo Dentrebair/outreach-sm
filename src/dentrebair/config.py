@@ -84,7 +84,7 @@ class Settings(BaseSettings):
     outreach_mode: OutreachMode = OutreachMode.APPROVAL_REQUIRED
     live_sending_enabled: bool = False
     daily_limit_per_mailbox: int = HARD_MAX_PER_MAILBOX
-    daily_global_email_limit: int = HARD_MAX_GLOBAL
+    daily_global_email_limit: int = 50               # D-106; never above HARD_MAX_GLOBAL
     sending_timezone: str = "Asia/Kolkata"
     automation_threshold: float = MIN_AUTOMATION_THRESHOLD
 

@@ -171,6 +171,7 @@ def test_scenario_15_all_mailboxes_full_stops_sending(live):
 
 def test_global_limit_of_60_applies_across_mailboxes(live):
     rt, t, ex = live
+    rt.settings.daily_global_email_limit = 60          # the hard maximum; the default is 50 since D-106
     w = seed_sendable(rt, mailbox_key="outcome")
     mbs = rt.db.all("SELECT id, key FROM mailboxes ORDER BY key")
     for mb in mbs:

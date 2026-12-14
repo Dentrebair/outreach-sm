@@ -18,7 +18,7 @@ from dentrebair.persistence.db import Database
 
 @dataclass(frozen=True)
 class Limit:
-    key: str            # linkedin_requests, emails, linkedin_checks, email_lookups
+    key: str            # linkedin_requests, emails, linkedin_checks (email lookups have no cap, D-106)
     label: str
     used: int
     cap: int
@@ -40,7 +40,6 @@ def today(db: Database, cfg: EngineConfig, settings, *, dry_run: bool) -> dict[s
     start = "date_trunc('day', now())"
     li = _count(db, f"SELECT count(*) AS n FROM engine_linkedin_outreach WHERE inviting_at >= {start}")
     checks = _count(db, f"SELECT count(*) AS n FROM engine_linkedin_outreach WHERE started_at >= {start}")
-    lookups = _count(db, f"SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= {start}")
     day = sending_day(settings.sending_timezone)
     sent = int(db.one("SELECT COALESCE(SUM(sent_count), 0) AS n FROM mailbox_daily_counters WHERE day=%s AND dry_run=%s",
                       (day, dry_run))["n"])
@@ -51,5 +50,4 @@ def today(db: Database, cfg: EngineConfig, settings, *, dry_run: bool) -> dict[s
     return {l.key: l for l in (
         Limit("linkedin_requests", "LinkedIn connection requests", li, cfg.linkedin.send.max_requests_per_day),
         Limit("emails", "Emails", sent, email_cap),
-        Limit("linkedin_checks", "LinkedIn checks on ReachHunt", checks, cfg.linkedin.max_checks_per_day),
-        Limit("email_lookups", "Email lookups on ReachHunt", lookups, cfg.buyers.reachhunt.max_lookups_per_day))}
+        Limit("linkedin_checks", "LinkedIn checks on ReachHunt", checks, cfg.linkedin.max_checks_per_day))}

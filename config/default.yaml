@@ -326,7 +326,7 @@ engine:
     reachhunt:                 # D-062: the third way to find the buyer's email, only after (1) an address published on
                                # the company's pages and (2) Reacher's pattern check both failed with a real answer
       enabled: true            # also needs ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY
-      max_lookups_per_day: 10
+      # no daily cap on email lookups (D-106): ReachHunt's own limits and credits apply
       import_wait_hours: 6
       find_wait_hours: 24
       credits_per_lead: 1000
@@ -402,6 +402,6 @@ engine:
     max_tokens: 8000
     max_chars: 30000           # about 50 companies with notes; longer text is refused
   sending:                     # Phase 5b (D-053): one approved draft at a time, started by the operator; no batch, no follow-ups
-    campaign_daily_limit: 20   # engine emails per campaign per sending day; the mailbox (20) and global (60) limits also apply
+    campaign_daily_limit: 50   # engine emails per list per sending day (D-106); the mailbox (20 each) and global (50) limits also apply
     verified_max_age_days: 30  # a VALID address older than this is checked again before a live send
     company_gap_days: 30       # at most one first email to a company in this many days

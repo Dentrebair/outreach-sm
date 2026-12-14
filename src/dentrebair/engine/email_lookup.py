@@ -173,8 +173,6 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                   "FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
                   "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) AND (%s::uuid IS NULL OR l.contact_id=%s::uuid) "
                   "ORDER BY l.created_at", (list(OPEN), contact_id, contact_id))
-    started_today = int(db.one("SELECT count(*) AS n FROM engine_email_lookups WHERE started_at >= date_trunc('day', %s::timestamptz)",
-                               (now,))["n"])
     from dentrebair.engine.linkedin_send import replied_on_linkedin
     for row in rows:
         try:
@@ -183,11 +181,6 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                 stats["held"] = stats.get("held", 0) + 1
                 continue
             if row["status"] == "queued":
-                if started_today >= conf.max_lookups_per_day:
-                    stats["waiting"] += 1
-                    stats["deferred"] = "daily ReachHunt lookup limit reached; continues tomorrow"
-                    continue
-                started_today += 1
                 _search(db, cfg, rh, row, now, stats, actor)
             elif row["status"] == "adding":
                 _adding(db, cfg, rh, row, now, stats, verifier, actor)

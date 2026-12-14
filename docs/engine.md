@@ -238,7 +238,7 @@ exactly one member whose company website is the company's domain and whose first
 holding only a title ("CA") passes, and the full name decides once the person is added. That person is added to the enrichment lead list (1,000 credits), their full name is checked, then
 ReachHunt searches for the email (20,000 credits if found). Only a valid address on the company's domain becomes the
 recipient, as a new draft version; an operator-entered recipient is never replaced. `dentrebair engine emails` moves
-each open lookup one step (`engine work` does too when its queue empties), at most `engine.buyers.reachhunt.max_lookups_per_day` new ones a day.
+each open lookup one step (`engine work` does too when its queue empties), with no daily cap (D-106): ReachHunt's own limits and credits apply.
 
 **LinkedIn or email** (D-063, `linkedin.py`, migration 025; plan in `docs/plan-linkedin-outreach.md`). Choosing a buyer
 queues a check in `engine_linkedin_outreach`. The same free people search as above must find exactly one member on the
