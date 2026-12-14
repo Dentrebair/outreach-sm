@@ -371,10 +371,12 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
         people: list[Person] = []
         notes: list[str] = []
         model = version = None
+        from dentrebair.engine.sheet import addressee
+        named = addressee(ctx.db, str(ctx.task["campaign_id"]), str(co["id"]), uploaded)    # D-102: the sheet's drafts name them
         if uploaded:                                     # D-068: your contacts first
             notes.append(f"{len(uploaded)} contact{'s' if len(uploaded) > 1 else ''} from your upload")
             model, version = _read_people(ctx, deps, co, opp, sol, role, [_upload_source(uploaded, co)], uploaded, people, notes)
-        if not any(p.fit == "owner_of_outcome" for p in people):
+        if named is None and not any(p.fit == "owner_of_outcome" for p in people):
             # D-086: none of your contacts (or none at all) owns this outcome: look on the company's pages and the web
             if uploaded:
                 notes.append("none of your contacts owns this outcome; looking on the company's pages and the web")
@@ -388,7 +390,13 @@ def make_handlers(deps: BuyerDeps) -> dict[str, Handler]:
             else:
                 notes.append("no company page, homepage or search result to read people from")
         buyer_p, why = buyer_choice(people)
-        if uploaded and buyer_p is None:
+        if named is not None:
+            buyer_p = next((p for p in people if person_key(p.name) == person_key(named["full_name"])), None)
+            if buyer_p is None:
+                buyer_p = _uploaded_person(named, "adjacent", "the drafts in your sheet are written to them", None)
+                people.append(buyer_p)
+            why = f"the drafts in your sheet are written to {named['full_name']}"
+        elif uploaded and buyer_p is None:
             first = uploaded[0]
             buyer_p = _uploaded_person(first, "adjacent", "chosen because you uploaded them; the model did not rate any of "
                                                           "your contacts as owning this outcome", None)

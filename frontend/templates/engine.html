@@ -1,7 +1,14 @@
-{% extends "base.html" %}{% from "_ui.html" import state, icon, ring, stage %}{% block title %}Ranked opportunities{% endblock %}
-{% block content %}
+{% extends "engine_split.html" if board is not none else "base.html" %}{% from "_ui.html" import state, icon %}{% block title %}Ranked opportunities{% endblock %}
+{% block pane %}
+{% if board is not none %}
+<div class="pane-empty"><h2>Pick a company</h2>
+<p>Its drafts open here, the LinkedIn DM and the email, ready to send. A company without drafts yet shows its steps.</p>
+{% set ready = board|selectattr('group', 'equalto', 'ready')|list %}
+{% if ready %}<p><a class="btn" href="/engine/opportunities/{{ ready[0].opportunity.id }}">Open the first ready drafts</a></p>
+<p class="note">{{ ready|length }} compan{{ 'y has' if ready|length == 1 else 'ies have' }} drafts ready.</p>{% endif %}</div>
+{% else %}
 <header class="page-head"><div><h1>Ranked opportunities</h1>
-<p class="page-sub">{% if board is not none %}Every company you uploaded, where it stands now. Open one to see each step.{% else %}Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.{% endif %}</p></div>
+<p class="page-sub">Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.</p></div>
 <div class="actions"><a class="btn" href="/engine/upload">Add companies</a>
 {% if cid %}<details class="delete-list"><summary aria-label="Delete this list" title="Delete this list">{{ icon('delete') }} Delete list</summary>
 <div class="delete-list-box"><p><b>Delete this list?</b> Every company in it is removed, whatever stage it reached, with its research, drafts and LinkedIn steps, so you can upload the sheet again. Emails already sent stay on record, and what was spent stays in Usage.</p>
@@ -11,73 +18,6 @@
 <a href="/engine?campaign={{ c.id }}" title="{{ c.name }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name|list_label }}</a>{% endfor %}</nav>{% endif %}
 
 {% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
-{% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
-{% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
-{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Each company is screened, researched and drafted in turn. The bar below shows how far it has got.</p>
-{% if r.rejected or r.warnings %}<ul class="points">{% for line, why in r.rejected %}<li>Row {{ line }}: {{ (why)|prose }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ (w)|prose }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
-
-{% if board is not none %}
-{% include "_worker.html" %}
-{% set failed = board|selectattr('current.retry_task')|list|length %}
-{% if failed %}<div class="list-progress"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause, then run them again.</p>
-<ul class="points">{% for detail, group in board|selectattr('current.retry_task')|groupby('current.detail') %}{% if loop.index <= 3 %}
-<li>{{ group[0].current.name }}, {{ group|length }} compan{{ 'y' if group|length == 1 else 'ies' }}: {{ (detail)|prose }}</li>{% endif %}{% endfor %}</ul>
-</div>{% endif %}
-{% set li = limits.linkedin_requests %}{% set em = limits.emails %}
-{% if li.reached %}<div class="banner warn" role="status"><b>Limit reached for today on LinkedIn DM.</b> {{ li.used }} of {{ li.cap }} connection requests went today. The next can go after midnight UTC.</div>{% endif %}
-{% if em.cap == 0 %}<div class="banner warn" role="status"><b>No email can go today:</b> no mailbox is active. Turn one on in Mailboxes and controls.</div>
-{% elif em.reached %}<div class="banner warn" role="status"><b>Limit reached for today on email.</b> {{ em.used }} of {{ em.cap }} emails went today. The next can go tomorrow.</div>{% endif %}
-<section aria-labelledby="limits-head" class="limits-box"><h2 id="limits-head" class="visually-hidden">Today's limits</h2>
-<dl class="limits">{% for l in limits.values() %}<div class="limit{{ ' limit-out' if l.reached }}"><dt>{{ l.label }}</dt>
-<dd class="limit-left">{% if l.cap == 0 %}None can go today{% else %}<b>{{ l.left }}</b> of {{ l.cap }} left today{% endif %}</dd>
-<dd><meter min="0" max="{{ l.cap or 1 }}" value="{{ l.used }}" aria-label="{{ l.label }}: {{ l.used }} of {{ l.cap }} used">{{ l.used }} of {{ l.cap }}</meter></dd></div>{% endfor %}</dl></section>
-
-<section aria-labelledby="board-head"><h2 id="board-head">Companies</h2>
-<form method="post" action="/engine/campaigns/{{ cid }}/run" id="run-form"><input type="hidden" name="csrf" value="{{ csrf }}">
-{% if board %}<div class="run-bar"><label class="check"><input type="checkbox" data-select-all="companies" data-select-in="kanban"> Select all ({{ board|length }})</label>
-<button class="secondary">{{ icon('play') }} Run selected</button>
-<button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies, whatever stage they reached? Their research, drafts and LinkedIn steps are removed. Ticking them all deletes the list too, so you can upload the sheet again.">{{ icon('delete') }} Delete selected</button>
-<span class="note">Run moves a company on now: a stopped step is tried again, a company waiting for its batch starts, and the worker runs at once.</span></div>{% endif %}
-{% macro card(s) %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
-<li class="kcard"><div class="kcard-top"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}">
-<a class="kcard-name" href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ cname }}</a>
-</div>
-{% if s.note and s.note.challenge %}<p class="kcard-why sub">{{ s.note.challenge|truncate(90) }}</p>{% endif %}
-<p class="kcard-who">{% if s.buyer %}{{ s.buyer.full_name }}<span class="sub">{{ s.buyer.role }}</span>{% elif s.contacts %}{{ s.contacts|length }} from your upload<span class="sub">one is chosen next</span>{% else %}<span class="muted">Contact found next</span>{% endif %}</p>
-{% if s.lane != 'queued' %}<p class="kcard-stage">{% if s.lane in ('ready', 'sent') %}{{ s.channel }}{% else %}<b>{{ st.name }}</b>{% if st.detail %}<span class="sub">{{ (st.detail)|prose }}</span>{% endif %}{% endif %}</p>{% endif %}
-{% if s.lane == 'queued' and s.queued_no %}<p class="kcard-stage">{{ stage('queued', 'Queued, no. ' ~ s.queued_no) }}</p>
-{% elif s.lane == 'working' %}<p class="sub" data-steps="{{ s.company.id }}">{{ s.done_steps }} of {{ s.steps|length }} steps done</p>{% endif %}
-{% for f in s.flags %}<p class="sub warn">{{ (f)|prose }}</p>{% endfor %}
-{% if s.lane == 'attention' %}<p class="kcard-next">{{ (s.next_for_you)|prose }}</p>
-{% elif s.lane == 'no_contact' %}<p class="muted">{{ (s.no_contact)|prose }}.</p>
-{% endif %}
-<div class="kcard-foot">{% if s.lane == 'ready' %}<a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open drafts</a>{% elif s.lane == 'sent' and s.opportunity %}<a class="btn secondary" href="/engine/opportunities/{{ s.opportunity.id }}">Open drafts</a>{% endif %}
-<span class="kcard-act">{% if s.active %}{{ ring(s, cname) }}{% else %}<button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now, ahead of its batch' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button>{% endif %}
-<button class="icon-btn reject" formaction="/engine/campaigns/{{ cid }}/companies/delete" name="only" value="{{ s.company.id }}" aria-label="Delete: {{ cname }}" title="Delete this company" data-confirm="Delete {{ cname }}, whatever stage it reached?">{{ icon('delete') }}</button></span></div>
-</li>{% endmacro %}
-{% set shown = 12 %}
-<div class="kanban" id="kanban" data-progress="/engine/campaigns/{{ cid }}/progress">
-{% for key, title, tone in lanes %}{% set cards = board|selectattr('lane', 'equalto', key)|list %}
-<section class="lane lane-{{ key }}" aria-labelledby="lane-{{ key }}"><header class="lane-head"><h3 id="lane-{{ key }}">{{ stage(tone, title) }}</h3><span class="lane-count">{{ cards|length }}</span>
-{% if cards %}<label class="check lane-pick" title="Select every company in {{ title }}"><input type="checkbox" data-select-all="companies" data-select-in="lane-list-{{ key }}"><span class="visually-hidden">Select every company in {{ title }}</span></label>{% endif %}</header>
-<div id="lane-list-{{ key }}">{% if cards %}<ol class="lane-cards">{% for s in cards[:shown] %}{{ card(s) }}{% endfor %}</ol>
-{% if cards|length > shown %}<details class="lane-more"><summary>Show {{ cards|length - shown }} more</summary><ol class="lane-cards">{% for s in cards[shown:] %}{{ card(s) }}{% endfor %}</ol></details>{% endif %}
-{% else %}<p class="lane-empty">{{ {'ready': 'Nothing waiting for you.', 'attention': 'Nothing stopped.', 'working': 'Nothing running now.', 'queued': 'Nothing in line.', 'sent': 'Nothing sent yet.', 'no_contact': 'Every company has someone to reach.'}[key] }}</p>{% endif %}</div>
-</section>{% endfor %}
-</div></form>
-{% set total = board|length %}{% set fin = board|selectattr('finished')|list|length %}{% set run = board|selectattr('running')|list|length %}
-{% if total and fin < total %}<div class="list-progress" data-refresh="30"><p><b>{{ fin }} of {{ total }} compan{{ 'y' if total == 1 else 'ies' }} finished</b>:
-{{ run }} running now, {{ total - fin - run }} waiting their turn.</p>
-{% if batches and batches.count > 1 %}<p>Batch {{ batches.current }} of {{ batches.count }}: {{ batches.size }} companies at a time, in your list's order{% if batches.waiting %}, {{ batches.waiting }} still to start{% endif %}.</p>
-{% if batches.ready %}<form method="post" action="/engine/campaigns/{{ cid }}/next-batch" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}">
-<button>Start the next {{ [batches.size, batches.waiting]|min }}</button></form>
-{% elif batches.waiting %}<p class="note">Start the next {{ [batches.size, batches.waiting]|min }} once these all have drafts ready or are left out.</p>{% endif %}{% endif %}
-<progress max="{{ total }}" value="{{ fin }}" aria-label="Companies finished">{{ fin }} of {{ total }}</progress>
-<p class="note">A company is finished when every step is done, or it stopped, or it is waiting for you.</p></div>{% endif %}
-<p class="note">Open a company to see every step and when the next one starts.{% if cid %}
-<a href="/engine/export.csv?campaign={{ cid }}">Export approved drafts as CSV</a>{% endif %}</p>
-</section>
-{% else %}
 {% if m %}<dl class="stats">
   <div class="stat"><dt>Qualified opportunities</dt><dd class="stat-value">{{ m.qualified_opportunities }}</dd><dd>drafted for review or further</dd></div>
   <div class="stat"><dt>Research cost</dt><dd class="stat-value">${{ '%.3f' % m.research_cost_usd|float }}</dd><dd>{{ m.research_hours }} task hours</dd></div>

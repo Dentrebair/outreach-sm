@@ -1,15 +1,16 @@
-{% extends "base.html" %}{% from "_ui.html" import crumbs, in_link, miss_warning, stage %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
-{% block content %}
+{% extends "engine_split.html" if board is defined and board is not none else "base.html" %}{% from "_ui.html" import crumbs, in_link, miss_warning, stage %}{% block title %}{{ s.company.name.split("|")[0].strip() }}{% endblock %}
+{% block pane %}
+{% set split = board is defined and board is not none %}
 {% set co = s.company %}
 {% set labels = {'done': 'Done', 'working': 'In progress', 'stopped': 'Stopped', 'waiting': 'Waiting for you', 'todo': 'Not started'} %}
-<header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine'), (camp.name|list_label, '/engine?campaign=' ~ cid)]) }}
-<h1>{{ co.name.split("|")[0].strip() }}</h1>
+<header class="page-head"><div>{% if split %}<h2 class="pane-title">{{ co.name.split("|")[0].strip() }}</h2>{% else %}{{ crumbs([('Ranked opportunities', '/engine'), (camp.name|list_label, '/engine?campaign=' ~ cid)]) }}
+<h1>{{ co.name.split("|")[0].strip() }}</h1>{% endif %}
 <p class="page-sub">{{ [co.city, co.country]|select|join(', ') }}
 {% if co.website %}<a href="{{ co.website }}" rel="noopener" target="_blank">{{ co.canonical_domain }}</a>{% elif co.canonical_domain %}{{ co.canonical_domain }}{% endif %}
 <span class="badge">{{ s.channel }}</span>{% for f in s.flags %}<span class="badge b-warn">{{ (f)|prose }}</span>{% endfor %}</p></div>
 {% if s.draft %}<div class="actions"><a class="btn" href="/engine/opportunities/{{ s.opportunity.id }}">Open the drafts</a></div>{% endif %}</header>
 
-{% include "_worker.html" %}
+{% if not split %}{% include "_worker.html" %}{% endif %}
 <div class="company-grid">
 <section aria-labelledby="pipe-head"{% if not s.finished %} data-refresh="30"{% endif %}><h2 id="pipe-head">Pipeline</h2>
 <p class="note">{{ s.done_steps }} of {{ s.steps|length }} steps done. Each step starts by itself when the one before it finishes.</p>

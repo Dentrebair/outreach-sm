@@ -680,7 +680,7 @@ without a website is used, with a note that its domain was not checked.
 
 **D-096: the list page.** `CompanyStatus.queued_no`, `.active` and `.percent` drive "Queued, no. N" and the progress
 ring (`_ui.ring`). `GET /engine/campaigns/{id}/progress?ids=...` returns each company's percent and whether work is
-still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. (D-101 replaced the pages with Kanban lanes.)
+still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. (D-101 replaced the pages with Kanban lanes; D-103 with the split list.)
 
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
@@ -772,6 +772,26 @@ the drafter to offer a different automation; a redraft must pass the offer check
 does and returns `Limit(used, cap, left, reached)` for `linkedin_requests`, `emails`, `linkedin_checks` and
 `email_lookups`. The app's `limits_today()` counts in the mode Send would use (dry-run counters while live sending is off).
 
-**D-101: the Kanban board.** `CompanyStatus.lane` puts each company in one of `board.LANES`: `ready` (drafts waiting for
+**D-101: the Kanban board** (lanes replaced by D-103). `CompanyStatus.group` puts each company in one of `board.GROUPS`: `ready` (drafts waiting for
 you), `attention` (stopped, or waiting on you without drafts), `working`, `queued`, `sent`, `no_contact`. The progress
 ring poller reads `[data-progress]` on the board and accepts up to 100 ids.
+
+**D-102: drafts from the sheet.** `uploads.parse` reads `DRAFT_KEYS` (`email_subject`, `email_body`, `li_note`,
+`li_message`) by exact header or `_draft_header`'s word rules, keeping paragraphs (`_para`); a long text in the Email or
+LinkedIn column counts as a draft. Each row's texts go to `engine_sheet_drafts` with the row contact's `person_key`
+(`contact_key`). `sheet.addressee` makes the buyer step choose the contact the drafts name; `sheet.draft_for` gives the
+draft step that contact's texts (or the row with no contact), and `drafts.sheet_output` turns them into the first version
+with no model call (`sheet.fill` fills [First name] and [Company]). `engine_drafts.sheet_email` and `sheet_linkedin` mark
+the operator's own text: `drafts.problems` then blocks only on the opportunity's verdict, and
+`linkedin_texts.problems` only on `hard_problems` (both texts present, note within `note_max_chars`); the rest comes from
+`drafts.warnings` and shows as "From your sheet, word for word" beside the part. A full model regeneration of a part
+clears its flag; with one LinkedIn text from the sheet, `queue_texts` asks the model for the other only (`only`), and its
+semantic check judges only the new text.
+
+**D-103: the split view.** `engine_split.html` (extends `base.html`, which now has a `pane` block inside `content`) holds
+the list's head, limits, progress and the company list (`.split-list`), with `{% block pane %}` on the right
+(`.split-pane`). `engine.html`, `engine_opportunity.html` and `engine_company.html` extend it when the route passes a
+`board` (`engine_list` in app.py, used by `/engine`, `/engine/opportunities/{oid}` and `/engine/companies/{id}` for an
+uploaded list), and `base.html` otherwise. Status filters are CSS (`:has`), the list keeps its scroll position and filter
+in `sessionStorage`, Select all ticks only shown rows, and the progress poller shows "Refresh the list" instead of
+reloading while a pane is open (`data-pane-open`).

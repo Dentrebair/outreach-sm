@@ -1,0 +1,81 @@
+{% extends "base.html" %}{% from "_ui.html" import icon, ring, stage %}
+{# D-103: an uploaded list's page: its companies on the left, the open company's drafts (or steps) on the right. Each
+   side scrolls on its own. The list page, a draft and a company's steps all render here, so every action on a draft
+   comes back to the same view. #}
+{% block page_class %} page-split{% endblock %}
+{% block content %}
+{% set selected = selected|default(none) %}
+<header class="page-head"><div><h1>Ranked opportunities</h1></div>
+<div class="actions"><a class="btn" href="/engine/upload">Add companies</a>
+<details class="delete-list"><summary aria-label="Delete this list" title="Delete this list">{{ icon('delete') }} Delete list</summary>
+<div class="delete-list-box"><p><b>Delete this list?</b> Every company in it is removed, whatever stage it reached, with its research, drafts and LinkedIn steps, so you can upload the sheet again. Emails already sent stay on record, and what was spent stays in Usage.</p>
+<form method="post" action="/engine/campaigns/{{ cid }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Delete the list</button></form></div></details></div></header>
+
+{% if campaigns %}<nav class="list-tabs" aria-label="Lists">{% for c in campaigns %}
+<a href="/engine?campaign={{ c.id }}" title="{{ c.name }}"{% if c.id|string == cid %} aria-current="true"{% endif %}>{{ c.name|list_label }}</a>{% endfor %}</nav>{% endif %}
+
+{% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
+{% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. Each one's ring fills as its steps finish.</div>{% endif %}
+{% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
+{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}.</p>
+{% if r.rejected or r.warnings %}<details class="fold-inline"><summary>{{ r.rejected|length + r.warnings|length }} row note{{ '' if r.rejected|length + r.warnings|length == 1 else 's' }}</summary><ul class="points">{% for line, why in r.rejected %}<li>Row {{ line }}: {{ (why)|prose }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ (w)|prose }}</li>{% endfor %}</ul></details>{% endif %}</div>{% endif %}
+{% include "_worker.html" %}
+{% set failed = board|selectattr('current.retry_task')|list|length %}
+{% if failed %}<div class="banner warn"><p><b>{{ failed }} compan{{ 'y' if failed == 1 else 'ies' }} stopped on an error.</b> Fix the cause, then run them again.</p>
+<ul class="points">{% for detail, group in board|selectattr('current.retry_task')|groupby('current.detail') %}{% if loop.index <= 3 %}
+<li>{{ group[0].current.name }}, {{ group|length }} compan{{ 'y' if group|length == 1 else 'ies' }}: {{ (detail)|prose }}</li>{% endif %}{% endfor %}</ul></div>{% endif %}
+{% set li = limits.linkedin_requests %}{% set em = limits.emails %}
+{% if li.reached %}<div class="banner warn" role="status"><b>Limit reached for today on LinkedIn DM.</b> {{ li.used }} of {{ li.cap }} connection requests went today. The next can go after midnight UTC.</div>{% endif %}
+{% if em.cap == 0 %}<div class="banner warn" role="status"><b>No email can go today:</b> no mailbox is active. Turn one on in Mailboxes and controls.</div>
+{% elif em.reached %}<div class="banner warn" role="status"><b>Limit reached for today on email.</b> {{ em.used }} of {{ em.cap }} emails went today. The next can go tomorrow.</div>{% endif %}
+
+<div class="split-meta">
+<section aria-labelledby="limits-head" class="limits-box"><h2 id="limits-head" class="visually-hidden">Today's limits</h2>
+<dl class="limits">{% for l in limits.values() %}<div class="limit{{ ' limit-out' if l.reached }}"><dt>{{ l.label }}</dt>
+<dd class="limit-left">{% if l.cap == 0 %}None can go today{% else %}<b>{{ l.left }}</b> of {{ l.cap }} left today{% endif %}</dd>
+<dd><meter min="0" max="{{ l.cap or 1 }}" value="{{ l.used }}" aria-label="{{ l.label }}: {{ l.used }} of {{ l.cap }} used">{{ l.used }} of {{ l.cap }}</meter></dd></div>{% endfor %}</dl></section>
+</div>
+
+<div class="split">
+<section class="split-list" id="list-scroll" data-key="{{ cid }}" aria-labelledby="list-head">
+{% set total = board|length %}{% set fin = board|selectattr('finished')|list|length %}{% set run = board|selectattr('running')|list|length %}
+{% if total and fin < total %}<div class="list-progress"{% if selected is none %} data-refresh="30"{% endif %}><p><b>{{ fin }} of {{ total }} finished</b>, {{ run }} running, {{ total - fin - run }} waiting.
+{% if batches and batches.count > 1 %}Batch {{ batches.current }} of {{ batches.count }}{% if batches.waiting %}, {{ batches.waiting }} still to start{% endif %}.{% endif %}</p>
+<progress max="{{ total }}" value="{{ fin }}" aria-label="Companies finished">{{ fin }} of {{ total }}</progress>
+{% if batches and batches.count > 1 and batches.ready %}<form method="post" action="/engine/campaigns/{{ cid }}/next-batch"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button class="secondary">Start the next {{ [batches.size, batches.waiting]|min }}</button></form>
+{% elif batches and batches.count > 1 and batches.waiting %}<p class="note">Start the next {{ [batches.size, batches.waiting]|min }} once these all have drafts ready or are left out.</p>{% endif %}</div>{% endif %}
+<div class="list-top"><h2 id="list-head">Companies <span class="count">{{ board|length }}</span></h2>
+<div class="filters" role="radiogroup" aria-label="Show">
+<label class="chip"><input type="radio" name="show" value="all" checked> All</label>
+{% for key, label, tone in groups %}{% set n = board|selectattr('group', 'equalto', key)|list|length %}{% if n %}
+<label class="chip"><input type="radio" name="show" value="{{ key }}"> {{ label }} <span class="chip-n">{{ n }}</span></label>{% endif %}{% endfor %}</div>
+<p id="list-moved" class="note" role="status" hidden>Some companies moved on. <a href="">Refresh the list</a></p></div>
+<form method="post" action="/engine/campaigns/{{ cid }}/run" id="run-form"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if board %}<div class="run-bar"><label class="check"><input type="checkbox" data-select-all="companies" data-select-in="company-list"> Select all shown</label>
+<button class="icon-btn" aria-label="Run the ticked companies" title="Run the ticked companies now">{{ icon('play') }}</button>
+<button class="icon-btn reject" formaction="/engine/campaigns/{{ cid }}/companies/delete" aria-label="Delete the ticked companies" title="Delete the ticked companies" data-confirm="Delete the ticked companies, whatever stage they reached? Their research, drafts and LinkedIn steps are removed. Ticking them all deletes the list too, so you can upload the sheet again.">{{ icon('delete') }}</button></div>{% endif %}
+<ol class="clist" id="company-list" data-progress="/engine/campaigns/{{ cid }}/progress">
+{% for s in board %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
+{% set open_here = '/engine/opportunities/' ~ s.opportunity.id if s.draft and s.opportunity else '/engine/companies/' ~ s.company.id ~ '?campaign=' ~ cid %}
+<li class="crow" data-group="{{ s.group }}">
+<input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}">
+<a class="crow-main" href="{{ open_here }}"{% if s.company.id|string == selected %} aria-current="page"{% endif %}>
+<span class="crow-name">{{ cname }}</span>
+<span class="crow-who">{% if s.buyer %}{{ s.buyer.full_name }}, {{ s.buyer.role }}{% elif s.contacts %}{{ s.contacts|length }} contact{{ '' if s.contacts|length == 1 else 's' }} from your sheet{% else %}Contact found next{% endif %}</span>
+<span class="crow-stage">{% if s.group == 'ready' %}{{ stage('waiting', 'Drafts ready') }} {{ s.channel }}
+{% elif s.group == 'sent' %}{{ stage('done', 'Sent') }} {{ s.channel }}
+{% elif s.group == 'queued' %}{{ stage('queued', 'Queued, no. ' ~ s.queued_no if s.queued_no else 'Queued') }}
+{% elif s.group == 'working' %}{{ stage('working', st.name) }} <span data-steps="{{ s.company.id }}">{{ s.done_steps }} of {{ s.steps|length }} steps done</span>
+{% elif s.group == 'no_contact' %}{{ stage('todo', 'No contact found') }} {{ (s.no_contact)|prose }}
+{% else %}{{ stage('stopped', st.name) }} {{ (s.next_for_you)|prose }}{% endif %}</span>
+{% for f in s.flags %}<span class="crow-flag">{{ (f)|prose }}</span>{% endfor %}</a>
+<span class="crow-act">{% if s.active %}{{ ring(s, cname) }}{% else %}<button class="icon-btn icon-btn-sm" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now, ahead of its batch' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button>{% endif %}
+<button class="icon-btn icon-btn-sm reject" formaction="/engine/campaigns/{{ cid }}/companies/delete" name="only" value="{{ s.company.id }}" aria-label="Delete: {{ cname }}" title="Delete this company" data-confirm="Delete {{ cname }}, whatever stage it reached?">{{ icon('delete') }}</button></span>
+</li>{% else %}<li class="list-empty">No companies in this list.</li>{% endfor %}
+</ol></form>
+<p class="note list-foot"><a href="/engine/export.csv?campaign={{ cid }}">Export approved drafts as CSV</a></p>
+</section>
+<div class="split-pane" id="pane"{% if selected is not none %} data-pane-open{% endif %}>{% block pane %}{% endblock %}</div>
+</div>
+{% endblock %}

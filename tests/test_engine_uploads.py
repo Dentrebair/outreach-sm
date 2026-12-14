@@ -99,7 +99,7 @@ def test_an_xlsx_with_dates_and_numeric_phones_is_read():
     ws.append(uploads.COLUMNS + ["Notes"])
     ws.append(["Alpha Fixture", "https://alpha-fixture.example", "AE", "Dubai", "Hiring three planners", "job posting",
                "https://news.example/a", None, dt.datetime(2026, 11, 2), None, None, None,
-               "Lina Fixture", "Head of Planning", None, "lina@alpha-fixture.example", 971500000000, "x"])
+               "Lina Fixture", "Head of Planning", None, "lina@alpha-fixture.example", 971500000000, None, None, None, None, "x"])
     buf = io.BytesIO()
     wb.save(buf)
     p = uploads.parse("list.xlsx", buf.getvalue())
@@ -311,8 +311,8 @@ def test_a_company_nobody_can_be_reached_at_moves_to_no_contact_found_by_itself(
     assert board.statuses(db, res.campaign_id, co)[0].no_contact == "no LinkedIn profile or email address found for Lina Fixture"
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={res.campaign_id}").text
-    lane = page.split('id="lane-list-no_contact"', 1)[1].split("</section>", 1)[0]
-    assert "Lina Fixture" in lane or "no LinkedIn profile or email address found" in lane
+    row = page.split('data-group="no_contact"', 1)[1].split("</li>", 1)[0]
+    assert "No contact found" in row and "No LinkedIn profile or email address found" in row
     assert " Delete list</summary>" in page
 
     db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, reason, status) VALUES (%s,%s,'fixture','finding')",
@@ -321,7 +321,7 @@ def test_a_company_nobody_can_be_reached_at_moves_to_no_contact_found_by_itself(
     db.run("UPDATE engine_email_lookups SET status='not_found' WHERE contact_id=%s", (lina,))
     db.run("UPDATE engine_opportunities SET contact_pending=false WHERE id=%s", (opp,))      # an address was found
     assert board.statuses(db, res.campaign_id, co)[0].no_contact is None
-    assert "Every company has someone to reach." in client.get(f"/engine?campaign={res.campaign_id}").text
+    assert 'data-group="no_contact"' not in client.get(f"/engine?campaign={res.campaign_id}").text
 
 
 def workbook(*tabs: tuple[str, list[list]]) -> bytes:
@@ -546,8 +546,8 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
                     follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].endswith("&uploaded=1")
     home = client.get(r.headers["location"])
-    assert "Uploaded list.csv." in home.text and "Alpha Fixture" in home.text and "Quotes take days" in home.text
-    assert "1 from your upload" in home.text
+    assert "Uploaded list.csv." in home.text and "Alpha Fixture" in home.text
+    assert "1 contact from your sheet" in home.text
     assert 'class="list-tabs"' in home.text and ">Board (FIXTURE)</a>" in home.text              # D-077: a quiet tab
     assert "Export approved drafts as CSV" in home.text and "Export approved drafts (CSV)" not in home.text
     cid = r.headers["location"].split("campaign=")[1].split("&")[0]
@@ -661,7 +661,7 @@ def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list
     cid = upload(db, cfg_engine, many(3)).campaign_id
     ids = {r["name"]: str(r["id"]) for r in db.all("SELECT id, name FROM engine_companies WHERE name LIKE 'Co0%%'")}
     page = client.get(f"/engine?campaign={cid}").text
-    assert "Delete selected" in page and page.count('aria-label="Delete: ') == 3 and "data-confirm=" in page
+    assert 'aria-label="Delete the ticked companies"' in page and page.count('aria-label="Delete: ') == 3 and "data-confirm=" in page
 
     r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "only": ids["Co02 Fixture"]},
                     follow_redirects=False)

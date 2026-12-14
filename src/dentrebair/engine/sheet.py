@@ -13,11 +13,15 @@ The operator's sheet is the research. Once screening's first part has checked th
 
 No company stops here for want of an offer (D-089).
 
+D-102: the sheet may also carry the outreach itself (email subject and body, LinkedIn note and message); see
+`draft_for` and `addressee` below.
+
 It writes the records the buyer and draft steps read (a research row, the claims, the opportunity, a verification
 and a solution, all marked as from the sheet) and queues the buyer step. Code, not a model, decides all of it.
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -115,3 +119,53 @@ def prepare(ctx: TaskContext, co: dict, notes: list[str]) -> dict[str, Any]:
               {"kind": kind, "row": row["seq"], "claims": len(claim_ids)})
     queued = queue_buyer(ctx.db, camp, cid, oid)
     return {"offer": kind, "opportunity_id": oid, "claims": len(claim_ids), "buyer": queued, "notes": notes}
+
+
+# ---------------------------------------------------------------- D-102: drafts written in the sheet
+PLACEHOLDER = re.compile(r"\[\s*([a-z _]{2,30})\s*\]|\{\{?\s*([a-z _]{2,30})\s*\}?\}", re.I)
+FIRST_NAME = {"first name", "firstname", "first_name", "name", "contact name", "contact first name"}
+COMPANY = {"company", "company name", "companyname", "company_name"}
+
+
+def sheet_drafts(db: Any, campaign_id: str, company_id: str) -> list[dict]:
+    return db.all("SELECT * FROM engine_sheet_drafts WHERE campaign_id=%s AND company_id=%s ORDER BY seq",
+                  (campaign_id, company_id))
+
+
+def addressee(db: Any, campaign_id: str, company_id: str, uploaded: list[dict]) -> dict | None:
+    """The uploaded contact the sheet's drafts are written to (the first one named), who is then the buyer."""
+    from dentrebair.engine.buyers import person_key
+    by_key = {person_key(u["full_name"]): u for u in uploaded}
+    return next((by_key[d["contact_key"]] for d in sheet_drafts(db, campaign_id, company_id)
+                 if d["contact_key"] in by_key), None)
+
+
+def draft_for(db: Any, campaign_id: str, company_id: str, contact_name: str | None) -> dict | None:
+    """The sheet's texts for this contact: the ones on their own row, else the ones on a row with no contact. Texts
+    written to someone else are never used for this contact."""
+    from dentrebair.engine.buyers import person_key
+    rows = sheet_drafts(db, campaign_id, company_id)
+    key = person_key(contact_name) if contact_name else None
+    return next((r for r in rows if key and r["contact_key"] == key), None) or \
+        next((r for r in rows if r["contact_key"] is None), None)
+
+
+def fill(text: str | None, contact_name: str | None, company_name: str | None) -> str | None:
+    """[First name] and [Company] filled in; any other placeholder is left for the operator (see `placeholders`)."""
+    if not text:
+        return text
+    first = (contact_name or "").split()[0] if (contact_name or "").split() else None
+
+    def one(m: re.Match) -> str:
+        name = " ".join((m.group(1) or m.group(2)).lower().split())
+        if name in FIRST_NAME and first:
+            return first
+        if name in COMPANY and company_name:
+            return company_name
+        return m.group(0)
+    return PLACEHOLDER.sub(one, text)
+
+
+def placeholders(*texts: str | None) -> list[str]:
+    """Placeholders still in the texts, like [Pain point] or {{role}}."""
+    return list(dict.fromkeys(m.group(0) for t in texts if t for m in PLACEHOLDER.finditer(t)))

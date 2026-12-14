@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from pydantic import Field
 
-from dentrebair.engine.sheet import asks
+from dentrebair.engine.sheet import asks, draft_for, fill, placeholders
 from dentrebair.agents.llm import LLMGateway
 from dentrebair.agents.prompts import load_file_prompt
 from dentrebair.engine import llm as engine_llm
@@ -369,36 +369,41 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
                       "updated_at=now() WHERE id=%s",
                       (J(d.assessment["desire"]), J(d.assessment["urgency"]), J(d.assessment["trust"]),
                        d.readiness.level.value if d.readiness.level else None, J(d.readiness.missing), oid))
-        if d.readiness.level is None:
+        sheet = None if redraft_of else draft_for(ctx.db, str(d.opp["campaign_id"]), str(d.company["id"]),
+                                                  d.buyer["full_name"] if d.buyer else None)
+        mine = bool(sheet and sheet["subject"] and sheet["body"])     # D-102: the sheet's email, word for word
+        if d.readiness.level is None and not mine:
             note = "not ready for outreach; " + ("the draft is unchanged" if redraft_of else "no draft written")
             return {"readiness": None, "missing": d.readiness.missing, "note": note}
-        if deps.llm is None:
-            raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
-        level = d.readiness.level
-        payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"opportunity_id: {oid}", *feedback], limits=[
-            f"Word limit for the body: {deps.cfg.outreach.max_words}; for each paragraph: "
-            f"{deps.cfg.outreach.max_paragraph_words}"]))
-
-        def semantic(out: DraftOutput) -> list[str]:
-            errs = [] if out.opportunity_id == oid else [f"opportunity_id must be {oid}"]
-            if out.proof and d.proof is None:
-                errs.append("proof is true but the trust item is not existing proof")
-            checks = check_context(d, deps.cfg, level, out.proof)
-            if redraft_of:                      # D-099: a new automation has no evidence, so it is asked, not stated
-                checks = with_changes(checks, offer=True)
-            return errs + check_text(out.subject, out.body, out.claims, checks)
-
-        prompt = load_file_prompt(WORKER)
-        res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=[],
-                                    payload=payload, output_model=DraftOutput, tier=deps.cfg.outreach.model_tier,
-                                    max_tokens=deps.cfg.outreach.max_tokens, prompt_version=prompt.version, semantic=semantic)
-        out: DraftOutput = res.output
-        notes = retry_note(WORKER, res)
-        if redraft_of:
-            result = replace(ctx, deps.cfg, d, out, level, res.model, res.prompt_version, notes, redraft_of)
+        level = d.readiness.level or Readiness.L1
+        if mine:
+            out, model, version, notes = sheet_output(d, sheet), None, None, ["the email is the one in your sheet (D-102)"]
         else:
-            result = store(ctx, d, out, level, res.model, res.prompt_version, notes,
-                           include_image=deps.cfg.outreach.images.default_included)
+            if deps.llm is None:
+                raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
+            payload = "\n".join(brief_lines(d, deps.today(), level, head=[f"opportunity_id: {oid}", *feedback], limits=[
+                f"Word limit for the body: {deps.cfg.outreach.max_words}; for each paragraph: "
+                f"{deps.cfg.outreach.max_paragraph_words}"]))
+
+            def semantic(out: DraftOutput) -> list[str]:
+                errs = [] if out.opportunity_id == oid else [f"opportunity_id must be {oid}"]
+                if out.proof and d.proof is None:
+                    errs.append("proof is true but the trust item is not existing proof")
+                checks = check_context(d, deps.cfg, level, out.proof)
+                if redraft_of:                      # D-099: a new automation has no evidence, so it is asked, not stated
+                    checks = with_changes(checks, offer=True)
+                return errs + check_text(out.subject, out.body, out.claims, checks)
+
+            prompt = load_file_prompt(WORKER)
+            res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=[],
+                                        payload=payload, output_model=DraftOutput, tier=deps.cfg.outreach.model_tier,
+                                        max_tokens=deps.cfg.outreach.max_tokens, prompt_version=prompt.version, semantic=semantic)
+            out, model, version, notes = res.output, res.model, res.prompt_version, retry_note(WORKER, res)
+        if redraft_of:
+            result = replace(ctx, deps.cfg, d, out, level, model, version, notes, redraft_of)
+        else:
+            result = store(ctx, d, out, level, model, version, notes,
+                           include_image=deps.cfg.outreach.images.default_included, sheet=sheet, sheet_email=mine)
         if deps.on_drafted is not None:
             result["image"] = deps.on_drafted(result["draft_id"])
         if not redraft_of:                  # D-063: a buyer already on the LinkedIn route gets the note and first message
@@ -409,23 +414,44 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
     return {"draft": draft}
 
 
+def _names(d: DraftInputs) -> tuple[str | None, str]:
+    """The contact's name and the company's, for the placeholders in the sheet's texts."""
+    return d.buyer["full_name"] if d.buyer else None, d.company["name"].split("|")[0].strip()
+
+
+def sheet_output(d: DraftInputs, sheet: dict) -> DraftOutput:
+    """D-102: the sheet's email as the draft, with [First name] and [Company] filled in. Not a model's output, so not
+    validated as one: its checks are shown as warnings (`warnings`)."""
+    return DraftOutput.model_construct(
+        opportunity_id=str(d.opp["id"]), subject=fill(sheet["subject"], *_names(d)), body=fill(sheet["body"], *_names(d)),
+        claims=[], proof=False, arguments=Arguments.model_construct(desire="from your sheet", urgency="from your sheet",
+                                                                    trust="from your sheet"))
+
+
 def store(ctx: TaskContext, d: DraftInputs, out: DraftOutput, level: Readiness, model: str | None, version: str | None,
-          notes: list[str], include_image: bool = False) -> dict[str, Any]:
+          notes: list[str], include_image: bool = False, sheet: dict | None = None, sheet_email: bool = False) -> dict[str, Any]:
+    """The first version. `sheet`: the sheet's texts for this contact (D-102); its LinkedIn note and first message, when
+    given, are stored with the email, and `sheet_email` marks the email as the sheet's own."""
     oid = str(d.opp["id"])
     recipient = d.buyer["email"] if deliverable(d.buyer) else None
     cited = _cited(d, out)
-    h = content_hash(recipient, out.subject, out.body)
+    note = fill(sheet["linkedin_note"], *_names(d)) if sheet else None
+    message = fill(sheet["linkedin_message"], *_names(d)) if sheet else None
+    h = draft_hash({"recipient": recipient, "subject": out.subject, "body": out.body, "linkedin_note": note,
+                    "linkedin_message": message})
     with ctx.db.tx() as c:
         did = str(c.execute(
             "INSERT INTO engine_drafts(opportunity_id, company_id, campaign_id, task_id, contact_id, contact_email_id, recipient, "
-            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version, include_image) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            "readiness, subject, body, claims, proof, arguments, content_hash, status, model, prompt_version, include_image, "
+            "linkedin_note, linkedin_message, sheet_email, sheet_linkedin) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
             (oid, d.company["id"], ctx.task["campaign_id"], ctx.task["id"], d.buyer["id"] if d.buyer else None,
              d.buyer["email_id"] if recipient else None, recipient, level.value, out.subject, out.body, J(cited),
              J([d.proof] if out.proof and d.proof else []), J(out.arguments.to_json()), h, DraftStatus.READY.value, model,
-             version, include_image)).fetchone()["id"])
-        c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by) "
-                  "VALUES (%s,1,%s,%s,%s,%s,%s)", (did, out.subject, out.body, recipient, h, "engine:draft"))
+             version, include_image, note, message, sheet_email, bool(note or message))).fetchone()["id"])
+        c.execute("INSERT INTO engine_draft_versions(draft_id, version, subject, body, recipient, content_hash, edited_by, "
+                  "linkedin_note, linkedin_message) VALUES (%s,1,%s,%s,%s,%s,%s,%s,%s)",
+                  (did, out.subject, out.body, recipient, h, "engine:sheet" if sheet_email else "engine:draft", note, message))
         c.execute("UPDATE engine_opportunities SET contact_pending=%s WHERE id=%s", (recipient is None, oid))
         transition_opportunity(c, oid, OpportunityState.READY_FOR_REVIEW, actor="engine:draft")
         audit(c, "engine:draft", "engine:drafted", "engine_draft", did, {"readiness": level.value, "claims": [x["label"] for x in cited],
@@ -455,7 +481,7 @@ def replace(ctx: TaskContext, cfg: EngineConfig, d: DraftInputs, out: DraftOutpu
         v = _new_version(c, row, subject=out.subject, body=out.body, recipient=row["recipient"], email_id=row["contact_email_id"],
                          actor="engine:redraft", why="redrafted")
         c.execute("UPDATE engine_drafts SET readiness=%s, claims=%s, proof=%s, arguments=%s, model=%s, prompt_version=%s, "
-                  "task_id=%s, updated_at=now() WHERE id=%s",
+                  "task_id=%s, sheet_email=false, updated_at=now() WHERE id=%s",
                   (level.value, J(cited), J([d.proof] if out.proof and d.proof else []), J(out.arguments.to_json()), model, version,
                    ctx.task["id"], draft_id))
         audit(c, "engine:redraft", "engine:redrafted", "engine_draft", draft_id,
@@ -507,15 +533,35 @@ def problems(db: Database, cfg: EngineConfig, draft: dict, part: str | None = No
     from dentrebair.engine.linkedin_texts import problems as linkedin_problems     # D-063: the note and first message
     if part == "linkedin":
         return linkedin_problems(db, cfg, draft, d)
+    out = [] if draft.get("sheet_email") else _email_checks(d, cfg, draft)           # D-102: the sheet's email only warns
+    if d.opp["verdict"] not in sales.VERIFIED:
+        out.append(f"the opportunity's verdict is now {d.opp['verdict']}")
+    return out if part == "email" else out + linkedin_problems(db, cfg, draft, d)
+
+
+def _email_checks(d: DraftInputs, cfg: EngineConfig, draft: dict) -> list[str]:
     labels = [c["label"] for c in draft["claims"]]
     out = check_text(draft["subject"], draft["body"], labels,
                      check_context(d, cfg, Readiness(draft["readiness"]), bool(draft["proof"])))
     gone = [c["label"] for c in draft["claims"] if c["label"] not in d.usable or d.usable[c["label"]].id != c["claim_id"]]
     if gone:
         out.append(f"claims no longer approved: {', '.join(gone)}")
-    if d.opp["verdict"] not in sales.VERIFIED:
-        out.append(f"the opportunity's verdict is now {d.opp['verdict']}")
-    return out if part == "email" else out + linkedin_problems(db, cfg, draft, d)
+    return out
+
+
+def warnings(db: Database, cfg: EngineConfig, draft: dict) -> dict[str, list[str]]:
+    """D-102: what the checks say about the sheet's own texts, shown beside them but never blocking Send (operator,
+    2026-12-14). A placeholder still in the text is named so it is filled before sending."""
+    if not (draft.get("sheet_email") or draft.get("sheet_linkedin")):
+        return {"email": [], "linkedin": []}
+    d = gather(db, cfg, str(draft["opportunity_id"]))
+    from dentrebair.engine.linkedin_texts import soft_problems
+
+    def left(*texts: str | None) -> list[str]:
+        return [f"still a placeholder: {p}; edit it before sending" for p in placeholders(*texts)]
+    return {"email": left(draft["subject"], draft["body"]) + _email_checks(d, cfg, draft) if draft.get("sheet_email") else [],
+            "linkedin": left(draft.get("linkedin_note"), draft.get("linkedin_message")) + soft_problems(db, cfg, draft, d)
+            if draft.get("sheet_linkedin") else []}
 
 
 def _recheck(c, db: Database, cfg: EngineConfig, did: str) -> tuple[str, list[str]]:

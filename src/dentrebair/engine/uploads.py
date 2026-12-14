@@ -37,7 +37,8 @@ from dentrebair.integrations.reachhunt.client import linkedin_handle
 from dentrebair.persistence.db import Database, J
 
 COLUMNS = ["Company", "Website", "Country", "City", "Pain point", "Evidence type", "Link", "Quote", "Date", "Angle",
-           "Automation", "Why it fits", "Contact name", "Title", "LinkedIn", "Email", "Phone"]
+           "Automation", "Why it fits", "Contact name", "Title", "LinkedIn", "Email", "Phone",
+           "Email subject", "Email body", "LinkedIn note", "LinkedIn message"]
 COLUMN_NOTES = {
     "Company": "Required. The company's name.",
     "Website": "Optional. Rows with the same website are one company. Without one, the app cannot look up email "
@@ -60,6 +61,12 @@ COLUMN_NOTES = {
     "LinkedIn": "Optional. Their profile link (linkedin.com/in/...). With one, the first message goes on LinkedIn.",
     "Email": "Optional. Used as the recipient you supplied.",
     "Phone": "Optional. Shown on the company page; nothing calls it.",
+    "Email subject": "Optional. Your email's subject line, used word for word.",
+    "Email body": "Optional. Your email, used word for word (blank lines between paragraphs). On a contact's row it is "
+                  "for that contact, who is then the one contacted; on a row with no contact, for whoever is chosen. "
+                  "[First name] is filled in.",
+    "LinkedIn note": "Optional. The connection request note, used word for word. LinkedIn allows 300 characters.",
+    "LinkedIn message": "Optional. The first LinkedIn message after they accept, used word for word.",
 }
 HEADERS = {
     "company": "company", "company name": "company", "name": "company", "organisation": "company", "organization": "company",
@@ -85,7 +92,10 @@ HEADERS = {
     "title": "title", "role": "title", "designation": "title", "job title": "title", "position": "title",
     "linkedin": "linkedin", "linkedin url": "linkedin", "linkedin profile": "linkedin", "profile": "linkedin",
     "email": "email", "email address": "email", "professional email": "email", "work email": "email", "phone": "phone", "mobile": "phone", "phone number": "phone",
+    "subject": "email_subject", "subject line": "email_subject", "cold email": "email_body", "outreach email": "email_body",
+    "first email": "email_body", "first message": "li_message", "dm": "li_message",
 }
+DRAFT_KEYS = ("email_subject", "email_body", "li_note", "li_message")     # D-102: the outreach texts, used word for word
 COUNTRIES = {"india": "IN", "united arab emirates": "AE", "uae": "AE", "saudi arabia": "SA", "ksa": "SA", "qatar": "QA",
              "oman": "OM", "kuwait": "KW", "bahrain": "BH", "united kingdom": "GB", "uk": "GB", "england": "GB",
              "united states": "US", "usa": "US", "singapore": "SG", "australia": "AU", "canada": "CA"}
@@ -126,6 +136,13 @@ class PainPoint:
 
 
 @dataclass
+class SheetDraft:
+    line: int
+    contact_key: str | None                      # person_key of the contact on the row; None: for whoever is chosen
+    texts: dict[str, str]                        # DRAFT_KEYS -> text
+
+
+@dataclass
 class Company:
     line: int
     name: str
@@ -139,6 +156,7 @@ class Company:
     contacts: list[Contact] = field(default_factory=list)
     pain_points: list[PainPoint] = field(default_factory=list)
     extra: dict[str, list[str]] = field(default_factory=dict)       # columns the app has no field for (D-088)
+    drafts: list[SheetDraft] = field(default_factory=list)          # D-102: the outreach texts the sheet gives
 
 
 @dataclass
@@ -202,7 +220,32 @@ def read_sheets(filename: str, data: bytes) -> list[Sheet]:
 
 
 def _header(name: str) -> str | None:
-    return HEADERS.get(" ".join(name.lower().replace("_", " ").replace("-", " ").split()))
+    key = " ".join(name.lower().replace("_", " ").replace("-", " ").split())
+    return HEADERS.get(key) or _draft_header(key)
+
+
+def _draft_header(key: str) -> str | None:
+    """D-102: a column holding drafted outreach, under any reasonable name ("LinkedIn DM draft", "Email body copy")."""
+    w = set(re.findall(r"[a-z]+", key))
+    if "subject" in w:
+        return "email_subject"
+    if w & {"url", "link", "profile", "source", "status", "date", "id", "address"}:
+        return None
+    if w & {"note", "invite", "invitation", "connect", "connection"}:
+        return "li_note"
+    if w & {"linkedin", "dm", "inmail"} and w & {"message", "dm", "draft", "text", "msg", "copy", "first", "inmail"}:
+        return "li_message"
+    if w & {"email", "mail"} and w & {"body", "draft", "drafted", "message", "copy", "text", "content"}:
+        return "email_body"
+    return None
+
+
+def _para(value: Any) -> str | None:
+    """A drafted text: paragraphs kept, spaces inside each line tidied."""
+    if value is None:
+        return None
+    lines = [" ".join(line.split()) for line in str(value).replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() or None
 
 
 def _country(value: str | None) -> str | None:
@@ -260,7 +303,12 @@ def parse(filename: str, data: bytes) -> Parsed:
             source: dict[str, str] = {}
             for h, cell in cells.items():
                 key = names.get(h) or _header(h)
-                if key is None:
+                if key in ("email", "linkedin") and len((_text(cell) or "").split()) >= 8:
+                    key = "email_body" if key == "email" else "li_message"     # a drafted text, not an address or link
+                if key in DRAFT_KEYS:
+                    if key not in v and _para(cell):
+                        v[key], source[key] = _para(cell), h
+                elif key is None:
                     if _text(cell):
                         extra[h] = _text(cell)
                 elif key not in v and (key == "challenge_date" or _text(cell)):
@@ -279,9 +327,17 @@ def parse(filename: str, data: bytes) -> Parsed:
                     seen.append(value[:1000])
             _pain_point(at, line, v, co, warnings)
             _automation(at, line, v, co, warnings)
+            _sheet_draft(at, line, v, co, warnings)
             contact = _contact(at, line, v, co, warnings)
             if contact:
                 co.contacts.append(contact)
+    for co in companies:
+        for d in co.drafts:
+            if d.texts.get("email_body") and not d.texts.get("email_subject"):
+                warnings.append(f"{co.name}: the email in your sheet has no subject, so the app writes the email itself; "
+                                "add an Email subject column to use yours")
+            elif d.texts.get("email_subject") and not d.texts.get("email_body"):
+                warnings.append(f"{co.name}: an email subject without its body; the app writes the email itself")
     return Parsed(companies, rejected, warnings)
 
 
@@ -377,6 +433,27 @@ def _automation(at: str, line: int, v: dict, co: Company, warnings: list[str]) -
                              kind="automation"), co, warnings)
 
 
+def _sheet_draft(at: str, line: int, v: dict, co: Company, warnings: list[str]) -> None:
+    """D-102: the row's drafted email and LinkedIn texts, for the contact named on the row (or for whoever is chosen).
+    The same contact's texts on several rows or tabs are joined; the first one given for each text is kept."""
+    texts = {k: v[k] for k in DRAFT_KEYS if v.get(k)}
+    if not texts:
+        return
+    body = texts.get("email_body")
+    if body and not texts.get("email_subject"):
+        m = re.match(r"subject\s*:\s*(.+?)\s*\n+(.+)", body, re.I | re.S)       # "Subject: ..." on the body's first line
+        if m:
+            texts["email_subject"], texts["email_body"] = m.group(1).strip(), m.group(2).strip()
+    name = v.get("contact_name")
+    key = person_key(name) if name else None
+    for d in co.drafts:
+        if d.contact_key == key:
+            for k, t in texts.items():
+                d.texts.setdefault(k, t)
+            return
+    co.drafts.append(SheetDraft(line, key, texts))
+
+
 def _contact(at: str, line: int, v: dict, co: Company, warnings: list[str]) -> Contact | None:
     name = v.get("contact_name")
     if not name:
@@ -467,12 +544,19 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                           "quote, said_on, angle, kind, status, checked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                           (cid, company_id, uid, seq, p.line, p.text, p.evidence_type, p.url, p.quote, p.said_on, p.angle,
                            p.kind, "unchecked" if checked else "no_link", None if checked else dt.datetime.now(dt.timezone.utc)))
+            for seq, d in enumerate(co.drafts, start=1):
+                t = d.texts
+                c.execute("INSERT INTO engine_sheet_drafts(campaign_id, company_id, upload_id, seq, line, contact_key, subject, body, "
+                          "linkedin_note, linkedin_message) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                          (cid, company_id, uid, seq, d.line, d.contact_key, (t.get("email_subject") or "")[:200] or None,
+                           (t.get("email_body") or "")[:5000] or None, (t.get("li_note") or "")[:1000] or None,
+                           (t.get("li_message") or "")[:3000] or None))
             for pos, ct in enumerate(co.contacts, start=1):
                 _store_contact(c, company_id, uid, pos, ct, is_mock)
             report["contacts"] += len(co.contacts)
             audit(c, actor, "engine:company_uploaded", "engine_company", company_id,
                   {"campaign_id": cid, "upload_id": uid, "outcome": outcome, "contacts": len(co.contacts),
-                   "challenge": bool(co.challenge), "pain_points": len(co.pain_points), "extra_columns": sorted(co.extra)})
+                   "challenge": bool(co.challenge), "pain_points": len(co.pain_points), "sheet_drafts": len(co.drafts), "extra_columns": sorted(co.extra)})
         report[outcome].append({"line": co.line, "name": co.name, "domain": co.domain, "company_id": company_id})
     release_next(db, cfg, cid)
     report["rejected"] = sorted(rejected)
@@ -598,7 +682,7 @@ def release_companies(db: Database, campaign_id: str, company_ids: list[str], ac
 # contacts and LinkedIn steps go with them), then the tasks other rows point at, then the rest.
 LIST_ROWS = ("engine_opportunities", "engine_drafts", "engine_research_tasks", "engine_opportunity_selections",
              "engine_solutions", "engine_verifications", "engine_company_research", "engine_company_assessments",
-             "engine_playbook_runs", "engine_pain_points", "engine_company_notes", "engine_campaign_companies")
+             "engine_playbook_runs", "engine_pain_points", "engine_sheet_drafts", "engine_company_notes", "engine_campaign_companies")
 
 
 def delete_companies(db: Database, campaign_id: str, company_ids: list[str] | None, actor: str) -> dict[str, Any]:

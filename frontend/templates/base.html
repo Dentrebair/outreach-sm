@@ -36,14 +36,14 @@
     {% if login_on %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><p><button class="secondary">Sign out</button></p></form>{% endif %}
   </div>
 </header>
-<main class="main" id="main" tabindex="-1"><div class="page">
+<main class="main" id="main" tabindex="-1"><div class="page{% block page_class %}{% endblock %}">
 {% if emergency or usage_alerts %}<div class="notices">
 {% if emergency %}<div class="banner bad">Emergency stop is active: no messages will be sent and campaigns will not run.</div>{% endif %}
 {% if usage_alerts %}{% set a = usage_alerts[0] %}<div class="banner warn">Usage alert: {{ a.service }} has used {{ a.percent }}% of its budget
 ({{ "{:,.2f}".format(a.used|float) }} of {{ "{:,.2f}".format(a.budget|float) }} {{ a.unit }}){% if usage_alerts|length > 1 %}, and {{ usage_alerts|length - 1 }} more{% endif %}. <a href="/usage">Review</a></div>{% endif %}
 </div>{% endif %}
 {% if flash %}<div class="banner bad" role="alert">{{ flash }}</div>{% endif %}
-{% block content %}{% endblock %}
+{% block content %}{% block pane %}{% endblock %}{% endblock %}
 </div></main>
 </div>
 <p class="visually-hidden" id="busy-note" aria-live="polite"></p>

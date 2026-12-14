@@ -46,14 +46,22 @@ class LinkedInTexts(StrictModel):
 
 
 # ---------------------------------------------------------------- checks
-def check_linkedin(note: str | None, message: str | None, cited: list[str], ctx: CheckContext, cfg: EngineConfig) -> list[str]:
-    """Problems with the two texts, each prefixed with the text it is about."""
-    lc, out = cfg.linkedin, []
+def hard_problems(note: str | None, message: str | None, cfg: EngineConfig) -> list[str]:
+    """What blocks even the operator's own texts (D-102): both are needed, and LinkedIn refuses a longer note."""
     note, message = (note or "").strip(), (message or "").strip()
     if not note or not message:
         return ["the LinkedIn note and first message are both needed"]
-    if len(note) > lc.note_max_chars:
-        out.append(f"LinkedIn note: {len(note)} characters; the limit is {lc.note_max_chars}")
+    if len(note) > cfg.linkedin.note_max_chars:
+        return [f"LinkedIn note: {len(note)} characters; the limit is {cfg.linkedin.note_max_chars}"]
+    return []
+
+
+def check_linkedin(note: str | None, message: str | None, cited: list[str], ctx: CheckContext, cfg: EngineConfig) -> list[str]:
+    """Problems with the two texts, each prefixed with the text it is about."""
+    lc, out = cfg.linkedin, hard_problems(note, message, cfg)
+    note, message = (note or "").strip(), (message or "").strip()
+    if not note or not message:
+        return out
     out += [f"LinkedIn note: {p}" for p in content_problems(note, cited, ctx, allowed_urls=set(), links_allowed=False)]
     n = words(message)
     if n > lc.message_max_words:
@@ -68,7 +76,20 @@ def check_linkedin(note: str | None, message: str | None, cited: list[str], ctx:
 
 
 def problems(db: Database, cfg: EngineConfig, draft: dict, d: Any = None) -> list[str]:
-    """Checks on the draft's LinkedIn texts as they stand now (none when it has none)."""
+    """Checks on the draft's LinkedIn texts as they stand now (none when it has none). For the sheet's own texts
+    (D-102) only the hard ones; the rest are `soft_problems`, shown as warnings."""
+    if draft.get("sheet_linkedin"):
+        has = draft.get("linkedin_note") or draft.get("linkedin_message")
+        return hard_problems(draft.get("linkedin_note"), draft.get("linkedin_message"), cfg) if has else []
+    return _all_problems(db, cfg, draft, d)
+
+
+def soft_problems(db: Database, cfg: EngineConfig, draft: dict, d: Any = None) -> list[str]:
+    hard = hard_problems(draft.get("linkedin_note"), draft.get("linkedin_message"), cfg)
+    return [p for p in _all_problems(db, cfg, draft, d) if p not in hard]
+
+
+def _all_problems(db: Database, cfg: EngineConfig, draft: dict, d: Any = None) -> list[str]:
     if not (draft.get("linkedin_note") or draft.get("linkedin_message")):
         return []
     d = d or gather(db, cfg, str(draft["opportunity_id"]))
@@ -116,10 +137,13 @@ def queue_texts(db: Database, draft_id: str, *, actor: str = "engine:linkedin", 
         if linkedin_locked(c, row):
             raise DraftError("the connection request has gone and ReachHunt's campaign holds the note and first message, "
                              "so they cannot be regenerated now")
-    if row.get("linkedin_note") and not again:
+    note, message = row.get("linkedin_note"), row.get("linkedin_message")
+    if note and message and not again:
         return {"queued": False, "reason": "the draft already has its LinkedIn texts"}
-    if only and not (row.get("linkedin_note") and row.get("linkedin_message")):
-        only = None                                  # nothing to keep yet: write both
+    if not again and not only and (note or message):
+        only = "message" if note else "note"         # D-102: the sheet gave one of the two; the model writes the other
+    if only and not (message if only == "note" else note):
+        only = None                                  # nothing to keep: write both
     key = f"{KIND}:{draft_id}" + (f":v{row['version']}" if again else "") + (f":{only}" if only else "")
     if again:
         key = repeat_key(db, key)
@@ -164,7 +188,7 @@ def make_handlers(deps: LinkedInTextDeps) -> dict[str, Handler]:
             raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, str(exc))
         level, lc = Readiness(row["readiness"]), deps.cfg.linkedin
         only, again = ctx.task["scope"].get("only"), ctx.task["scope"].get("again")
-        if only and not (row["linkedin_note"] and row["linkedin_message"]):
+        if only and not row["linkedin_message" if only == "note" else "linkedin_note"]:
             only = None
         feedback = ([f"The operator rejected the previous LinkedIn texts for this reason: {row['linkedin_rejected_reason']}. "
                      f"Write different ones that address it."] if row["linkedin_rejected_reason"] else [])
@@ -192,7 +216,10 @@ def make_handlers(deps: LinkedInTextDeps) -> dict[str, Handler]:
 
         def semantic(out: LinkedInTexts) -> list[str]:
             errs = [] if out.draft_id == did else [f"draft_id must be {did}"]
-            return errs + check_linkedin(*final(out), check_context(d, deps.cfg, level, False), deps.cfg)
+            found = check_linkedin(*final(out), check_context(d, deps.cfg, level, False), deps.cfg)
+            if only and row["sheet_linkedin"]:          # D-102: the kept text is the sheet's; only the new one must pass
+                found = [p for p in found if p.startswith(f"LinkedIn {only}") or p in hard_problems(*final(out), deps.cfg)]
+            return errs + found
 
         prompt = load_file_prompt(WORKER)
         res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=[],
@@ -210,7 +237,8 @@ def make_handlers(deps: LinkedInTextDeps) -> dict[str, Handler]:
                 _frozen(c, cur)
             except DraftError as exc:
                 raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS, str(exc))
-            c.execute("UPDATE engine_drafts SET linkedin_claims=%s WHERE id=%s", (J(cited), did))
+            c.execute("UPDATE engine_drafts SET linkedin_claims=%s, sheet_linkedin = sheet_linkedin AND %s WHERE id=%s",
+                      (J(cited), bool(only), did))        # D-102: both rewritten by the model: no longer the sheet's
             v = _new_version(c, {**cur, "linkedin_claims": cited}, subject=cur["subject"], body=cur["body"],
                              recipient=cur["recipient"], email_id=cur["contact_email_id"], actor="engine:linkedin",
                              why="linkedin_texts", linkedin=(out.note.strip(), out.message.strip()))

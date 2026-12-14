@@ -86,9 +86,9 @@ def queue_info(db: Database) -> Queue:
     return Queue({str(r["id"]): n for n, r in enumerate(rows)}, typical, worker_status(db))
 
 
-# D-101: the board's columns, left to right: what needs you first, then the app's work, then what is finished.
-LANES = (("ready", "Ready for you", "waiting"), ("attention", "Needs you", "stopped"), ("working", "In progress", "working"),
-         ("queued", "Queued", "queued"), ("sent", "Sent", "done"), ("no_contact", "No contact found", "todo"))
+# D-101, D-103: where a company stands, for its badge and the list's filters: (key, label, stage tone), in filter order.
+GROUPS = (("ready", "Drafts ready", "waiting"), ("attention", "Needs you", "stopped"), ("working", "In progress", "working"),
+          ("queued", "Queued", "queued"), ("sent", "Sent", "done"), ("no_contact", "No contact found", "todo"))
 
 
 @dataclass
@@ -155,8 +155,8 @@ class CompanyStatus:
         return sum(1 for s in self.steps if s.status == "done")
 
     @property
-    def lane(self) -> str:
-        """D-101: the board column it sits in (see LANES)."""
+    def group(self) -> str:
+        """D-101: where it stands (see GROUPS)."""
         st = self.current
         if self.no_contact:
             return "no_contact"
