@@ -83,7 +83,7 @@
 <dl class="facts">
   {% call fact('person', 'To') %}<dd>{{ linkedin.full_name }}</dd>{% if linkedin.profile_url %}<dd>{{ in_link(linkedin.profile_url, linkedin.full_name) }}</dd>{% endif %}{% endcall %}
   {% call fact('linkedin', 'Status') %}{% set p = li_pill.get(linkedin.state, ('todo', linkedin.state)) %}<dd>{{ stage(p[0], p[1], linkedin_state[linkedin.state]|first_upper) }}</dd>
-  {% if linkedin.waiting_for %}<dd class="muted">{% if linkedin.state == 'invited' and linkedin.accept_due_at %}acceptance until {{ linkedin.accept_due_at|when }}{% elif linkedin.state == 'messaged' and linkedin.reply_due_at %}a reply until {{ linkedin.reply_due_at|when }}{% else %}{{ linkedin.waiting_for }}{% endif %}</dd>{% endif %}{% endcall %}
+  {% if linkedin.waiting_for %}<dd class="muted">{% if linkedin.state == 'invited' and linkedin.accept_due_at %}acceptance until {{ linkedin.accept_due_at|when }}{% elif linkedin.state == 'messaged' and linkedin.reply_due_at %}a reply until {{ linkedin.reply_due_at|when }}{% else %}{{ (linkedin.waiting_for)|prose }}{% endif %}</dd>{% endif %}{% endcall %}
   {% if linkedin.invited_at %}{% call fact('clock', 'History') %}<dd class="events">
     <span class="event" title="Connection request sent">{{ icon('send') }}{{ linkedin.invited_at|when }}</span>
     {% if linkedin.accepted_at %}<span class="event" title="Accepted (when the app saw it)">{{ icon('approve') }}{{ linkedin.accepted_at|when }}</span>{% endif %}

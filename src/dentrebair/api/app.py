@@ -44,6 +44,7 @@ from dentrebair.agents import playbooks as pbk
 from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
 from dentrebair.engine import board, uploads
+from dentrebair.engine.plain_errors import plain
 from dentrebair.engine.uploads import batches, is_upload_campaign
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
@@ -111,7 +112,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         "inviting": "LinkedIn: waiting for ReachHunt to send the connection request", "invited": "LinkedIn: connection request sent",
         "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
         "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
-        "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "stopped (suppressed)"}
+        "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "LinkedIn stopped"}
     templates.env.globals["email_channel"] = {          # D-067: what the buyer's channel means for the email
         "queued": "Not decided yet: checking whether they are active on LinkedIn",
         "adding": "Not decided yet: checking whether they are active on LinkedIn",
@@ -214,7 +215,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ref = request.headers.get("referer") or ""
         m = re.match(r"https?://[^/]+(/[^\s]*)$", ref)
         back_to = m.group(1) if m and m.group(1) != request.url.path else None
-        text = (message or "").strip() or "Something went wrong."
+        text = plain((message or "").strip()) or "Something went wrong."     # D-111: plain words, not an HTTP reply
         if request.method == "POST" and back_to and status in (400, 403, 409, 422):
             resp = RedirectResponse(back_to, status_code=303)     # D-081: stay on the page; the message shows at its top
             resp.set_cookie("flash", quote((text[:1].upper() + text[1:])[:500]), max_age=60, httponly=True,
@@ -1131,7 +1132,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                 if stats.get("skipped"):
                     raise HTTPException(409, f"not sent: {stats['skipped']}")
                 if after["state"] == before["state"]:
-                    raise HTTPException(409, "not sent yet: waiting for " + (after["waiting_for"] or "the next step"))
+                    raise HTTPException(409, "not sent: " + presentable.prose(after["waiting_for"] or "waiting for the next step"))
             elif action == "find_email":           # D-067: steps 1 and 2, then ReachHunt one step on, now
                 from dentrebair.engine.email_lookup import find_now
                 from dentrebair.engine.runtime import email_verifier

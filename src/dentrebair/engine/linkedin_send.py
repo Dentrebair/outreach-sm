@@ -32,8 +32,10 @@ from typing import Any
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.enums import DraftStatus
+from dentrebair.engine.plain_errors import plain
 from dentrebair.engine.states import audit
 from dentrebair.execution.suppression import is_suppressed
+from dentrebair.integrations.reachhunt.client import ReachHuntError
 from dentrebair.orchestrator.tools import RetryableToolError
 from dentrebair.persistence.db import Database
 
@@ -73,7 +75,9 @@ def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: 
             step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
         except Exception as exc:                     # one prospect's failure never stops the others
             stats["error"] = f"{row['full_name']}: {str(exc)[:300]}"
-            _set(db, str(row["id"]), waiting_for=f"error, retried next run: {str(exc)[:200]}")
+            said = plain(str(exc)[:300])               # D-111: in plain words, not ReachHunt's HTTP reply
+            _set(db, str(row["id"]), waiting_for=said if said != str(exc)[:300] else
+                 f"something went wrong ({said[:160]}); tried again on the next run")
     return stats
 
 
@@ -204,6 +208,20 @@ def _their_reply(x: Ctx, row: dict) -> dict | None:
     return None
 
 
+def _already_invited(x: Ctx, row: dict) -> str | None:
+    """The list that already sent this person a connection request, if another one did (D-111): the same company in
+    two uploaded lists must not get two requests."""
+    hit = x.db.one("SELECT k.name FROM engine_linkedin_outreach l JOIN engine_opportunities o ON o.id=l.opportunity_id "
+                   "JOIN engine_research_campaigns k ON k.id=o.campaign_id WHERE l.id<>%s AND l.rh_campaign_id IS NOT NULL "
+                   "AND l.state NOT IN ('planned','withdrawn') AND (l.contact_id=%s OR (%s::text IS NOT NULL AND l.lead_id::text=%s::text)) "
+                   "ORDER BY l.inviting_at NULLS LAST LIMIT 1",
+                   (row["id"], row["contact_id"], row.get("lead_id"), row.get("lead_id")))
+    if not hit:
+        return None
+    from dentrebair.api.presentable import list_label
+    return f"your list {list_label(hit['name'])}"
+
+
 def _to_email(x: Ctx, row: dict, reason: str) -> None:
     _move(x, row, "emailing", reason, emailing_at=x.now, waiting_for="finding the address and sending the approved email")
     x.stats["emailing"] += 1
@@ -229,7 +247,18 @@ def _planned(x: Ctx, row: dict) -> None:
     client, account = x.rh.client, x.rh.account_id()
     if not account:
         return _wait(x, row, "no connected LinkedIn account in ReachHunt")
-    if row.get("rh_campaign_id"):                    # created on an earlier run that stopped before starting it
+    other = _already_invited(x, row)
+    if other:                                        # D-111: one request per person, whichever list got there first
+        return _move(x, row, "withdrawn", f"already contacted on LinkedIn from {other}",
+                     waiting_for=f"Already contacted on LinkedIn from {other}, so not sent again")
+    if row.get("rh_campaign_id"):                    # created on an earlier run that stopped before it was confirmed
+        earlier = client.campaign(row["rh_campaign_id"])
+        if (earlier.get("status") or "draft") != "draft":       # it did start: keep it, never send a second request
+            targets = client.campaign_targets(row["rh_campaign_id"])
+            _move(x, row, "inviting", "campaign started on an earlier run", inviting_at=x.now,
+                  waiting_for=_handing_over(next(iter(targets), None)))
+            x.stats["requests"] += 1
+            return
         client.delete_campaigns([row["rh_campaign_id"]])
     note, message = draft["linkedin_note"], draft["linkedin_message"]
     if "{" in message or "}" in message or "{" in note or "}" in note:
@@ -250,7 +279,15 @@ def _planned(x: Ctx, row: dict) -> None:
         client.delete_campaigns([cid])
         _set(x.db, str(row["id"]), rh_campaign_id=None)
         return _to_email(x, row, f"ReachHunt did not keep the request as approved ({problem}); the campaign was deleted")
-    client.start_campaign(cid)
+    try:
+        client.start_campaign(cid)
+    except ReachHuntError as exc:
+        if "filtered out" not in str(exc):
+            raise
+        client.delete_campaigns([cid])               # D-111: ReachHunt keeps a person in one active campaign only
+        _set(x.db, str(row["id"]), rh_campaign_id=None)
+        return _move(x, row, "withdrawn", "already in another ReachHunt campaign",
+                     waiting_for="Already in another ReachHunt campaign, so not sent again")
     targets = client.campaign_targets(cid)
     problem = targets_problem(targets, str(row["lead_id"]))
     if problem:                                      # targets are worked out at start: anyone else, and it is deleted

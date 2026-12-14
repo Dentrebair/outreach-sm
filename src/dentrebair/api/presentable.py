@@ -86,6 +86,7 @@ def prose(value) -> str:
     """System text for the screen, never the operator's own drafts: each "; " becomes a new sentence, and the first
     letter is a capital ("checking whether they are on LinkedIn; the step runs every 2 minutes" -> "Checking whether
     they are on LinkedIn. The step runs every 2 minutes"). Keeps the rest of each word as it was ("LinkedIn")."""
-    text = str(value or "").strip()
+    from dentrebair.engine.plain_errors import plain
+    text = plain(str(value or "").strip())             # D-111: a technical error in plain words first
     text = re.sub(r"\s*;\s*(\S)", lambda m: ". " + m.group(1).upper(), text).rstrip(";").strip()
     return text[:1].upper() + text[1:]

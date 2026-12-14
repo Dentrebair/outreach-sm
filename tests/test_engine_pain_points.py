@@ -192,7 +192,7 @@ def test_the_error_banner_lists_each_error_once_with_how_many_companies_it_stopp
            "WHERE campaign_id=%s AND kind='screen'", (cid,))
     home = client.get(f"/engine?campaign={cid}")
     assert "2 stopped on an error." in home.text
-    assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Evidence checked, 2 companies:" in home.text
+    assert home.text.count("No OpenRouter key is set (OPENROUTER_API_KEY), so the AI steps cannot run.</li>") == 1 and "Evidence checked, 2 companies:" in home.text
 
 
 def test_list_label_drops_the_senders_own_name():

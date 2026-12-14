@@ -130,7 +130,7 @@ def test_the_linkedin_send_icon_reports_why_nothing_went(db, policy, written, mo
     client, html, csrf = page(w)
     r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
                     data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
-    assert r.status_code == 409 and "Not sent yet: waiting for" in r.text and not w.rh.client.campaigns
+    assert r.status_code == 409 and "Not sent: Live sending is off" in r.text and not w.rh.client.campaigns
 
 
 def test_the_email_send_on_the_linkedin_route_approves_it_for_later(db, policy, written):

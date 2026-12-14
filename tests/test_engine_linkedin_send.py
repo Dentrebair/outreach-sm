@@ -415,3 +415,59 @@ def test_the_approved_draft_itself_refuses_an_address_off_the_domain_or_unrated(
         assert dr.use_found_email(db, w.x.rt.cfg, w.x.oid, cid, str(em["id"]), email, actor="test") is False
     d = draft_of(db, w.x.oid)
     assert d["recipient"] is None and d["status"] == "approved" and dr.active_approval(db, w.x.did) is not None
+
+
+# ---------------------------------------------------------------- D-111: one request per person
+def _same_person_in_another_list(db, x, state="invited"):
+    """The same company and person in a second uploaded list, whose request already went (SQL copies, FIXTURE)."""
+    with db.tx() as c:
+        c.execute("CREATE TEMP TABLE k2 ON COMMIT DROP AS SELECT * FROM engine_research_campaigns "
+                  "WHERE id=(SELECT campaign_id FROM engine_opportunities WHERE id=%s)", (x.oid,))
+        c.execute("UPDATE k2 SET id=gen_random_uuid(), name='Upload Dentrebair_first_list.xlsx 2026-12-13'")
+        kid = c.execute("INSERT INTO engine_research_campaigns SELECT * FROM k2 RETURNING id").fetchone()["id"]
+        c.execute("CREATE TEMP TABLE o2 ON COMMIT DROP AS SELECT * FROM engine_opportunities WHERE id=%s", (x.oid,))
+        c.execute("UPDATE o2 SET id=gen_random_uuid(), campaign_id=%s", (kid,))
+        oid = c.execute("INSERT INTO engine_opportunities SELECT * FROM o2 RETURNING id").fetchone()["id"]
+        c.execute("INSERT INTO engine_linkedin_outreach(opportunity_id, contact_id, state, route, lead_id, rh_campaign_id, inviting_at) "
+                  "SELECT %s, contact_id, %s, 'linkedin', lead_id, 'camp-other', now() FROM engine_linkedin_outreach "
+                  "WHERE opportunity_id=%s", (oid, state, x.oid))
+
+
+def test_a_person_already_invited_from_another_list_gets_no_second_request(db, w):
+    _same_person_in_another_list(db, w.x)
+    go(w, MONDAY_10_DUBAI)
+    assert not any(c[0] in ("create_campaign", "start_campaign") for c in w.rh.client.calls)
+    r = li(db, w.x.oid)
+    assert r["state"] == "withdrawn" and r["waiting_for"] == "Already contacted on LinkedIn from your list first list, so not sent again"
+
+
+def test_a_person_reachhunt_filters_out_is_stopped_not_retried(db, w):
+    from dentrebair.integrations.reachhunt.client import ReachHuntError
+
+    def refuse(cid):
+        raise ReachHuntError(200, "All 1 leads were filtered out by this campaign's exclusion settings")
+    w.rh.client.start_campaign = refuse
+    go(w, MONDAY_10_DUBAI)
+    r = li(db, w.x.oid)
+    assert r["state"] == "withdrawn" and r["rh_campaign_id"] is None and "camp-1" not in w.rh.client.campaigns
+    assert r["waiting_for"] == "Already in another ReachHunt campaign, so not sent again"
+    go(w, MONDAY_10_DUBAI + dt.timedelta(minutes=5))
+    assert sum(c[0] == "create_campaign" for c in w.rh.client.calls) == 1          # no new campaign every run
+
+
+def test_a_campaign_that_started_on_an_earlier_run_is_kept(db, w):
+    """The run stopped after the start: the next run keeps that campaign instead of deleting it and asking again."""
+    w.rh.client.campaigns["camp-9"] = {"id": "camp-9", "status": "running"}
+    w.rh.client.target = {"prospectId": "lead-1", "status": "pending", "nextActionAt": None}
+    db.run("UPDATE engine_linkedin_outreach SET rh_campaign_id='camp-9' WHERE opportunity_id=%s", (w.x.oid,))
+    go(w, MONDAY_10_DUBAI)
+    assert not any(c[0] in ("create_campaign", "delete_campaigns") for c in w.rh.client.calls)
+    assert li(db, w.x.oid)["state"] == "inviting"
+
+
+def test_an_unexpected_error_is_said_in_plain_words(db, w):
+    def boom(*a, **k):
+        raise RuntimeError("ReachHunt 400: Campaign name too long")
+    w.rh.client.create_connect_campaign = boom
+    go(w, MONDAY_10_DUBAI)
+    assert li(db, w.x.oid)["waiting_for"] == "ReachHunt: Campaign name too long."
