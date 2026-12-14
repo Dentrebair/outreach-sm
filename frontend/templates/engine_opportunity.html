@@ -1,4 +1,6 @@
 {% extends "base.html" %}{% from "_ui.html" import state, crumbs, in_link, miss_warning %}{% block title %}{{ opp.title }}{% endblock %}
+{# D-100: how many more can go today, beside each section's head #}
+{% macro left_today(l, what, zero) %}{% if l.cap == 0 %}<span class="part-limit out">{{ zero }}</span>{% elif l.reached %}<span class="part-limit out">Limit reached for today: {{ l.used }} of {{ l.cap }} {{ what }}s went</span>{% else %}<span class="part-limit">{{ l.left }} of {{ l.cap }} {{ what }}s left today</span>{% endif %}{% endmacro %}
 {% block content %}
 {% set buyer = (people|selectattr('is_buyer')|first) %}
 <header class="page-head"><div>{{ crumbs([('Ranked opportunities', '/engine?campaign=' ~ opp.campaign_id), (opp.company, '/engine/companies/' ~ opp.company_id ~ '?campaign=' ~ opp.campaign_id)]) }}
@@ -58,6 +60,7 @@
 <section aria-labelledby="li-head" class="part">
 <div class="part-head">
   <h2 id="li-head">LinkedIn DM</h2>
+  {% if not li_locked %}{{ left_today(limits.linkedin_requests, 'connection request', 'The daily limit for connection requests is 0') }}{% endif %}
   <span class="badge {{ 'b-warn' if li_handing else 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Waiting for ReachHunt' if li_handing else 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
 </div>
 <ul class="points">
@@ -109,6 +112,7 @@
 <section aria-labelledby="email-head" class="part">
 <div class="part-head">
   <h2 id="email-head">Email</h2>
+  {% if draft.status != 'sent' %}{{ left_today(limits.emails, 'email', 'No active mailbox, so no email can go') }}{% endif %}
   <span class="badge {{ 'b-ok' if draft.status in ('approved', 'sent') else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
 </div>
 <ul class="points">

@@ -311,7 +311,8 @@ def test_a_company_nobody_can_be_reached_at_moves_to_no_contact_found_by_itself(
     assert board.statuses(db, res.campaign_id, co)[0].no_contact == "no LinkedIn profile or email address found for Lina Fixture"
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={res.campaign_id}").text
-    assert "No contact found (1)" in page and "Every company is in No contact found below." in page
+    lane = page.split('id="lane-list-no_contact"', 1)[1].split("</section>", 1)[0]
+    assert "Lina Fixture" in lane or "no LinkedIn profile or email address found" in lane
     assert " Delete list</summary>" in page
 
     db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, reason, status) VALUES (%s,%s,'fixture','finding')",
@@ -320,7 +321,7 @@ def test_a_company_nobody_can_be_reached_at_moves_to_no_contact_found_by_itself(
     db.run("UPDATE engine_email_lookups SET status='not_found' WHERE contact_id=%s", (lina,))
     db.run("UPDATE engine_opportunities SET contact_pending=false WHERE id=%s", (opp,))      # an address was found
     assert board.statuses(db, res.campaign_id, co)[0].no_contact is None
-    assert "No contact found" not in client.get(f"/engine?campaign={res.campaign_id}").text
+    assert "Every company has someone to reach." in client.get(f"/engine?campaign={res.campaign_id}").text
 
 
 def workbook(*tabs: tuple[str, list[list]]) -> bytes:
@@ -546,7 +547,7 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     assert r.status_code == 303 and r.headers["location"].endswith("&uploaded=1")
     home = client.get(r.headers["location"])
     assert "Uploaded list.csv." in home.text and "Alpha Fixture" in home.text and "Quotes take days" in home.text
-    assert "1 from your upload" in home.text and "of $0.45" in home.text
+    assert "1 from your upload" in home.text
     assert 'class="list-tabs"' in home.text and ">Board (FIXTURE)</a>" in home.text              # D-077: a quiet tab
     assert "Export approved drafts as CSV" in home.text and "Export approved drafts (CSV)" not in home.text
     cid = r.headers["location"].split("campaign=")[1].split("&")[0]

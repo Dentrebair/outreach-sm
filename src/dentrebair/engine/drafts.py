@@ -23,7 +23,7 @@ import hashlib
 import io
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as with_changes
 from typing import Any, Callable
 
 from pydantic import Field
@@ -316,22 +316,44 @@ def brief_lines(d: DraftInputs, today: dt.date, level: Readiness, *, head: list[
         *[f"{k} {c.text} | quotes: " + "; ".join(f"\"{s['quote']}\"" for s in c.sources) for k, c in d.usable.items()]]
 
 
+def new_angle_brief(db: Database, draft_id: str, row: dict) -> str:
+    """D-099 (operator: "i want a fresh new perspective another angle of automation business rather than proposing same
+    automation in different words"): Regenerate offers a different automation. The model is told what every earlier
+    version offered and the sheet's other items for this company, and asks about the new one rather than stating it."""
+    seen = db.all("SELECT subject, body FROM engine_draft_versions WHERE draft_id=%s ORDER BY version", (draft_id,))
+    earlier = {(v["subject"], v["body"]) for v in seen} | {(row["subject"], row["body"])}
+    listed = " || ".join(f"subject: {s} | body: {b[:400]}" for s, b in sorted(earlier))
+    items = db.all("SELECT text, angle FROM engine_pain_points WHERE company_id=%s AND campaign_id=%s ORDER BY seq",
+                   (row["company_id"], row["campaign_id"]))
+    sheet = "; ".join(i["text"] + (f" (how it could help: {i['angle']})" if i["angle"] else "") for i in items)
+    return ("NEW ANGLE (D-099): the operator pressed Regenerate because they want a different automation, not the same one "
+            "reworded. Earlier versions offered the automations in these emails; do not offer the same automation, process "
+            f"or outcome again: {listed[:3000]}. Choose a different automation for this business. First choice: an item "
+            "from the operator's sheet that no earlier version used"
+            + (f" ({sheet[:1500]})" if sheet else " (the sheet has none)")
+            + ". Otherwise a different high-leverage automation that is common for businesses like theirs, for example "
+            "answering repeated customer questions, chasing documents or approvals, putting scattered know-how in one "
+            "searchable place, or preparing routine reports. The Opportunity and Proposed change lines below describe the "
+            "earlier angle: do not reuse them. The new automation has no cited evidence: return claims as an empty list, "
+            "state nothing about the company as fact, name the automation as something common for businesses like theirs "
+            "and ask whether it applies. Use a new subject and opening too.")
+
+
 def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
     def draft(ctx: TaskContext) -> dict[str, Any]:
         oid = ctx.task["scope"]["opportunity_id"]
         redraft_of = ctx.task["scope"].get("redraft_of")       # D-057: a new version of an existing draft, not a new draft
         feedback: list[str] = []
         if redraft_of:
-            row = ctx.db.one("SELECT status, subject, body, email_rejected_reason FROM engine_drafts WHERE id=%s AND opportunity_id=%s",
-                             (redraft_of, oid))
+            row = ctx.db.one("SELECT status, subject, body, email_rejected_reason, company_id, campaign_id FROM engine_drafts "
+                             "WHERE id=%s AND opportunity_id=%s", (redraft_of, oid))
             if row is None or row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
                 raise StopTask(TaskStatus.STOPPED_NO_PROGRESS, TerminationReason.NO_PROGRESS,
                                "the draft to redraft is gone, rejected or sent")
             if row["email_rejected_reason"]:          # the operator rejected the last version: their reason guides this one
                 feedback = [f"The operator rejected the previous version for this reason: {row['email_rejected_reason']}. "
                             f"Write a different version that addresses it."]
-            feedback.append("The operator asked for a new version: write clearly different wording (another opening and "
-                            f"angle), not a light rewording. Previous subject: {row['subject']} | previous body: {row['body']}")
+            feedback.append(new_angle_brief(ctx.db, redraft_of, row))
         else:
             if ctx.db.one("SELECT 1 AS x FROM engine_drafts WHERE opportunity_id=%s", (oid,)):
                 return {"skipped": "the opportunity already has a draft"}
@@ -361,7 +383,10 @@ def make_handlers(deps: DraftDeps) -> dict[str, Handler]:
             errs = [] if out.opportunity_id == oid else [f"opportunity_id must be {oid}"]
             if out.proof and d.proof is None:
                 errs.append("proof is true but the trust item is not existing proof")
-            return errs + check_text(out.subject, out.body, out.claims, check_context(d, deps.cfg, level, out.proof))
+            checks = check_context(d, deps.cfg, level, out.proof)
+            if redraft_of:                      # D-099: a new automation has no evidence, so it is asked, not stated
+                checks = with_changes(checks, offer=True)
+            return errs + check_text(out.subject, out.body, out.claims, checks)
 
         prompt = load_file_prompt(WORKER)
         res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text, sources=[],

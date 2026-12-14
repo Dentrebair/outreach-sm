@@ -563,12 +563,7 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 /* D-078: picking companies to run on the list page */
 .run-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-lg); margin-bottom: var(--space-md); }
 .run-bar .icon { vertical-align: -4px; }
-.board .pick { width: 1%; white-space: nowrap; text-align: center; }
-.board .pick input { width: 1.1rem; height: 1.1rem; }
-.board .pick .icon-btn + .icon-btn { margin-inline-start: var(--space-2xs); }
 /* D-098: names and contacts get room, so they do not break one word per line */
-.board td.co { min-width: 11rem; } .board td.who { min-width: 9rem; } .board td.stage-cell { min-width: 12rem; } .board td.you { min-width: 11rem; }
-.board .pick .ring + .icon-btn { margin-inline-start: var(--space-2xs); }
 
 /* D-079: a LinkedIn icon beside a person's name */
 .person { display: inline-flex; align-items: center; gap: var(--space-xs); }
@@ -585,10 +580,6 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
   .ring svg { animation: ring-turn 2.4s linear infinite; }
 }
 @keyframes ring-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
-.pager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-block: var(--space-md); }
-.no-contact > summary { cursor: pointer; list-style-position: inside; }
-.no-contact > summary h3 { display: inline; }
-.no-contact > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 /* D-098: a stage state as a coloured label with its icon */
 .stage { display: inline-flex; align-items: center; gap: var(--space-2xs); min-height: 1.5rem; padding: 0 var(--space-xs) 0 var(--space-2xs); border-radius: var(--radius-pill); font-size: var(--text-sm); font-weight: 500; line-height: 1.2; white-space: nowrap; vertical-align: middle; }
 .stage .icon { width: 16px; height: 16px; flex: none; }
@@ -602,3 +593,44 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 .in-miss, .in-miss:hover { color: var(--color-error); background: none; cursor: help; }
 .in-link .icon { width: 20px; height: 20px; }
 
+
+/* D-100: today's daily limits */
+.limits-box { margin-block: var(--space-lg); }
+.limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-sm); margin: 0; }
+.limit { display: grid; gap: var(--space-3xs); padding: var(--space-xs) var(--space-md); background: var(--color-cotton); border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
+.limit dt { font-size: var(--text-sm); color: var(--color-muted); }
+.limit dd { margin: 0; }
+.limit-left b { font-variant-numeric: tabular-nums; }
+.limit meter { width: 100%; height: 6px; }
+.limit-out { border-color: var(--color-warn); background: var(--color-warn-wash); }
+.part-limit { font-size: var(--text-sm); color: var(--color-muted); }
+.part-limit.out { color: var(--color-warn); font-weight: 600; }
+
+/* D-101: the board as Kanban lanes, scrolling sideways inside itself when they do not fit */
+.kanban { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(15rem, 1fr); gap: var(--space-md); align-items: start;
+  overflow-x: auto; padding-bottom: var(--space-sm); scroll-snap-type: x proximity; overscroll-behavior-x: contain; }
+.lane { scroll-snap-align: start; display: grid; gap: var(--space-sm); padding: var(--space-sm); background: var(--color-paper-2); border-radius: var(--radius-card); min-width: 0; }
+.lane-head { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--control-h); }
+.lane-head h3 { margin: 0; font-size: var(--text-md); }
+.lane-count { font-variant-numeric: tabular-nums; color: var(--color-muted); font-size: var(--text-sm); }
+.lane-pick { margin-inline-start: auto; }
+.lane-pick input, .kcard-top input { width: 1.1rem; height: 1.1rem; }
+.lane-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-sm); }
+.lane-empty { margin: 0; padding: var(--space-md) var(--space-xs); color: var(--color-muted); font-size: var(--text-sm); }
+.lane-more > summary { cursor: pointer; padding: var(--space-xs); font-size: var(--text-sm); }
+.lane-more > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.lane-more > .lane-cards { margin-top: var(--space-sm); }
+.kcard { display: grid; gap: var(--space-xs); padding: var(--space-sm) var(--space-md); background: var(--color-cotton); border: 1px solid var(--color-rule); border-radius: var(--radius-card); box-shadow: var(--shadow-card); min-width: 0; }
+.kcard > p { margin: 0; }
+.kcard-top { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; }
+.kcard-name { font-weight: 600; min-width: 0; overflow-wrap: break-word; flex: 1; }
+.kcard-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.kcard-act { display: inline-flex; align-items: center; gap: var(--space-2xs); margin-inline-start: auto; }
+.kcard-who .sub, .kcard-stage .sub { display: block; }
+.kcard-next { font-size: var(--text-sm); }
+.lane-ready .lane-head { border-bottom: 2px solid var(--color-warn); }
+.lane-attention .lane-head { border-bottom: 2px solid var(--color-error); }
+.lane-working .lane-head { border-bottom: 2px solid var(--color-info); }
+.lane-queued .lane-head { border-bottom: 2px solid var(--color-queue); }
+.lane-sent .lane-head { border-bottom: 2px solid var(--color-success); }
+.lane-no_contact .lane-head { border-bottom: 2px solid var(--color-rule-2); }

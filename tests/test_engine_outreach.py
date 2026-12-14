@@ -467,6 +467,24 @@ def test_redraft_is_the_next_version_of_the_same_draft(db, drafted):
     assert dr.queue_redraft(db, x.did, actor="operator")["queued"] is True              # a later version may be redrafted
 
 
+def test_regenerate_asks_for_a_different_automation_not_new_wording(db, drafted):
+    """D-099: the model is told what earlier versions offered and must pick another automation, asked as a question; a
+    version that cites no evidence is accepted, since the new automation has none."""
+    x = drafted
+    before = draft_of(db, x.oid)
+    seen: list[str] = []
+    other = ("Hello,\n\nMany forwarders lose hours re-typing shipment updates for customers.\n\n"
+             "Would an automatic status reply to customer questions help your team?")
+    write = drafter(body=other, subject="Customer status questions", claims=())
+    x.llm.responses["engine_draft"] = lambda user: (seen.append(user), write(user))[1]
+    dr.queue_redraft(db, x.did, actor="operator")
+    t = work(db, x.rt)
+    assert t["status"] == "completed", t.get("last_error")
+    assert "NEW ANGLE" in seen[0] and "do not offer the same automation" in seen[0] and before["subject"] in seen[0]
+    row = draft_of(db, x.oid)
+    assert (row["version"], row["subject"], row["body"]) == (2, "Customer status questions", other)
+
+
 def test_redraft_that_breaks_a_rule_leaves_the_draft_unchanged(db, drafted):
     x = drafted
     before = draft_of(db, x.oid)
@@ -639,6 +657,7 @@ def test_every_button_on_the_draft_page_names_an_action_the_server_knows(db, web
     import re
     client, x = web
     page = client.get(f"/engine/opportunities/{x.oid}").text
+    assert "No active mailbox, so no email can go" in page or "emails left today" in page     # D-100
     actions = set(re.findall(r'name="action" value="([^"]*)"', page))
     assert actions and all(re.fullmatch(r"[a-z_]+", a) for a in actions), actions
     token = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]

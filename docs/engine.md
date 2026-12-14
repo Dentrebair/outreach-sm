@@ -680,7 +680,7 @@ without a website is used, with a note that its domain was not checked.
 
 **D-096: the list page.** `CompanyStatus.queued_no`, `.active` and `.percent` drive "Queued, no. N" and the progress
 ring (`_ui.ring`). `GET /engine/campaigns/{id}/progress?ids=...` returns each company's percent and whether work is
-still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. `PER_PAGE` (25) sets the page size.
+still running; `app.js` polls it every 5 seconds and reloads when a ring's work ends. (D-101 replaced the pages with Kanban lanes.)
 
 **Pasted text (D-069).** Add companies opens on **Paste details** (`engine/paste.py`): free text about one company or
 many, read by one model call into the same rows a file gives, then checked by `uploads.parse`. Values not written in
@@ -764,3 +764,14 @@ Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_
 `words`, `qty`) and `api/readable.py` (`readable`: operator text as headings, points and short paragraphs). Dates are
 shown in the server's local time ("Today, 15:22", "9 Dec, 13:45"). The stylesheet link carries the file's modification
 time (`asset_v`), so a changed stylesheet is always reloaded.
+
+**D-099: Regenerate.** `drafts.new_angle_brief` lists the draft's earlier versions and the company's sheet items and tells
+the drafter to offer a different automation; a redraft must pass the offer check.
+
+**D-100: today's limits.** `engine/limits.today(db, cfg, settings, dry_run=…)` counts each daily limit the way its sender
+does and returns `Limit(used, cap, left, reached)` for `linkedin_requests`, `emails`, `linkedin_checks` and
+`email_lookups`. The app's `limits_today()` counts in the mode Send would use (dry-run counters while live sending is off).
+
+**D-101: the Kanban board.** `CompanyStatus.lane` puts each company in one of `board.LANES`: `ready` (drafts waiting for
+you), `attention` (stopped, or waiting on you without drafts), `working`, `queued`, `sent`, `no_contact`. The progress
+ring poller reads `[data-progress]` on the board and accepts up to 100 ids.

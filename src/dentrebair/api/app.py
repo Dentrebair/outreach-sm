@@ -57,7 +57,6 @@ FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "MEETING", "VALIDATED_OPPORTUNITY", "OTHER"})
 HOST_REFUSED = "the operator UI only answers on localhost"
-PER_PAGE = 25                                   # D-096: companies per page on the list page
 ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
                 422: "Check the form"}
 REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, shown on the review page it returns to
@@ -593,6 +592,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             raise HTTPException(409, "ReachHunt is not configured, so nothing can go on LinkedIn")
         return rh, EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy))
 
+    def limits_today():
+        """D-100: today's daily limits, counted in the mode Send would use (dry-run counters while live sending is off)."""
+        from dentrebair.engine.limits import today
+        from dentrebair.engine.sending import EngineSender
+        r = runtime()
+        return today(r.db, engine_cfg(), r.settings, dry_run=EngineSender(r, engine_cfg()).is_dry_run())
+
     def uid(value: str | None) -> str | None:
         """Engine ids are UUIDs; anything else is a 404, not a database error."""
         if value is None:
@@ -604,7 +610,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.get("/engine", response_class=HTMLResponse)
     def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
-                    page: int = 1, user: str = Depends(operator)):
+                    user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
@@ -627,13 +633,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       m=metrics(db, cid) if cid else None, camp=camp,
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
                       just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
-                      page=page, per_page=PER_PAGE,
+                      lanes=board.LANES, limits=limits_today(),
                       batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
     @app.get("/engine/campaigns/{campaign_id}/progress")
     def engine_progress(campaign_id: str, ids: str = "", user: str = Depends(operator)):
         """D-096: how far each company is, for the rings on the list page (polled every 5 seconds while any shows)."""
-        wanted = [uid(i) for i in ids.split(",") if i.strip()][:PER_PAGE]
+        wanted = [uid(i) for i in ids.split(",") if i.strip()][:100]
         found = board.statuses(runtime().db, uid(campaign_id), company_ids=wanted) if wanted else []
         return {str(s.company["id"]): {"active": s.active, "percent": s.percent, "done": s.done_steps,
                                        "total": len(s.steps), "step": s.current.name} for s in found}
@@ -879,7 +885,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                    approval=None, versions=[], checks=[], recipient_problem=None, max_words=engine_cfg().outreach.max_words,
                    lookups={str(r["contact_id"]): r for r in lookups_for(db, oid)},  # D-062
                    linkedin=check_for(db, oid),                                      # D-063
-                   misses=misses(db, [p["id"] for p in people] + ([draft["contact_id"]] if draft else [])))  # D-095
+                   misses=misses(db, [p["id"] for p in people] + ([draft["contact_id"]] if draft else [])),  # D-095
+                   limits=limits_today())                                            # D-100
         ctx.update(engine_intelligence_context(db, opp, claims))
         if draft:
             live = draft["status"] not in ("rejected", "sent")

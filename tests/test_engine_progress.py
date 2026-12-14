@@ -112,7 +112,7 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
     home = client.get(f"/engine?campaign={cid}")
     assert "Nothing is taking work from the queue." in home.text and "The worker has never run here." in home.text
     assert "0 of 3 companies finished" in home.text and '<progress max="3" value="0"' in home.text
-    assert "For you" in home.text and "Nothing moves until the worker runs" in home.text and 'data-refresh="30"' in home.text
+    assert "Ready for you" in home.text and "Nothing is taking work from the queue" in home.text and 'data-refresh="30"' in home.text
     beat(db, 0)
     db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed', finished_at=now(), "
            "started_at=now() WHERE campaign_id=%s", (cid,))
@@ -151,7 +151,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     assert st.status == "stopped" and st.retry_task and "Try again" in st.action
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={cid}")
-    assert "3 companies stopped on an error" in page.text and "Select all on this page" in page.text      # D-078: Run, not Try again for 3
+    assert "3 companies stopped on an error" in page.text and "Select all (3)" in page.text      # D-078: Run, not Try again for 3
     assert page.text.count('aria-label="Run: ') == 3
     token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
@@ -186,7 +186,7 @@ def test_run_tries_ticked_or_one_company_again_and_needs_a_choice(db, policy, mo
     client.post(f"/engine/campaigns/{cid}/run", data={"csrf": token, "companies": [ids["Alpha Fixture"], ids["Gamma Fixture"]]})
     assert queued() == 3
     page = client.get(f"/engine?campaign={cid}").text                                      # D-081: every row, always
-    assert "Select all on this page" in page and page.count('name="companies"') == 3
+    assert "Select all (3)" in page and page.count('name="companies"') == 3
     assert page.count('class="ring"') == 3 and page.count('aria-label="Run: ') == 0             # D-096: a ring while it runs
     progress = client.get(f"/engine/campaigns/{cid}/progress?ids={ids['Alpha Fixture']},{ids['Beta Fixture']}").json()
     assert set(progress) == {ids["Alpha Fixture"], ids["Beta Fixture"]}
@@ -219,16 +219,45 @@ def test_detail_pages_have_a_back_button_and_a_linkedin_icon_by_the_name(db, pol
     assert 'href="https://www.linkedin.com/in/lina-fixture"' in page and 'aria-label="Lina Fixture on LinkedIn"' in page
 
 
-def test_the_list_comes_in_pages_and_a_waiting_company_shows_its_place(db, policy, monkeypatch):
-    """D-096: 25 companies a page, with Previous and Next; a company waiting for its batch reads "Queued, no. N"."""
-    from dentrebair.api import app as web
-    monkeypatch.setattr(web, "PER_PAGE", 2)
-    rows = [f"Fixture {n:02d},fixture-{n:02d}.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,," for n in range(1, 16)]
+def test_the_board_has_lanes_and_a_waiting_company_shows_its_place(db, policy):
+    """D-101: companies sit in Kanban lanes; a lane shows 12 cards and folds the rest; a company waiting for its batch
+    reads "Queued, no. N"."""
+    rows = [f"Fixture {n:02d},fixture-{n:02d}.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,," for n in range(1, 31)]
     cid = upload(db, EngineConfig.load(), csv_bytes(*rows)).campaign_id
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
-    first = client.get(f"/engine?campaign={cid}").text
-    assert "Page 1 of 8, companies 1 to 2 of 15" in first and ">Next</a>" in first and ">Previous</a>" not in first
-    assert first.count('name="companies"') == 2 and "Fixture 01" in first and "Fixture 03" not in first
-    last = client.get(f"/engine?campaign={cid}&page=8").text
-    assert "Page 8 of 8, companies 15 to 15 of 15" in last and "Fixture 15" in last and ">Next</a>" not in last
-    assert "Queued, no. 15" in last and "waiting its turn" not in last
+    page = client.get(f"/engine?campaign={cid}").text
+    for title in ("Ready for you", "Needs you", "In progress", "Queued", "Sent", "No contact found"):
+        assert f"{title}</span></h3>" in page
+    queued = page.split('id="lane-list-queued"', 1)[1].split("</section>", 1)[0]
+    assert "Show 8 more" in queued and queued.count('name="companies"') == 20 and "Queued, no. 30" in queued
+    assert page.count('name="companies"') == 30 and "Select all (30)" in page and "waiting its turn" not in page
+    assert "Nothing waiting for you." in page and "Nothing sent yet." in page
+
+
+# ================================================================ today's limits (D-100)
+def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy, monkeypatch):
+    """D-100: the list page shows each daily limit, used and left; a reached LinkedIn or email limit says so on the list
+    page and beside the section head on the draft page."""
+    from dentrebair.engine import limits
+    from dentrebair.execution.mailboxes import sending_day
+    cid = upload(db, EngineConfig.load(), csv_bytes("Alpha Fixture,alpha-fixture.example,AE,Dubai,,,,,,,,")).campaign_id
+    s = make_settings()
+    client = TestClient(create_app(make_rt(db, s, policy)))
+    page = client.get(f"/engine?campaign={cid}").text
+    assert "Today's limits" in page and "LinkedIn connection requests" in page and "Email lookups on ReachHunt" in page
+    assert "<b>10</b> of 10 left today" in page and "Limit reached for today on LinkedIn DM" not in page
+
+    db.run("INSERT INTO mailboxes(key, address, status, daily_limit) VALUES ('fx','fx@fixture.example','ACTIVE',3)")
+    box = db.one("SELECT id FROM mailboxes WHERE key='fx'")["id"]
+    db.run("INSERT INTO mailbox_daily_counters(mailbox_id, day, dry_run, sent_count) VALUES (%s,%s,true,3)",
+           (box, sending_day(s.sending_timezone)))
+    got = limits.today(db, EngineConfig.load(), s, dry_run=True)
+    assert got["emails"].used == 3 and got["emails"].reached and not got["linkedin_requests"].reached
+    assert limits.today(db, EngineConfig.load(), s, dry_run=False)["emails"].used == 0     # live and dry runs count apart
+
+    real = limits.today
+    monkeypatch.setattr(limits, "today", lambda *a, **k: {**real(*a, **k), "linkedin_requests": limits.Limit(
+        "linkedin_requests", "LinkedIn connection requests", 10, 10)})
+    page = client.get(f"/engine?campaign={cid}").text
+    assert "Limit reached for today on LinkedIn DM." in page and "10 of 10 connection requests went today" in page
+    assert "Limit reached for today on email." in page and "3 of 3 emails went today" in page
