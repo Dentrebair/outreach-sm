@@ -346,7 +346,7 @@ engine:
   linkedin:                    # D-063: LinkedIn first for buyers active there (ReachHunt's free people search, then the
                                # "posted recently" filter); email only when LinkedIn gets no answer. Needs ReachHunt.
     enabled: true
-    max_checks_per_day: 10     # buyers checked per day; a confirmed active buyer is added as a lead (1,000 credits)
+    max_checks_per_day: 30     # buyers checked per day (D-107); a confirmed active buyer is added as a lead (1,000 credits)
     note_max_chars: 300        # connection note; Premium allows 300 (checked by hand 2026-12-10)
     message_max_words: 80      # first LinkedIn message after they accept; text only, no link, no image
     send:                      # L3: nothing goes to LinkedIn unless live sending is on (LIVE_SENDING_ENABLED)

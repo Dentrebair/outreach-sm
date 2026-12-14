@@ -246,7 +246,7 @@ company's domain; the same search again with ReachHunt's "posted on LinkedIn rec
 active. Active: they are added to the enrichment lead list (1,000 credits) and, once their full name matches, the
 buyer takes the LinkedIn route (`planned`). No single match, not active, a different full name, or never added: the
 email route, as today. `dentrebair engine linkedin [--queue-existing] [--send] [--loop]` moves each check one step (`engine work` does
-too), at most `engine.linkedin.max_checks_per_day` new ones a day; `--queue-existing` first queues buyers chosen before
+too), at most `engine.linkedin.max_checks_per_day` (30, D-107) new ones a day; `--queue-existing` first queues buyers chosen before
 the check existed. The review page shows the route as "Channel".
 
 **LinkedIn texts** (D-063 L2, `linkedin_texts.py`, prompt `prompts/engine_linkedin.md`, migration 026). A buyer on the

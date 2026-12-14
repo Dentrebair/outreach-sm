@@ -242,7 +242,7 @@ def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy,
     client = TestClient(create_app(make_rt(db, s, policy)))
     page = client.get(f"/engine?campaign={cid}").text
     assert "Today's limits" in page and "LinkedIn connection requests" in page and "Email lookups on ReachHunt" not in page
-    assert "<b>10</b> of 10 left today" in page and "Limit reached for today on LinkedIn DM" not in page
+    assert "<b>30</b> of 30 left today" in page and "Limit reached for today on LinkedIn DM" not in page
 
     db.run("INSERT INTO mailboxes(key, address, status, daily_limit) VALUES ('fx','fx@fixture.example','ACTIVE',3)")
     box = db.one("SELECT id FROM mailboxes WHERE key='fx'")["id"]
