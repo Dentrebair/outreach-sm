@@ -37,18 +37,18 @@ def research_step(db, cid, name):
 
 def test_queued_steps_say_where_they_stand_and_why_they_may_not_start(db):
     cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
-    assert "no worker is running" in research_step(db, cid, "Alpha Fixture").detail      # nothing has ever run
+    assert research_step(db, cid, "Alpha Fixture").detail == "next in line"      # nothing has ever run: the banner says so
     beat(db, 1)
     assert research_step(db, cid, "Alpha Fixture").detail == "next in line"
-    assert research_step(db, cid, "Gamma Fixture").detail.startswith("in line, 2 tasks ahead")
+    assert research_step(db, cid, "Gamma Fixture").detail.startswith("2 ahead")
     db.run("UPDATE engine_research_tasks SET status='running', attempts=1, lease_owner='w', started_at=now() - interval '3 minutes', "
            "lease_expires_at=now() + interval '5 minutes' WHERE company_id=(SELECT id FROM engine_companies WHERE name='Alpha Fixture')")
-    assert "running now, for 3 min" in research_step(db, cid, "Alpha Fixture").detail
+    assert "running 3 min" in research_step(db, cid, "Alpha Fixture").detail
     assert research_step(db, cid, "Beta Fixture").detail == "next in line"
     s = next(x for x in board.statuses(db, cid) if x.company["name"] == "Beta Fixture")
     assert s.next_for_you.startswith("Nothing") and not s.finished and s.steps[2].detail == "starts by itself after evidence checked"
     db.run("UPDATE engine_research_campaigns SET status='paused' WHERE id=%s", (cid,))
-    assert "this list is paused" in research_step(db, cid, "Gamma Fixture").detail
+    assert "list paused" in research_step(db, cid, "Gamma Fixture").detail
 
 
 def test_worker_status_from_the_heartbeat_or_a_running_task(db):
@@ -110,16 +110,16 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
     cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     home = client.get(f"/engine?campaign={cid}")
-    assert "Nothing is taking work from the queue." in home.text and "The worker has never run here." in home.text
-    assert "0 of 3 companies finished" in home.text and '<progress max="3" value="0"' in home.text
-    assert "For you" in home.text and "Nothing moves until the worker runs" in home.text and 'data-refresh="30"' in home.text
+    assert "Worker not running</b>. Nothing moves" in home.text
+    assert "<b>0</b> of 3 done" in home.text and '<progress max="3" value="0"' in home.text
+    assert "For you" in home.text and "Waiting for the worker" in home.text and 'data-refresh="30"' in home.text
     beat(db, 0)
     db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed', finished_at=now(), "
            "started_at=now() WHERE campaign_id=%s", (cid,))
     db.run("UPDATE engine_research_tasks SET status='stopped_budget', termination_reason='company_budget_exhausted' WHERE campaign_id=%s",
            (cid,))
     home = client.get(f"/engine?campaign={cid}")
-    assert "companies finished" not in home.text and "last took work just now" in home.text
+    assert "of 3 done" not in home.text and "Queue checked just now" in home.text
     assert "a larger budget per company" in home.text
     page = client.get(f"/engine/companies/{db.one('SELECT id FROM engine_companies WHERE name=%s', ('Alpha Fixture',))['id']}"
                       f"?campaign={cid}")
@@ -151,7 +151,7 @@ def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, 
     assert st.status == "stopped" and st.retry_task and "Try again" in st.action
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={cid}")
-    assert "3 companies stopped on an error" in page.text and "Select all on this page" in page.text      # D-078: Run, not Try again for 3
+    assert "3 stopped on an error" in page.text and "Select all on this page" in page.text      # D-078: Run, not Try again for 3
     assert page.text.count('aria-label="Run: ') == 3
     token = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     alpha = db.one("SELECT id FROM engine_companies WHERE name='Alpha Fixture'")["id"]
@@ -227,10 +227,10 @@ def test_the_list_comes_in_pages_and_a_waiting_company_shows_its_place(db, polic
     cid = upload(db, EngineConfig.load(), csv_bytes(*rows)).campaign_id
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     first = client.get(f"/engine?campaign={cid}").text
-    assert "Page 1 of 8, companies 1 to 2 of 15" in first and ">Next</a>" in first and ">Previous</a>" not in first
+    assert "Page 1 of 8<" in first and ">Next</a>" in first and ">Previous</a>" not in first
     assert first.count('name="companies"') == 2 and "Fixture 01" in first and "Fixture 03" not in first
     last = client.get(f"/engine?campaign={cid}&page=8").text
-    assert "Page 8 of 8, companies 15 to 15 of 15" in last and "Fixture 15" in last and ">Next</a>" not in last
+    assert "Page 8 of 8<" in last and "Fixture 15" in last and ">Next</a>" not in last
     assert "Queued, no. 15" in last and "waiting its turn" not in last
 def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy, monkeypatch):
     """D-100: the list page shows each daily limit, used and left; a reached LinkedIn or email limit says so on the list
@@ -242,7 +242,7 @@ def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy,
     client = TestClient(create_app(make_rt(db, s, policy)))
     page = client.get(f"/engine?campaign={cid}").text
     assert "Today's limits" in page and "LinkedIn connection requests" in page and "Email lookups on ReachHunt" not in page
-    assert "<b>30</b> of 30 left today" in page and "Limit reached for today on LinkedIn DM" not in page
+    assert "<b>30</b> of 30 left today" in page and "LinkedIn DM limit reached" not in page
 
     db.run("INSERT INTO mailboxes(key, address, status, daily_limit) VALUES ('fx','fx@fixture.example','ACTIVE',3)")
     box = db.one("SELECT id FROM mailboxes WHERE key='fx'")["id"]
@@ -256,5 +256,5 @@ def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy,
     monkeypatch.setattr(limits, "today", lambda *a, **k: {**real(*a, **k), "linkedin_requests": limits.Limit(
         "linkedin_requests", "LinkedIn connection requests", 10, 10)})
     page = client.get(f"/engine?campaign={cid}").text
-    assert "Limit reached for today on LinkedIn DM." in page and "10 of 10 connection requests went today" in page
-    assert "Limit reached for today on email." in page and "3 of 3 emails went today" in page
+    assert "LinkedIn DM limit reached:</b> 10 of 10 sent" in page
+    assert "Email limit reached:</b> 3 of 3 sent" in page

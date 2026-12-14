@@ -105,7 +105,7 @@ document.addEventListener("click", function (e) {
           ring.setAttribute("aria-valuenow", p.percent);
           ring.setAttribute("title", "Working: " + p.step);
           var steps = table.querySelector('[data-steps="' + ring.getAttribute("data-company") + '"]');
-          if (steps) steps.textContent = p.done + " of " + p.total + " steps done";
+          if (steps) steps.textContent = p.done + "/" + p.total + " steps";
         });
         if (ended) window.location.reload();
         else setTimeout(tick, 5000);

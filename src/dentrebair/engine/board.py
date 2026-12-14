@@ -238,19 +238,16 @@ def _working(task: dict, q: Queue | None, now: dt.datetime | None = None) -> str
     if q is None:
         return "in line" if task["status"] == "queued" else "running now"
     typical = q.typical.get(task["kind"])
-    usual = f"; this usually takes about {max(1, round(typical / 60))} min" if typical else ""
+    usual = f", usually {max(1, round(typical / 60))} min" if typical else ""
     if task["status"] == "running":
         now = now or dt.datetime.now(dt.timezone.utc)
         mins = int((now - (task["started_at"] or now)).total_seconds() // 60)
-        return f"running now, for {mins} min{usual}" if mins else f"running now, just started{usual}"
+        return f"running {mins} min{usual}" if mins else f"just started{usual}"
     ahead = q.ahead.get(str(task["id"]))
     if ahead is None:
-        return "in line, but this list is paused, so it will not start"
-    if not q.worker["alive"]:
-        return f"in line ({ahead} ahead), but no worker is running, so it will not start"
-    wait = q.wait_minutes(ahead)
-    return ("next in line" if ahead == 0 else f"in line, {ahead} task{'' if ahead == 1 else 's'} ahead") + \
-        (f"; starts in about {wait} min" if wait and ahead else "")
+        return "queued, list paused"
+    wait = q.wait_minutes(ahead) if q.worker["alive"] else None     # D-110: a stopped worker has its own banner
+    return ("next in line" if ahead == 0 else f"{ahead} ahead") + (f", about {wait} min" if wait and ahead else "")
 
 
 def _pick_opportunity(opps: list[dict], drafts: dict[str, dict]) -> dict | None:

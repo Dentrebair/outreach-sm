@@ -547,7 +547,7 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     home = client.get(r.headers["location"])
     assert "Uploaded list.csv." in home.text and "Alpha Fixture" in home.text and "Quotes take days" in home.text
     assert "1 from your upload" in home.text and "of $0.45" in home.text
-    assert 'class="list-tabs"' in home.text and ">Board (FIXTURE)</a>" in home.text              # D-077: a quiet tab
+    assert 'class="list-name"' in home.text and "<span>Board (FIXTURE)</span>" in home.text      # D-110: the list in use, by name
     assert "Export approved drafts as CSV" in home.text and "Export approved drafts (CSV)" not in home.text
     cid = r.headers["location"].split("campaign=")[1].split("&")[0]
     co = db.one("SELECT id FROM engine_companies WHERE canonical_domain='alpha-fixture.example'")["id"]
@@ -614,7 +614,7 @@ def test_the_next_batch_starts_when_you_press_the_button(db, policy, cfg_engine)
     form = client.get("/engine/upload")
     client.csrf = form.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     page = client.get(f"/engine?campaign={cid}")
-    assert "Batch 1 of 2" in page.text and "Start the next 2 once these all have drafts ready" in page.text
+    assert "Batch 1 of 2" in page.text and "Next 2 after these are drafted" in page.text
     assert client.post(f"/engine/campaigns/{cid}/next-batch", data={"csrf": client.csrf}).status_code == 409
     settle(db, cid, [f"Co{i:02d} Fixture" for i in range(1, 11)])
     assert len(screened(db, cid)) == 10                                            # nothing starts by itself
@@ -686,3 +686,15 @@ def test_any_list_can_be_deleted_not_only_an_uploaded_one(db, outreach):
     x = outreach(email=FakeVerifier(), until="solution")
     assert uploads.delete_list(db, x.cid, "test")["list_deleted"] is True
     assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (x.cid,))["n"] == 0
+
+
+def test_only_the_list_in_use_shows_and_the_others_wait_in_a_menu(db, policy, cfg_engine):
+    """D-110: one list on the page by its short name; the others are a link away, in the Other lists menu."""
+    old = upload(db, cfg_engine, csv_bytes("Old Fixture,old-fixture.example,AE,Dubai,Slow quotes,,,,,,,"), name="Upload Dentrebair_old.csv 2026-12-12")
+    new = upload(db, cfg_engine, csv_bytes("New Fixture,new-fixture.example,AE,Dubai,Slow quotes,,,,,,,"), name="Upload Dentrebair_new.csv 2026-12-13")
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    page = client.get(f"/engine?campaign={new.campaign_id}").text
+    name, menu = page.split('class="list-name"', 1)[1].split("</h2>", 1)[0], page.split('class="list-switch"', 1)[1].split("</details>", 1)[0]
+    assert "<span>new</span>" in name and "Other lists (1)" in menu
+    assert f'href="/engine?campaign={old.campaign_id}"' in menu and ">old</a>" in menu and "new</a>" not in menu
+    assert 'class="list-tabs"' not in page

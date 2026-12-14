@@ -170,7 +170,7 @@ def test_a_failed_playbook_shows_on_the_verification_step_with_try_again():
 # ================================================================ D-077: the list page
 def test_a_list_tab_shows_a_short_name():
     from dentrebair.api.presentable import list_label
-    assert list_label("Upload US_SMB_Leads_Company_Website_Country_Dec2026.xlsx 2026-12-12") == "US SMB Leads Company Website Co…"
+    assert list_label("Upload US_SMB_Leads_Company_Website_Country_Dec2026.xlsx 2026-12-12") == "US SMB Leads Company Websit…"
     assert list_label("Upload leads.csv 2026-12-12") == "leads" and list_label("Pasted list, 12 Dec") == "Pasted list, 12 Dec"
 
 
@@ -191,5 +191,10 @@ def test_the_error_banner_lists_each_error_once_with_how_many_companies_it_stopp
            "last_error='OPENROUTER_API_KEY is not set (FIXTURE)' "
            "WHERE campaign_id=%s AND kind='screen'", (cid,))
     home = client.get(f"/engine?campaign={cid}")
-    assert "2 companies stopped on an error." in home.text
+    assert "2 stopped on an error." in home.text
     assert home.text.count("OPENROUTER_API_KEY is not set (FIXTURE)</li>") == 1 and "Evidence checked, 2 companies:" in home.text
+
+
+def test_list_label_drops_the_senders_own_name():
+    from dentrebair.api.presentable import list_label
+    assert list_label("Upload Dentrebair_30_Company_Expanded.xlsx 2026-12-13") == "30 Company Expanded"
