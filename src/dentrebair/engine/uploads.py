@@ -503,27 +503,41 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
         raise UploadError("no company in the file could be imported", sorted(rejected))
     per = company_usd if company_usd is not None else cfg.budgets.upload_company_usd
     name = (campaign_name or "").strip()[:120]
-    if campaign_id:
-        cid = campaign_id
-        db.run("UPDATE engine_research_campaigns SET name=COALESCE(%s, name), config=config - 'pending', updated_at=now() "
-               "WHERE id=%s", (name or None, cid))
-    else:
-        cid = create_campaign(db, name or f"Upload {filename[:60]} {dt.date.today().isoformat()}", cfg, actor=actor,
-                              config={"upload": True, "filename": filename[:200]})
     reserve = min(cfg.budgets.company_reserve_usd, (per / 3).quantize(Decimal("0.01")))
-    db.run("UPDATE engine_research_campaigns SET company_budget_usd=%s, company_reserve_usd=%s, budget_usd=%s WHERE id=%s",
-           (per, reserve, per * len(companies), cid))
+    into = open_list(db, exclude=campaign_id)          # D-115: a new sheet joins the list already on the board
+    if into:
+        cid = into
+        if campaign_id:                                # a pasted list: its companies go to the open list instead
+            db.run("UPDATE engine_research_campaigns SET config=(config - 'pending') || %s, updated_at=now() WHERE id=%s",
+                   (J({"merged_into": cid}), campaign_id))
+        db.run("UPDATE engine_research_campaigns SET company_budget_usd=%s, company_reserve_usd=%s, updated_at=now() "
+               "WHERE id=%s", (per, reserve, cid))           # the budget grows below, by the companies actually added
+    else:
+        if campaign_id:
+            cid = campaign_id
+            db.run("UPDATE engine_research_campaigns SET name=COALESCE(%s, name), config=config - 'pending', updated_at=now() "
+                   "WHERE id=%s", (name or None, cid))
+        else:
+            cid = create_campaign(db, name or f"Upload {filename[:60]} {dt.date.today().isoformat()}", cfg, actor=actor,
+                                  config={"upload": True, "filename": filename[:200]})
+        db.run("UPDATE engine_research_campaigns SET company_budget_usd=%s, company_reserve_usd=%s, budget_usd=%s WHERE id=%s",
+               (per, reserve, per * len(companies), cid))
     start_campaign(db, cid, actor)
-    report: dict[str, Any] = {"created": [], "duplicate": [], "needs_review": [], "contacts": 0,
-                              "rejected": [], "warnings": parsed.warnings, "company_usd": str(per)}
+    offset = db.one("SELECT COALESCE(max(position), 0) AS n FROM engine_company_notes WHERE campaign_id=%s", (cid,))["n"]
+    report: dict[str, Any] = {"created": [], "duplicate": [], "needs_review": [], "contacts": 0, "already_listed": [],
+                              "appended": bool(into), "rejected": [], "warnings": parsed.warnings, "company_usd": str(per)}
     with db.tx() as c:
         uid = str(c.execute("INSERT INTO engine_uploads(campaign_id, filename, rows, report, created_by) VALUES (%s,%s,%s,%s,%s) "
                             "RETURNING id", (cid, filename[:200], sum(1 + len(co.contacts) for co in companies), J({}), actor)
                             ).fetchone()["id"])
     registry = load_registry()
-    for position, co in enumerate(companies, start=1):
+    for position, co in enumerate(companies, start=offset + 1):
         with db.tx() as c:
             existing = find_existing(c, place_id=None, domain=co.domain) if co.domain else _same_name(c, co)
+            if existing and c.execute("SELECT 1 FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",
+                                      (cid, existing["id"])).fetchone():
+                report["already_listed"].append({"line": co.line, "name": co.name})   # D-115: already in this list
+                continue
             if existing:
                 company_id, outcome = str(existing["id"]), "duplicate"
                 c.execute("INSERT INTO engine_campaign_companies(campaign_id, company_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
@@ -558,10 +572,23 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                   {"campaign_id": cid, "upload_id": uid, "outcome": outcome, "contacts": len(co.contacts),
                    "challenge": bool(co.challenge), "pain_points": len(co.pain_points), "sheet_drafts": len(co.drafts), "extra_columns": sorted(co.extra)})
         report[outcome].append({"line": co.line, "name": co.name, "domain": co.domain, "company_id": company_id})
+    if into:
+        added = len(report["created"]) + len(report["duplicate"])
+        db.run("UPDATE engine_research_campaigns SET budget_usd=budget_usd + %s WHERE id=%s", (per * added, cid))
     release_next(db, cfg, cid)
     report["rejected"] = sorted(rejected)
     db.run("UPDATE engine_uploads SET report=%s WHERE id=%s", (J(report), uid))
     return UploadResult(cid, uid, report)
+
+
+def open_list(db: Database, exclude: str | None = None) -> str | None:
+    """D-115: the list on the Ranked opportunities board that a new sheet joins: the newest running upload list that
+    still has a company not moved to Contacts. None when there is none, so the upload starts a list of its own."""
+    row = db.one("SELECT k.id FROM engine_research_campaigns k WHERE k.status='running' AND (k.config->>'upload')='true' "
+                 "AND NOT (k.config ? 'pending') AND NOT (k.config ? 'merged_into') AND k.id IS DISTINCT FROM %s::uuid "
+                 "AND EXISTS (SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id AND cc.moved_at IS NULL) "
+                 "ORDER BY k.created_at DESC LIMIT 1", (exclude,))
+    return str(row["id"]) if row else None
 
 
 CONTACTED = ("inviting", "invited", "accepted", "messaged", "replied", "emailing", "emailed")   # LinkedIn states that reached a person

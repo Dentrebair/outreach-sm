@@ -47,6 +47,16 @@ def upload(db, cfg, data: bytes, *, name="Upload test (FIXTURE)", usd=None):
                                  is_mock=True)
 
 
+def moved_to_contacts(db, cid):
+    """The list is finished and moved to Contacts in full, so the next sheet starts a list of its own (D-115)."""
+    db.run("UPDATE engine_campaign_companies SET moved_at=now(), moved_by='test' WHERE campaign_id=%s", (cid,))
+
+
+def paused(db, cid):
+    """The list is paused: a new sheet starts a list of its own instead of joining it (D-115)."""
+    db.run("UPDATE engine_research_campaigns SET status='paused' WHERE id=%s", (cid,))
+
+
 # ================================================================ reading the file
 def test_rows_with_the_same_website_are_one_company_with_up_to_four_contacts():
     rows = [f"Alpha Fixture,https://alpha-fixture.example,AE,Dubai,Quotes take days,,,Person {n} Fixture,Manager {n},,,"
@@ -144,6 +154,7 @@ def test_an_upload_makes_a_running_campaign_with_its_budget_notes_and_contacts(d
 
 def test_known_companies_are_linked_not_copied_and_one_without_a_website_is_kept(db, cfg_engine):
     first = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,AE,,,,,,,,,"))
+    moved_to_contacts(db, first.campaign_id)
     again = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,AE,,,,,,,,,",
                                              "Ghost Fixture,,AE,,,,,,,,,"))
     assert [c["company_id"] for c in again.report["duplicate"]] == [first.report["created"][0]["company_id"]]
@@ -166,6 +177,7 @@ def test_uploading_again_gives_known_companies_a_fresh_pass_and_never_asks_if_a_
            (ids["Alpha Fixture"],))
     db.run("UPDATE engine_companies SET identity_status='needs_review', identity_note='may be the same business' WHERE id=%s",
            (ids["Doggy Fixture"],))
+    moved_to_contacts(db, first.campaign_id)
     again = upload(db, cfg_engine, csv_bytes("Alpha Fixture,alpha-fixture.example,US,Lansing,,,,,,,,",
                                              "Doggy Fixture,,US,Lansing,,,,,,,,",
                                              "Doggy Fixtures,,US,Lansing,,,,,,,,"))
@@ -630,6 +642,7 @@ def test_deleting_a_list_removes_its_companies_keeps_spending_and_lets_them_be_a
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     client.csrf = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     shared = upload(db, cfg_engine, many(1), name="Other list (FIXTURE)")                 # Co01 is also in another list
+    paused(db, shared.campaign_id)
     res = upload(db, cfg_engine, many(3))
     cid, co02 = res.campaign_id, db.one("SELECT id FROM engine_companies WHERE name='Co02 Fixture'")["id"]
     db.run("INSERT INTO budget_ledger(scope, kind, amount, engine_campaign_id, engine_company_id, stage, entry) "
@@ -657,6 +670,7 @@ def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     client.csrf = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     other = upload(db, cfg_engine, many(1), name="Other list (FIXTURE)")                  # Co01 is also in another list
+    paused(db, other.campaign_id)
     cid = upload(db, cfg_engine, many(3)).campaign_id
     ids = {r["name"]: str(r["id"]) for r in db.all("SELECT id, name FROM engine_companies WHERE name LIKE 'Co0%%'")}
     page = client.get(f"/engine?campaign={cid}").text
@@ -691,6 +705,7 @@ def test_any_list_can_be_deleted_not_only_an_uploaded_one(db, outreach):
 def test_only_the_list_in_use_shows_and_the_others_wait_in_a_menu(db, policy, cfg_engine):
     """D-110: one list on the page by its short name; the others are a link away, in the Other lists menu."""
     old = upload(db, cfg_engine, csv_bytes("Old Fixture,old-fixture.example,AE,Dubai,Slow quotes,,,,,,,"), name="Upload Dentrebair_old.csv 2026-12-12")
+    paused(db, old.campaign_id)
     new = upload(db, cfg_engine, csv_bytes("New Fixture,new-fixture.example,AE,Dubai,Slow quotes,,,,,,,"), name="Upload Dentrebair_new.csv 2026-12-13")
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={new.campaign_id}").text
@@ -698,3 +713,51 @@ def test_only_the_list_in_use_shows_and_the_others_wait_in_a_menu(db, policy, cf
     assert "<span>new</span>" in name and "Other lists (1)" in menu
     assert f'href="/engine?campaign={old.campaign_id}"' in menu and ">old</a>" in menu and "new</a>" not in menu
     assert 'class="list-tabs"' not in page
+
+
+# ================================================================ a new sheet joins the open list (D-115)
+def test_a_new_sheet_joins_the_open_list_after_its_unfinished_companies(db, policy, cfg_engine):
+    first = upload(db, cfg_engine, many(3), usd=Decimal("0.30"))
+    again = upload(db, cfg_engine, csv_bytes("Co02 Fixture,co02-fixture.example,AE,,,,,,,,,",
+                                             "Co09 Fixture,co09-fixture.example,AE,,,,,,,,,"), usd=Decimal("0.40"))
+    assert again.campaign_id == first.campaign_id and again.report["appended"] is True
+    assert [c["name"] for c in again.report["created"]] == ["Co09 Fixture"]
+    assert again.report["already_listed"] == [{"line": 2, "name": "Co02 Fixture"}]          # already in this list: skipped
+    order = [r["name"] for r in db.all("SELECT co.name FROM engine_company_notes n JOIN engine_companies co ON co.id=n.company_id "
+                                       "WHERE n.campaign_id=%s ORDER BY n.position", (first.campaign_id,))]
+    assert order == ["Co01 Fixture", "Co02 Fixture", "Co03 Fixture", "Co09 Fixture"]        # appended after the others
+    camp = db.one("SELECT budget_usd, company_budget_usd FROM engine_research_campaigns WHERE id=%s", (first.campaign_id,))
+    assert (camp["budget_usd"], camp["company_budget_usd"]) == (Decimal("0.30") * 3 + Decimal("0.40"), Decimal("0.40"))
+    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE (config->>'upload')='true'")["n"] == 1
+
+    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
+    page = client.get(f"/engine?campaign={first.campaign_id}&uploaded=1").text
+    assert "Uploaded list.csv, added to this list." in page and "Skipped 1 already in this list: Co02 Fixture" in page
+    assert "Other lists" not in page and "Co09 Fixture" in page and "Co01 Fixture" in page
+
+
+def test_once_the_list_is_moved_to_contacts_a_new_sheet_starts_a_new_list(db, cfg_engine):
+    first = upload(db, cfg_engine, many(2))
+    moved_to_contacts(db, first.campaign_id)
+    again = upload(db, cfg_engine, many(3))
+    assert again.campaign_id != first.campaign_id and again.report["appended"] is False
+    assert [c["name"] for c in again.report["duplicate"]] == ["Co01 Fixture", "Co02 Fixture"]
+
+
+def test_a_pasted_list_joins_the_open_list_and_its_own_is_hidden(db, policy, cfg_engine):
+    from dentrebair.engine.repo import create_campaign
+    first = upload(db, cfg_engine, many(1))
+    pending = create_campaign(db, "Pasted list (FIXTURE)", cfg_engine, actor="test",
+                              config={"upload": True, "source": "paste", "pending": True, "filename": "pasted.csv"})
+    res = uploads.import_upload(db, cfg_engine, filename="pasted.csv", data=many(2), campaign_name=None, company_usd=None,
+                                actor="test", is_mock=True, campaign_id=pending)
+    assert res.campaign_id == first.campaign_id and [c["name"] for c in res.report["created"]] == ["Co02 Fixture"]
+    assert db.one("SELECT config->>'merged_into' AS m FROM engine_research_campaigns WHERE id=%s", (pending,))["m"] == \
+        first.campaign_id
+    page = TestClient(create_app(make_rt(db, make_settings(), policy))).get("/engine").text
+    assert "Other lists" not in page and "Pasted list (FIXTURE)" not in page
+
+
+def test_the_list_page_shows_twenty_companies_a_page():
+    from dentrebair.api import app as web
+    assert web.PER_PAGE == 20

@@ -810,3 +810,12 @@ ReachHunt lookup only for the buyer, and only when LinkedIn is not in use. With 
 `linkedin_send._emailing` does the same when the email path starts after `accept_wait_hours` or `reply_wait_hours` (both 24).
 `max_requests_per_day` is 25. The list page is the D-098 list with the D-100 limits; a draft or a company opens on its own
 page.
+
+## A new sheet joins the open list (D-115)
+
+- An upload or pasted list goes into the list shown on Ranked opportunities: the newest running uploaded list with a company not yet moved to Contacts.
+- New companies come after the existing ones, in the sheet's order, and wait their turn in the batches of 10.
+- A company already in the list is skipped; the upload banner names it.
+- The budget grows by the companies added; the upload's per-company budget applies to the list from then on.
+- With no open list (everything moved to Contacts, or the list paused or stopped), the sheet starts a new list.
+- 20 companies a page.

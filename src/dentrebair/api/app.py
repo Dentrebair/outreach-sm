@@ -59,7 +59,7 @@ FRONTEND = ROOT / "frontend"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 FEEDBACK_CATEGORIES = sorted(set(CATEGORY_CHAINS) | {"QUALIFIED_CONVERSATION", "MEETING", "VALIDATED_OPPORTUNITY", "OTHER"})
 HOST_REFUSED = "the operator UI only answers on localhost"
-PER_PAGE = 25                                   # D-096: companies per page on the list page
+PER_PAGE = 20                                   # D-096: companies per page on the list page
 ERROR_TITLES = {400: "Check the form", 403: "Not allowed", 404: "Page not found", 409: "Not done", 413: "File too large",
                 422: "Check the form"}
 REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, shown on the review page it returns to
@@ -618,7 +618,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         campaign = uid(campaign)
         db = runtime().db
         campaigns = db.all("SELECT k.id, k.name, k.status, k.config, k.created_at FROM engine_research_campaigns k "
-                           "WHERE NOT (k.config ? 'pending') "                                      # D-069: a pasted list not yet started
+                           "WHERE NOT (k.config ? 'pending') AND NOT (k.config ? 'merged_into') "   # D-069 not started, D-115 joined another
                            "AND NOT (EXISTS (SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id) AND NOT EXISTS "
                            "(SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id AND cc.moved_at IS NULL)) "
                            "ORDER BY k.created_at DESC LIMIT 50")      # D-114: a list moved to Contacts in full is done
@@ -700,7 +700,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                           error=str(exc) if isinstance(exc, uploads.UploadError) else "nothing was read from the text yet")
             resp.status_code = 400
             return resp
-        return back(f"/engine?campaign={cid}&uploaded=1")
+        into = db.one("SELECT config->>'merged_into' AS m FROM engine_research_campaigns WHERE id=%s", (cid,))["m"]
+        return back(f"/engine?campaign={into or cid}&uploaded=1")
 
     @app.post("/engine/paste/{cid}/discard", dependencies=[Depends(csrf)])
     def engine_paste_discard(cid: str, user: str = Depends(operator)):

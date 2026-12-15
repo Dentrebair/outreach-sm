@@ -16,9 +16,10 @@
 {% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
 {% if moved or kept %}<div class="banner {{ 'good' if moved else 'warn' }}" role="status">{% if moved %}Moved {{ moved }} to <a href="/contacts">Contacts</a>.{% endif %}{% if kept %} {{ kept }} not finished, kept here.{% endif %}</div>{% endif %}
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
-{% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
-{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Each company is screened, researched and drafted in turn. The bar below shows how far it has got.</p>
-{% if r.rejected or r.warnings %}<ul class="points">{% for line, why in r.rejected %}<li>Row {{ line }}: {{ (why)|prose }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ (w)|prose }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
+{% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if upload.filename == 'pasted.csv' %}Added from your pasted text{% else %}Uploaded {{ upload.filename }}{% endif %}{% if r.appended %}, added to this list{% endif %}.</b></p>
+<ul class="points"><li>{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}</li>
+{% if r.already_listed %}<li>Skipped {{ r.already_listed|length }} already in this list: {{ r.already_listed|map(attribute='name')|join(', ')|truncate(160) }}</li>{% endif %}
+{% for line, why in r.rejected %}<li>Row {{ line }}: {{ (why)|prose }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ (w)|prose }}</li>{% endfor %}</ul></div>{% endif %}
 
 {% if board is not none %}
 {% include "_worker.html" %}
