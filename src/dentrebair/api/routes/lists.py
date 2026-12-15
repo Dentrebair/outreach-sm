@@ -16,13 +16,15 @@ PER_PAGE = 20                                   # D-096: companies per page on t
 
 def register(app: FastAPI, w: Web) -> None:
     # the shared helpers (api/web.py) under their usual names, so route bodies read as before the split
-    (runtime, read_upload, operator, csrf, render, back, engine_cfg, engine_rt, limits_today, uid) = (
+    (runtime, read_upload, operator, csrf, render, back, engine_cfg, engine_rt, limits_today, uid, fullenrich) = (
         w.runtime, w.read_upload, w.operator, w.csrf, w.render, w.back, w.engine_cfg, w.engine_rt,
-        w.limits_today, w.uid)
+        w.limits_today, w.uid, w.fullenrich)
 
     @app.get("/engine", response_class=HTMLResponse)
     def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
-                    page: int = 1, stage: str = "", moved: int = 0, kept: int = 0, user: str = Depends(operator)):
+                    page: int = 1, stage: str = "", moved: int = 0, kept: int = 0, emails: int = -1,
+                    email_note: str = "", user: str = Depends(operator)):
+        from dentrebair.engine.email_lookup import not_on_linkedin
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
@@ -49,6 +51,9 @@ def register(app: FastAPI, w: Web) -> None:
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
                       just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
                       page=page, per_page=PER_PAGE, limits=limits_today(), moved=moved, kept=kept,
+                      emails=emails, email_note=email_note,
+                      no_linkedin=len(not_on_linkedin(db, cid)) if cid and is_upload_campaign(camp) else 0,
+                      fe_ready=fullenrich() is not None and engine_cfg().buyers.fullenrich.enabled,
                       sf=stage if stage in ("waiting", "working", "queued", "sent", "stopped") else "",
                       batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
@@ -234,6 +239,18 @@ def register(app: FastAPI, w: Web) -> None:
         from dentrebair.cli import wake_worker
         wake_worker()
         return back(f"/engine?campaign={cid}&ran={len(ids)}")
+
+    @app.post("/engine/campaigns/{campaign_id}/find-emails", dependencies=[Depends(csrf)])
+    def engine_find_emails(campaign_id: str, user: str = Depends(operator)):
+        """D-121: start FullEnrich's email search for everyone in the list known not to be on LinkedIn."""
+        from urllib.parse import quote
+        from dentrebair.engine.email_lookup import find_not_on_linkedin
+        fe, cid = fullenrich(), uid(campaign_id)
+        if fe is None or not engine_cfg().buyers.fullenrich.enabled:
+            raise HTTPException(409, "FullEnrich is not set up on this server (FULLENRICH_API_KEY)")
+        out = find_not_on_linkedin(runtime().db, engine_cfg(), fe, cid, actor=user)
+        note = out.get("stopped") or out.get("error") or ""
+        return back(f"/engine?campaign={cid}&emails={out.get('started', 0)}" + (f"&email_note={quote(note[:200])}" if note else ""))
 
     @app.post("/engine/campaigns/{campaign_id}/retry", dependencies=[Depends(csrf)])
     def engine_retry(campaign_id: str, company: str = Form(""), user: str = Depends(operator)):

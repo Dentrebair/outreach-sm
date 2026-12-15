@@ -10,7 +10,7 @@ goes out until the operator presses Send.
 |---|---|---|
 | 1 Upload | An `.xlsx`/`.csv` sheet or pasted text is read into a list; uploading the same sheet again updates its companies | Operator |
 | 2 Sheet check | Each pain point's quote is checked against its linked page; the offer comes from the sheet (an evidenced pain point, else an automation row) | Code |
-| 3 Contacts | Contacts from the sheet, else company pages and one web search; emails checked with Reacher, else found with ReachHunt | Code checks every name against its source |
+| 3 Contacts | Contacts from the sheet, else company pages and one web search; emails checked with Reacher, else found with ReachHunt, then FullEnrich (for people not on LinkedIn) | Code checks every name against its source |
 | 4 LinkedIn check | Whether the contact is active on LinkedIn (via ReachHunt); active contacts get LinkedIn first, the rest email | Code |
 | 5 Drafts | The email, LinkedIn note and first message, taken from the sheet when it has them, else written by the model and checked | Operator edits, regenerates or rejects |
 | 6 Send | One click per channel; the email waits for LinkedIn per the setting on Mailboxes & controls; follow-ups are drafted and sent on Send | Operator |

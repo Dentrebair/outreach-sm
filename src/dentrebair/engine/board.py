@@ -395,8 +395,7 @@ def _no_contact(db: Database, opp: dict | None, buyer: dict | None, linkedin: di
         return None
     if not opp.get("contact_pending"):
         return None
-    lookup = db.one("SELECT status FROM engine_email_lookups WHERE contact_id=%s AND opportunity_id=%s",
-                    (buyer["id"], opp["id"]))
-    if lookup is not None and lookup["status"] in ("queued", "adding", "finding"):
+    if db.one("SELECT 1 AS x FROM engine_email_lookups WHERE contact_id=%s AND opportunity_id=%s "
+              "AND status IN ('queued','adding','finding')", (buyer["id"], opp["id"])):      # ReachHunt or FullEnrich looking
         return None
     return f"no LinkedIn profile or email address found for {buyer['full_name']}"

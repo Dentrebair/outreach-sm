@@ -17,6 +17,10 @@ RULES: list[tuple[str, str]] = [
     (r"OPENROUTER_API_KEY", "No OpenRouter key is set (OPENROUTER_API_KEY), so the AI steps cannot run."),
     (r"no valid output after \d+ attempts", "The AI model gave no usable answer. Run it again."),
     (r"timeout: no complete response", "The AI model took too long to answer. Run it again."),
+    # FullEnrich (email lookups, D-120), before the generic credit rule below
+    (r"FullEnrich (401|403)", "FullEnrich refused the API key. Check FULLENRICH_API_KEY on Railway."),
+    (r"FullEnrich 402|FullEnrich is out of credits|FullEnrich.*credits", "FullEnrich is out of credits. Top up, then try again."),
+    (r"FullEnrich (429|5\d\d|transport error)", "FullEnrich did not answer. It is tried again on the next run."),
     # ReachHunt (LinkedIn and email lookups)
     (r"filtered out by this campaign's exclusion settings",
      "This person is already in another ReachHunt campaign, so the request was not sent twice."),

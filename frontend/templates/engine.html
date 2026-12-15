@@ -15,6 +15,7 @@
 
 {% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
 {% if moved or kept %}<div class="banner {{ 'good' if moved else 'warn' }}" role="status">{% if moved %}Moved {{ moved }} to <a href="/contacts">Contacts</a>.{% endif %}{% if kept %} {{ kept }} not finished, kept here.{% endif %}</div>{% endif %}
+{% if emails >= 0 %}<div class="banner {{ 'warn' if email_note else 'good' }}" role="status">{% if emails %}FullEnrich is searching for {{ emails }} email{{ '' if emails == 1 else 's' }}. Results show on each draft within about 10 minutes.{% else %}No email search started.{% endif %}{% if email_note %} {{ email_note|prose }}{% endif %}</div>{% endif %}
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if upload.filename == 'pasted.csv' %}Added from your pasted text{% else %}Uploaded {{ upload.filename }}{% endif %}{% if r.appended %}, added to this list{% endif %}.</b></p>
 <ul class="points"><li>{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}</li>
@@ -51,6 +52,7 @@
 <label class="check"><input type="checkbox" data-select-done="companies"> Select done</label>
 <button class="secondary" formaction="/engine/campaigns/{{ cid }}/companies/move" title="Move the ticked finished companies to Contacts">{{ icon('done_hand') }} Move to contacts</button>
 <button class="secondary" title="Retry a stopped step, or start a company ahead of its batch">{{ icon('play') }} Run selected</button>
+{% if fe_ready and no_linkedin %}<button class="secondary" formaction="/engine/campaigns/{{ cid }}/find-emails" title="Search FullEnrich for the email of everyone here who is not on LinkedIn and has no address yet. 1 credit per email found.">{{ icon('search') }} Find emails ({{ no_linkedin }} not on LinkedIn)</button>{% endif %}
 <button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies, whatever stage they reached? Their research, drafts and LinkedIn steps are removed. Ticking them all deletes the list too, so you can upload the sheet again.">{{ icon('delete') }} Delete selected</button></div>{% endif %}
 {% macro head() %}<thead><tr><th class="pick"><span class="visually-hidden">Select</span></th><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th><th class="pick"><span class="visually-hidden">Run or delete</span></th></tr></thead>{% endmacro %}
 {% macro row(s) %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}

@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     reachhunt_account_id: str | None = None       # LinkedIn account that runs imports; first connected one if unset
     reachhunt_enrich_list_id: str | None = None   # created automatically if unset
     reachhunt_dm_list_id: str | None = None       # created automatically if unset
+    fullenrich_api_key: SecretStr | None = None    # D-120: email finding for people ReachHunt could not find
 
     # Email finding before ReachHunt: guess the common address patterns and verify them with Reacher (port 25).
     email_finder: str = "disabled"                 # reacher | disabled

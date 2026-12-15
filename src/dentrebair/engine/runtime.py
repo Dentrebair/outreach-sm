@@ -60,6 +60,15 @@ def reachhunt_provider(settings: Settings | None = None, db: Database | None = N
     return ReachHuntEnrichment(client, lists, s.reachhunt_account_id)
 
 
+def fullenrich_provider(settings: Settings | None = None) -> Any:
+    """FullEnrich (D-120) when FULLENRICH_API_KEY is set, else None."""
+    s = settings or get_settings()
+    if not s.fullenrich_api_key:
+        return None
+    from dentrebair.integrations.fullenrich.client import FullEnrichClient
+    return FullEnrichClient(s.fullenrich_api_key.get_secret_value())
+
+
 def image_generator(settings: Settings | None = None, policy: PolicyConfig | None = None) -> Any:
     """OpenRouter image generation (D-058), trying `models.image` in order. None without an OpenRouter key.
     Not built inside `build_engine`: the CLI passes it explicitly, so tests and scripts never pay for an image by accident."""

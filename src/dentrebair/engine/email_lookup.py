@@ -19,6 +19,12 @@ after they replied there.
 Only an address ReachHunt (or Reacher) rates valid and that is on the company's domain becomes the recipient (AT-41,
 AT-42); anything else is stored with its status and not used. The draft then gets a new version with that recipient,
 unless it was sent, rejected, or already has a recipient (the operator's choice stays).
+
+D-120: FullEnrich, the fourth way, for a person ReachHunt could not find (not on LinkedIn, or its email search came
+back empty). It needs only the name and the company. Its lookup is a second row (provider `fullenrich`) moved on by
+`run_fullenrich`: queued -> finding (the enrichment started) -> found / not_found / failed. FullEnrich is checked no
+more often than `poll_minutes`, as its docs ask. Only a rating in `use_statuses` (Deliverable, High probability) makes
+the address the recipient; the rest is stored and shown, not used.
 """
 from __future__ import annotations
 
@@ -37,6 +43,7 @@ from dentrebair.engine.countries import country_code
 
 ACTOR = "engine:email_lookup"
 OPEN = ("queued", "adding", "finding")
+ASKED = "Find email pressed"            # the start of the reason of a lookup the operator asked for (never held)
 
 
 # ---------------------------------------------------------------- when ReachHunt may be used
@@ -58,10 +65,35 @@ def escalation(published: str | None, verifier: Any, domain: str | None, result:
     return True, f"{what}: {result.status.value} ({result.failure_reason or 'no detail'})"
 
 
-def queue(c, contact_id: str, opportunity_id: str, reason: str) -> bool:
-    row = c.execute("INSERT INTO engine_email_lookups(contact_id, opportunity_id, reason) VALUES (%s,%s,%s) "
-                    "ON CONFLICT (contact_id, provider) DO NOTHING RETURNING id", (contact_id, opportunity_id, reason)).fetchone()
+def queue(c, contact_id: str, opportunity_id: str, reason: str, provider: str = "reachhunt") -> bool:
+    row = c.execute("INSERT INTO engine_email_lookups(contact_id, opportunity_id, reason, provider) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT (contact_id, provider) DO NOTHING RETURNING id",
+                    (contact_id, opportunity_id, reason, provider)).fetchone()
     return row is not None
+
+
+def hand_over(db: Database) -> int:
+    """D-120: with ReachHunt not set up on this server, queued ReachHunt lookups go to FullEnrich instead of waiting
+    for ever. Returns how many were handed over."""
+    rows = db.all("SELECT contact_id, opportunity_id, reason FROM engine_email_lookups WHERE provider='reachhunt' "
+                  "AND status='queued'")
+    for r in rows:
+        queue_fullenrich(db, str(r["contact_id"]), str(r["opportunity_id"]), r["reason"] or "ReachHunt is not set up")
+        db.run("UPDATE engine_email_lookups SET status='failed', detail='ReachHunt is not set up on this server; "
+               "FullEnrich looks instead', finished_at=now(), updated_at=now() WHERE contact_id=%s AND provider='reachhunt' "
+               "AND status='queued'", (r["contact_id"],))
+    return len(rows)
+
+
+def queue_fullenrich(db: Database, contact_id: str, opportunity_id: str, reason: str) -> None:
+    """D-120: FullEnrich's turn for this person; a FullEnrich search that ended before starts again (free within
+    3 months, per FullEnrich's docs)."""
+    with db.tx() as c:
+        if not queue(c, contact_id, opportunity_id, reason[:500], provider="fullenrich"):
+            c.execute("UPDATE engine_email_lookups SET status='queued', reason=%s, detail=NULL, job_id=NULL, email=NULL, "
+                      "email_status=NULL, started_at=NULL, find_started_at=NULL, finished_at=NULL, opportunity_id=%s, "
+                      "updated_at=now() WHERE contact_id=%s AND provider='fullenrich' AND status IN ('found','not_found','failed')",
+                      (reason[:500], opportunity_id, contact_id))
 
 
 # ---------------------------------------------------------------- matching
@@ -159,10 +191,12 @@ def find_added_lead(client: Any, list_id: str, member_id: str, full_name: str) -
 
 # ---------------------------------------------------------------- the lookup steps
 def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = None, now: dt.datetime | None = None,
-                actor: str = ACTOR, contact_id: str | None = None, asked: bool = False) -> dict[str, Any]:
+                actor: str = ACTOR, contact_id: str | None = None, asked: bool = False,
+                fallback: bool = False) -> dict[str, Any]:
     """Move every open lookup on by one step. `rh` is ReachHuntEnrichment (client, lists, account_id). `contact_id`: that
     person's lookup only; `asked`: the operator pressed Find email, which runs even after a LinkedIn reply (D-067).
-    D-080: lookups start at once, for every contact, and the worker moves them on every run (2 minutes)."""
+    D-080: lookups start at once, for every contact, and the worker moves them on every run (2 minutes).
+    D-120: `fallback` (FullEnrich is set up): a lookup that ends without an email queues FullEnrich's search."""
     conf = cfg.buyers.reachhunt
     now = now or dt.datetime.now(dt.timezone.utc)
     stats: dict[str, Any] = {"searched": 0, "added": 0, "finding": 0, "found": 0, "not_found": 0, "failed": 0, "waiting": 0,
@@ -171,8 +205,8 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
         return {**stats, "skipped": "engine.buyers.reachhunt.enabled is false"}
     rows = db.all("SELECT l.*, ct.full_name, ct.company_id, co.name AS company_name, co.canonical_domain, co.country "
                   "FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
-                  "JOIN engine_companies co ON co.id=ct.company_id WHERE l.status = ANY(%s) AND (%s::uuid IS NULL OR l.contact_id=%s::uuid) "
-                  "ORDER BY l.created_at", (list(OPEN), contact_id, contact_id))
+                  "JOIN engine_companies co ON co.id=ct.company_id WHERE l.provider='reachhunt' AND l.status = ANY(%s) "
+                  "AND (%s::uuid IS NULL OR l.contact_id=%s::uuid) ORDER BY l.created_at", (list(OPEN), contact_id, contact_id))
     from dentrebair.engine.linkedin_send import replied_on_linkedin
     for row in rows:
         try:
@@ -186,6 +220,13 @@ def run_lookups(db: Database, cfg: EngineConfig, rh: Any, *, verifier: Any = Non
                 _adding(db, cfg, rh, row, now, stats, verifier, actor)
             else:
                 _finding(db, cfg, rh, row, now, stats, verifier, actor)
+            if fallback:
+                end = db.one("SELECT status, detail, reason FROM engine_email_lookups WHERE id=%s", (row["id"],))
+                if end["status"] in ("not_found", "failed"):
+                    lead = ASKED + ": " if (end["reason"] or "").startswith(ASKED) else ""
+                    queue_fullenrich(db, str(row["contact_id"]), str(row["opportunity_id"]),
+                                     f"{lead}ReachHunt found no email ({end['detail'] or end['status']})")
+                    stats["to_fullenrich"] = stats.get("to_fullenrich", 0) + 1
         except Exception as exc:                     # one person's failure never stops the others
             if "credit" in str(exc).lower():
                 stats["stopped"] = f"ReachHunt refused for lack of credits: {str(exc)[:200]}"
@@ -200,7 +241,7 @@ def _not_yet(db: Database, row: dict) -> bool:
     free once they are connected, paid before. Find email (`asked`) is never held."""
     from dentrebair.engine.linkedin import OPEN
     from dentrebair.engine.linkedin_send import BEFORE_EMAIL
-    if (row.get("reason") or "").startswith("Find email pressed"):        # the operator asked for it
+    if (row.get("reason") or "").startswith(ASKED):                       # the operator asked for it
         return False
     r = db.one("SELECT oc.is_buyer, lo.state, lo.route FROM engine_opportunity_contacts oc "
                "LEFT JOIN engine_linkedin_outreach lo ON lo.contact_id=oc.contact_id AND lo.opportunity_id=oc.opportunity_id "
@@ -219,7 +260,7 @@ def _end(db: Database, row: dict, status: str, detail: str, stats: dict, actor: 
     _set(db, str(row["id"]), status=status, detail=detail, finished_at=dt.datetime.now(dt.timezone.utc), **cols)
     with db.tx() as c:
         audit(c, actor, f"engine:email_lookup_{status}", "engine_contact", str(row["contact_id"]),
-              {"provider": "reachhunt", "detail": detail, "credits": cols.get("credits", row["credits"])})
+              {"provider": row.get("provider") or "reachhunt", "detail": detail, "credits": cols.get("credits", row["credits"])})
     stats[status] += 1
 
 
@@ -308,9 +349,154 @@ def _found(db: Database, cfg: EngineConfig, row: dict, lead: dict, stats: dict, 
             stats["attached"] += 1
 
 
+# ---------------------------------------------------------------- D-120: FullEnrich, after ReachHunt
+def run_fullenrich(db: Database, cfg: EngineConfig, fe: Any, *, now: dt.datetime | None = None, actor: str = ACTOR,
+                   contact_id: str | None = None, asked: bool = False, contact_ids: list[str] | None = None) -> dict[str, Any]:
+    """Move every open FullEnrich lookup on by one step: start the search, or check it (at most every `poll_minutes`).
+    `fe` is a FullEnrichClient. One person's failure never stops the others; a refused key or no credits stops all."""
+    from dentrebair.integrations.fullenrich.client import FullEnrichError
+    conf = cfg.buyers.fullenrich
+    now = now or dt.datetime.now(dt.timezone.utc)
+    stats: dict[str, Any] = {"started": 0, "found": 0, "not_found": 0, "failed": 0, "waiting": 0, "credits": 0, "attached": 0}
+    if not conf.enabled:
+        return {**stats, "skipped": "engine.buyers.fullenrich.enabled is false"}
+    ids = [contact_id] if contact_id else contact_ids
+    rows = db.all("SELECT l.*, ct.full_name, ct.profile_url AS contact_profile, ct.company_id, co.name AS company_name, "
+                  "co.canonical_domain, co.country FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
+                  "JOIN engine_companies co ON co.id=ct.company_id WHERE l.provider='fullenrich' AND l.status IN ('queued','finding') "
+                  "AND (%s::uuid[] IS NULL OR l.contact_id = ANY(%s::uuid[])) ORDER BY l.created_at", (ids, ids))
+    from dentrebair.engine.linkedin_send import replied_on_linkedin
+    for row in rows:
+        try:
+            if not asked and (replied_on_linkedin(db, str(row["contact_id"])) or
+                              (row["status"] == "queued" and _not_yet(db, row))):
+                stats["held"] = stats.get("held", 0) + 1
+                continue
+            if row["status"] == "queued":
+                _fe_start(db, fe, row, now, stats)
+            else:
+                _fe_check(db, cfg, fe, row, now, stats, actor)
+        except FullEnrichError as exc:
+            if exc.status in (401, 402, 403) or "credit" in str(exc).lower():
+                stats["stopped"] = f"FullEnrich refused: {str(exc)[:200]}"
+                break
+            stats["error"] = str(exc)[:300]
+        except Exception as exc:                     # noqa: BLE001  one person's failure never stops the others
+            stats["error"] = str(exc)[:300]
+    return stats
+
+
+def _fe_start(db: Database, fe: Any, row: dict, now: dt.datetime, stats: dict) -> None:
+    first, last = name_parts(row["full_name"] or "")
+    words = [w for w in re.sub(r"\(.*?\)", " ", row["full_name"] or "").split() if w]
+    if not first or not last or len(words) < 2:
+        _end(db, row, "not_found", "FullEnrich needs a first and a last name", stats, ACTOR)
+        return
+    contact = {"first_name": words[0], "last_name": words[-1], "domain": row["canonical_domain"],
+               "company_name": row["company_name"], "linkedin_url": row.get("contact_profile") or row.get("profile_url"),
+               "custom": {"lookup_id": str(row["id"])}}
+    job = fe.start(f"Dentrebair {row['company_name']}"[:100], [contact])
+    _set(db, str(row["id"]), status="finding", job_id=job, started_at=now, find_started_at=now,
+         detail="FullEnrich is searching for the email")
+    stats["started"] += 1
+
+
+def _fe_check(db: Database, cfg: EngineConfig, fe: Any, row: dict, now: dt.datetime, stats: dict, actor: str) -> None:
+    from dentrebair.integrations.fullenrich.client import best_work_email
+    conf = cfg.buyers.fullenrich
+    if row["updated_at"] and now - row["updated_at"] < dt.timedelta(minutes=conf.poll_minutes):
+        stats["waiting"] += 1                    # FullEnrich asks for no more than one check every 5 to 10 minutes
+        return
+    res = fe.result(row["job_id"])
+    if res is None:
+        if row["find_started_at"] and now - row["find_started_at"] > dt.timedelta(hours=conf.wait_hours):
+            _end(db, row, "failed", "FullEnrich's search never finished", stats, actor)
+        else:
+            _set(db, str(row["id"]), detail="FullEnrich is searching for the email")    # the next check waits from now
+            stats["waiting"] += 1
+        return
+    if res.get("status") == "CREDITS_INSUFFICIENT":
+        _end(db, row, "failed", "FullEnrich is out of credits", stats, actor)
+        stats["stopped"] = "FullEnrich is out of credits"
+        return
+    if res.get("status") != "FINISHED":
+        _end(db, row, "failed", f"FullEnrich's search ended as {str(res.get('status')).lower()}", stats, actor)
+        return
+    items = res.get("data") or []
+    item = next((i for i in items if (i.get("custom") or {}).get("lookup_id") == str(row["id"])), items[0] if items else {})
+    email, rating = best_work_email(item)
+    credits = int((res.get("cost") or {}).get("credits") or 0)
+    if not email:
+        _end(db, row, "not_found", "FullEnrich found no work email (no charge)", stats, actor, credits=credits)
+        return
+    _fe_found(db, cfg, row, email, rating, credits, stats, actor)
+
+
+def _fe_found(db: Database, cfg: EngineConfig, row: dict, email: str, rating: str | None, credits: int, stats: dict,
+              actor: str) -> None:
+    from dentrebair.integrations.fullenrich.client import STATUS
+    use = rating in cfg.buyers.fullenrich.use_statuses
+    status = "VALID" if use else ("ACCEPT_ALL" if rating in ("HIGH_PROBABILITY", "CATCH_ALL") else STATUS.get(rating or "", "UNKNOWN"))
+    note = f"FullEnrich: {(rating or 'unrated').replace('_', ' ').lower()}"
+    on_domain = not row["canonical_domain"] or email.split("@")[-1] == row["canonical_domain"]
+    if not row["canonical_domain"]:
+        note += "; the company has no website, so the address's domain was not checked"
+    elif not on_domain:
+        note += "; not on the company's domain, so not used"
+    if is_suppressed(db, email=email):
+        note += "; suppressed, so not used"
+    with db.tx() as c:
+        em = c.execute("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider, checked_at, note) "
+                       "VALUES (%s,%s,%s,'fullenrich','fullenrich',now(),%s) ON CONFLICT (contact_id, email) DO UPDATE SET "
+                       "status=EXCLUDED.status, provider=EXCLUDED.provider, checked_at=EXCLUDED.checked_at, note=EXCLUDED.note "
+                       "WHERE engine_contact_emails.source <> 'operator' RETURNING id", (row["contact_id"], email, status, note)).fetchone()
+    stats["credits"] += credits
+    _end(db, row, "found", note, stats, actor, email=email, email_status=status, credits=credits)
+    if em and status == "VALID" and on_domain and not is_suppressed(db, email=email):
+        from dentrebair.engine.drafts import use_found_email
+        if use_found_email(db, cfg, str(row["opportunity_id"]), str(row["contact_id"]), str(em["id"]), email, actor=actor):
+            stats["attached"] += 1
+
+
+def not_on_linkedin(db: Database, campaign_id: str) -> list[dict]:
+    """D-121: the people being contacted in this list who are known not to be on LinkedIn (the LinkedIn check or
+    ReachHunt found nobody), have no address to send to and have not been looked for on FullEnrich yet."""
+    pat = NOT_ON_LINKEDIN + "%"
+    return db.all(
+        "SELECT DISTINCT ON (ct.id) ct.id AS contact_id, o.id AS opportunity_id, ct.full_name FROM engine_opportunities o "
+        "JOIN engine_opportunity_contacts oc ON oc.opportunity_id=o.id AND oc.is_buyer JOIN engine_contacts ct ON ct.id=oc.contact_id "
+        "JOIN engine_campaign_companies cc ON cc.campaign_id=o.campaign_id AND cc.company_id=o.company_id AND cc.moved_at IS NULL "
+        "WHERE o.campaign_id=%s AND o.state NOT IN ('rejected','closed','sent') AND ct.profile_url IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM engine_drafts d WHERE d.opportunity_id=o.id AND coalesce(d.recipient,'') <> '') "
+        "AND NOT EXISTS (SELECT 1 FROM engine_contact_emails e WHERE e.contact_id=ct.id AND (e.status='VALID' OR e.source='operator')) "
+        "AND NOT EXISTS (SELECT 1 FROM engine_email_lookups f WHERE f.contact_id=ct.id AND f.provider='fullenrich') "
+        "AND (EXISTS (SELECT 1 FROM engine_linkedin_outreach l WHERE l.contact_id=ct.id AND l.route='email' AND l.reason LIKE %s) "
+        " OR EXISTS (SELECT 1 FROM engine_email_lookups r WHERE r.contact_id=ct.id AND r.provider='reachhunt' "
+        "            AND r.status='not_found' AND r.detail LIKE %s)) ORDER BY ct.id, o.created_at",
+        (campaign_id, pat, pat))
+
+
+def find_not_on_linkedin(db: Database, cfg: EngineConfig, fe: Any, campaign_id: str, *, actor: str) -> dict[str, Any]:
+    """D-121 (operator, 2026-12-15): Find emails on the list page. Everyone in `not_on_linkedin` goes straight to
+    FullEnrich (ReachHunt searches LinkedIn, so it cannot find them) and their searches start now; the worker checks
+    them every few minutes. A ReachHunt lookup still waiting for them is closed."""
+    rows = not_on_linkedin(db, campaign_id)
+    for r in rows:
+        cid = str(r["contact_id"])
+        queue_fullenrich(db, cid, str(r["opportunity_id"]), f"{ASKED}: not on LinkedIn, so FullEnrich looks")
+        db.run("UPDATE engine_email_lookups SET status='failed', detail='not on LinkedIn; FullEnrich looks instead', "
+               "finished_at=now(), updated_at=now() WHERE contact_id=%s AND provider='reachhunt' AND status='queued'", (cid,))
+    if not rows:
+        return {"queued": 0}
+    stats = run_fullenrich(db, cfg, fe, actor=actor, asked=True, contact_ids=[str(r["contact_id"]) for r in rows])
+    return {"queued": len(rows), **stats}
+
+
 def lookups_for(db: Database, opportunity_id: str) -> list[dict]:
+    """Every lookup of the opportunity's contacts; per contact the one that matters last (an open one, else the latest),
+    so a dict built from the list keeps it."""
     return db.all("SELECT l.*, ct.full_name FROM engine_email_lookups l JOIN engine_contacts ct ON ct.id=l.contact_id "
-                  "WHERE l.opportunity_id=%s ORDER BY l.created_at", (opportunity_id,))
+                  "WHERE l.opportunity_id=%s ORDER BY (l.status = ANY(%s)), l.updated_at", (opportunity_id, list(OPEN)))
 
 
 # ---------------------------------------------------------------- steps 1 and 2 again (after deploying)
@@ -358,21 +544,37 @@ def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: 
 
 # ---------------------------------------------------------------- the review page's Find email
 def find_now(db: Database, cfg: EngineConfig, rh: Any, verifier: Any, *, opportunity_id: str, contact_id: str,
-             actor: str) -> dict[str, Any]:
+             actor: str, fe: Any = None) -> dict[str, Any]:
     """D-067 (operator, 2026-12-12): Find email on the review page, for a buyer with no address. Steps 1 and 2 run first
     (the published address, then the common patterns checked with the mail server). When they give no confirmed address,
     or cannot run here (outbound port 25 blocked), the click is the operator's go-ahead for ReachHunt, even after a LinkedIn
     reply. ReachHunt's lookup takes time (it adds the person, then searches): each click moves it on by one
-    step, within the daily lookup limit; the worker moves it on too. A lookup that found nothing is started again."""
+    step, within the daily lookup limit; the worker moves it on too. A lookup that found nothing is started again.
+    D-120: when ReachHunt finds nothing (or is not set up), FullEnrich (`fe`) looks next."""
+    fe_on = fe is not None and cfg.buyers.fullenrich.enabled
     found = retry_pending(db, cfg, verifier, reachhunt=rh is not None, contact_id=contact_id, actor=actor)
     if any(f["recipient_set"] for f in found):
         return {"found": True}
+    why = "; ".join(found[0]["notes"]) if found else "no confirmed address"
+    rows = {r["provider"]: r["status"] for r in db.all(
+        "SELECT provider, status FROM engine_email_lookups WHERE contact_id=%s", (contact_id,))}
+    open_fe = rows.get("fullenrich") in OPEN
+    rh_ended = rows.get("reachhunt") in ("not_found", "failed")
+    # FullEnrich's turn: it is searching already, ReachHunt is not set up, or ReachHunt ended without an email and
+    # FullEnrich has not looked yet (so the click does not pay ReachHunt again first)
+    if fe_on and (rh is None or open_fe or (rh_ended and "fullenrich" not in rows)):
+        if not open_fe:
+            queue_fullenrich(db, contact_id, opportunity_id, f"{ASKED}: {why}")
+        return run_fullenrich(db, cfg, fe, actor=actor, contact_id=contact_id, asked=True)
     if rh is None:
-        return {"found": False, "stopped": "ReachHunt is not configured and the mail server gave no confirmed address"}
+        return {"found": False, "stopped": "no email finder is set up (ReachHunt or FullEnrich) and the mail server gave "
+                                           "no confirmed address"}
     with db.tx() as c:
-        why = "; ".join(found[0]["notes"]) if found else "no confirmed address"
-        if not queue(c, contact_id, opportunity_id, f"Find email pressed: {why}"[:500]):
-            c.execute("UPDATE engine_email_lookups SET status='queued', detail=NULL, member_id=NULL, lead_id=NULL, started_at=NULL, "
-                      "find_started_at=NULL, finished_at=NULL, updated_at=now() WHERE contact_id=%s AND provider='reachhunt' "
-                      "AND status IN ('not_found','failed')", (contact_id,))
-    return run_lookups(db, cfg, rh, verifier=verifier, actor=actor, contact_id=contact_id, asked=True)
+        if not queue(c, contact_id, opportunity_id, f"{ASKED}: {why}"[:500]):
+            c.execute("UPDATE engine_email_lookups SET status='queued', reason=%s, detail=NULL, member_id=NULL, lead_id=NULL, "
+                      "started_at=NULL, find_started_at=NULL, finished_at=NULL, updated_at=now() WHERE contact_id=%s "
+                      "AND provider='reachhunt' AND status IN ('not_found','failed')", (f"{ASKED}: {why}"[:500], contact_id))
+    out = run_lookups(db, cfg, rh, verifier=verifier, actor=actor, contact_id=contact_id, asked=True, fallback=fe_on)
+    if fe_on and out.get("to_fullenrich"):
+        out["fullenrich"] = run_fullenrich(db, cfg, fe, actor=actor, contact_id=contact_id, asked=True)
+    return out

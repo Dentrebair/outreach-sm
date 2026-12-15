@@ -247,6 +247,25 @@ def cmd_check(a) -> None:
         report = {t: {m: (m in models and models[m].supports_structured_output) for m in ms} for t, ms in configured.items()}
         r = c.chat(model=configured["light"][0], messages=[{"role": "user", "content": "Reply with {\"ok\": true}"}], max_tokens=20)
         _print({"configured_models_available_with_structured_output": report, "usage_fields": sorted(r.raw_usage), "cost": r.cost_usd})
+    elif a.provider == "fullenrich":                 # D-120: the docs' free test contact, so this costs nothing
+        import time
+        from dentrebair.integrations.fullenrich.client import TEST_CONTACT, FullEnrichClient, best_work_email
+        if not s.fullenrich_api_key:
+            sys.exit("FULLENRICH_API_KEY not set")
+        c = FullEnrichClient(s.fullenrich_api_key.get_secret_value())
+        before = c.credits()
+        job = c.start("dentrebair check", [{**TEST_CONTACT, "custom": {"lookup_id": "check"}}])
+        res = None
+        for _ in range(24):                            # up to 2 minutes; the test contact answers quickly
+            res = c.result(job)
+            if res is not None:
+                break
+            time.sleep(5)
+        item = ((res or {}).get("data") or [{}])[0]
+        _print({"credits_before": before, "status": (res or {}).get("status") or "still running after 2 minutes",
+                "top_level_keys": sorted(res or {}), "item_keys": sorted(item), "contact_info_keys": sorted(item.get("contact_info") or {}),
+                "custom_echoed": item.get("custom"), "best_work_email": best_work_email(item) if item else None,
+                "cost": (res or {}).get("cost"), "credits_after": c.credits()})
     elif a.provider == "hostinger":
         from dentrebair.integrations.hostinger.client import SENT_FOLDER, HostingerMailClient
         if not s.hostinger_mail_api_token:
@@ -315,7 +334,7 @@ def main(argv: list[str] | None = None) -> None:
     s.set_defaults(fn=cmd_worker)
 
     s = sub.add_parser("check", help="verify a provider integration with one real call")
-    s.add_argument("provider", choices=["search", "openrouter", "hostinger"])
+    s.add_argument("provider", choices=["search", "openrouter", "hostinger", "fullenrich"])
     s.add_argument("--query")
     s.set_defaults(fn=cmd_check)
     s = sub.add_parser("serve", help="start the operator UI")

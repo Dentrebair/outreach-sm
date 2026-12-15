@@ -263,6 +263,11 @@ engine:
       find_wait_hours: 24
       credits_per_lead: 1000
       credits_per_email: 20000
+    fullenrich:                # D-120: after ReachHunt, for people not on LinkedIn or whose email ReachHunt did not find
+      enabled: true            # also needs FULLENRICH_API_KEY
+      poll_minutes: 5          # FullEnrich asks for no more than one check every 5 to 10 minutes
+      wait_hours: 24
+      use_statuses: [DELIVERABLE, HIGH_PROBABILITY]   # about 2% and 9% bounce; CATCH_ALL is shown, not used
     roles:                     # who owns the affected outcome and budget; never the founder by default (CR-001 §13)
       problem_resolution: {who: "operations head, or the owner in a small company", query: "operations manager OR head of operations"}
       cost_optimization: {who: "operations head or finance head", query: "operations manager OR finance manager"}

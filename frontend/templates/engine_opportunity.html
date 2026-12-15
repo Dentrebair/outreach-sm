@@ -140,11 +140,12 @@
   <span class="badge {{ 'b-ok' if draft.status in ('approved', 'sent') else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
 </div>
 {# D-119: the email search as a bar: red when it starts, orange while ReachHunt works, green with an address, red when it failed #}
-{% macro lookup_bar(lk) %}{% set n = {'queued': 1, 'adding': 2, 'finding': 3}.get(lk.status, 3) %}{% set done = lk.status in ('found', 'not_found', 'failed') %}
+{% macro lookup_bar(lk) %}{% set fe = lk.provider == 'fullenrich' %}{% set who = 'FullEnrich' if fe else 'ReachHunt' %}{% set steps = 2 if fe else 3 %}
+{% set n = ({'queued': 1, 'finding': 2} if fe else {'queued': 1, 'adding': 2, 'finding': 3}).get(lk.status, steps) %}{% set done = lk.status in ('found', 'not_found', 'failed') %}
 {% set tone = {'queued': 'red', 'adding': 'orange', 'finding': 'orange', 'found': 'green'}.get(lk.status, 'red') %}
-{% set what = {'queued': 'Finding them on LinkedIn', 'adding': 'Adding them on ReachHunt', 'finding': 'Searching for the email', 'found': 'Email found', 'not_found': 'No address found', 'failed': 'Search failed'}.get(lk.status, lk.status) %}
-<dd class="lookup-progress lookup-{{ tone }}"><progress max="6" value="{{ 6 if done else 2 * n - 1 }}" aria-label="Email search on ReachHunt: {{ 'finished, ' if done else 'step ' ~ n ~ ' of 3, ' }}{{ what|lower }}"{% if not done %} title="Checks again every {{ linkedin_cfg.send.poll_minutes }} minutes"{% endif %}>{{ what }}</progress>
-<span class="sub">{{ what }}</span></dd>{% endmacro %}
+{% set what = ({'queued': 'Asking FullEnrich', 'finding': 'FullEnrich is searching'} if fe else {'queued': 'Finding them on LinkedIn', 'adding': 'Adding them on ReachHunt', 'finding': 'Searching for the email'}).get(lk.status) or {'found': 'Email found', 'not_found': 'No address found', 'failed': 'Search failed'}.get(lk.status, lk.status) %}
+<dd class="lookup-progress lookup-{{ tone }}"><progress max="{{ 2 * steps }}" value="{{ 2 * steps if done else 2 * n - 1 }}" aria-label="Email search on {{ who }}: {{ 'finished, ' if done else 'step ' ~ n ~ ' of ' ~ steps ~ ', ' }}{{ what|lower }}"{% if not done %} title="Checks again every {{ fe_poll if fe else linkedin_cfg.send.poll_minutes }} minutes"{% endif %}>{{ what }}</progress>
+<span class="sub">{{ what }}{% if fe and done %} (FullEnrich){% endif %}</span></dd>{% endmacro %}
 {% set lk = lookups.get(draft.contact_id|string) %}{% set lk_open = lk and lk.status in ('queued', 'adding', 'finding') %}
 {% set lk_email = lk.email if lk and lk.status == 'found' else none %}
 {% set role = buyer.role if buyer and buyer.id|string == draft.contact_id|string else none %}

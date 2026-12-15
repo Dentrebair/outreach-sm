@@ -49,6 +49,14 @@ class ReachHuntLookupConfig(StrictModel):
     credits_per_email: int = Field(ge=0)             # ReachHunt docs: 20,000 per email found
 
 
+class FullEnrichLookupConfig(StrictModel):
+    """D-120: the email search after ReachHunt, for people it could not find (not on LinkedIn, or no email found)."""
+    enabled: bool
+    poll_minutes: int = Field(ge=5, le=60)           # FullEnrich asks callers to check no more than every 5 to 10 minutes
+    wait_hours: int = Field(ge=1, le=72)             # a search that never finishes is given up after this
+    use_statuses: list[str] = Field(min_length=1)    # FullEnrich ratings used as the recipient without the operator
+
+
 class LinkedInSendConfig(StrictModel):
     """D-063 (L3): the connection request, the first message and the email when LinkedIn gets no answer."""
     enabled: bool
@@ -79,6 +87,7 @@ class BuyersConfig(StrictModel):
     page_chars: int = Field(ge=500)
     roles: dict[str, BuyerRole]                    # opportunity category -> who owns the outcome (CR-001 §13)
     reachhunt: ReachHuntLookupConfig
+    fullenrich: FullEnrichLookupConfig
 
 
 class RankingConfig(StrictModel):

@@ -257,3 +257,25 @@ def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy,
     page = client.get(f"/engine?campaign={cid}").text
     assert "LinkedIn DM limit reached:</b> 10 of 10 sent" in page
     assert "Email limit reached:</b> 3 of 3 sent" in page
+
+
+def test_find_emails_shows_for_people_not_on_linkedin_and_starts_fullenrich(db, policy, monkeypatch):
+    """D-121: a Find emails button when FullEnrich is set up and someone in the list is known not to be on LinkedIn."""
+    from dentrebair.engine import email_lookup
+    cid = upload(db, EngineConfig.load(), csv_bytes(*ROWS)).campaign_id
+    app = create_app(make_rt(db, make_settings(), policy))
+    client = TestClient(app)
+    page = client.get(f"/engine?campaign={cid}").text
+    assert "not on LinkedIn)" not in page                                  # nobody known, no FullEnrich
+    monkeypatch.setattr(email_lookup, "not_on_linkedin", lambda db, c: [{"contact_id": "x", "opportunity_id": "y"}] * 2)
+    app.state.fullenrich = object()
+    page = client.get(f"/engine?campaign={cid}").text
+    assert "Find emails (2 not on LinkedIn)" in page and f'formaction="/engine/campaigns/{cid}/find-emails"' in page
+    token = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    monkeypatch.setattr(email_lookup, "find_not_on_linkedin", lambda db, cfg, fe, c, actor: {"queued": 2, "started": 2})
+    r = client.post(f"/engine/campaigns/{cid}/find-emails", data={"csrf": token}, follow_redirects=False)
+    assert r.status_code == 303 and "FullEnrich is searching for 2 emails" in client.get(r.headers["location"]).text
+    monkeypatch.setattr(email_lookup, "find_not_on_linkedin",
+                        lambda db, cfg, fe, c, actor: {"queued": 2, "started": 0, "stopped": "FullEnrich refused: FullEnrich 402: no credits"})
+    r = client.post(f"/engine/campaigns/{cid}/find-emails", data={"csrf": token}, follow_redirects=False)
+    assert "No email search started" in client.get(r.headers["location"]).text

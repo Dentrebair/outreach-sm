@@ -26,7 +26,7 @@ at a time when the operator clicks, and only when live sending is on.
 | `uploads.py`, `paste.py`, `sheet.py`, `screening.py` | Sheet and pasted-text intake (D-068 onward), the list and batches; `screen` task: the sheet check and the opportunity taken from the sheet. |
 | `sales.py` | Desire, Urgency and Trust, readiness gates (L1 to L3) and ranking. Code only, no model call. |
 | `buyers.py` | `buyer` task: company pages and one search, people checked against their sources and anchored to the company, email verification. |
-| `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search). |
+| `email_lookup.py` | D-062: when ReachHunt may look for a buyer's email, and the lookup steps (people search, add, email search); D-120: FullEnrich's search after ReachHunt. |
 | `linkedin.py` | D-063: LinkedIn or email for each chosen buyer (people search, recent-activity filter, add, full-name check). |
 | `linkedin_texts.py` | D-063: the LinkedIn connection note and first message: `linkedin_texts` task, checks, approval. |
 | `linkedin_send.py` | D-063 L3: the connection request, the first message on acceptance, the email when LinkedIn gets no answer. |
@@ -99,6 +99,21 @@ holding only a title ("CA") passes, and the full name decides once the person is
 ReachHunt searches for the email (20,000 credits if found). Only a valid address on the company's domain becomes the
 recipient, as a new draft version; an operator-entered recipient is never replaced. `dentrebair engine emails` moves
 each open lookup one step (`engine work` does too when its queue empties), with no daily cap (D-106): ReachHunt's own limits and credits apply.
+
+**FullEnrich, the fourth way** (D-120, `integrations/fullenrich/`, migration 038). FullEnrich finds a work email from the
+person's first and last name and the company (domain and name; the LinkedIn profile too when known), so it reaches people
+who are not on LinkedIn. It runs when `FULLENRICH_API_KEY` is set and `engine.buyers.fullenrich.enabled`: after a ReachHunt
+lookup ends without an email (`not_found` or `failed`), or straight away when ReachHunt is not set up (queued ReachHunt
+lookups are handed over). Its lookup is a second `engine_email_lookups` row (`provider='fullenrich'`, `job_id` holds the
+enrichment id): `queued`, then `finding` (the search is started), then `found`, `not_found` or `failed`. The worker checks a
+running search at most every `poll_minutes` (5, as FullEnrich's docs ask) and gives up after `wait_hours` (24). Only
+`use_statuses` (DELIVERABLE and HIGH_PROBABILITY, about 2% and 9% bounce) become the recipient; CATCH_ALL and others are
+kept, shown, and usable by editing the email. A work email costs 1 credit and a miss costs nothing; credits are kept on
+the lookup row. Find email goes to FullEnrich directly when ReachHunt already ended without an email, so the click does not
+pay ReachHunt again first. `dentrebair check fullenrich` enriches FullEnrich's free test contact to confirm the key and the
+response shape. **Find emails** on Ranked opportunities (D-121, `find_not_on_linkedin`) sends everyone in the list who is
+known not to be on LinkedIn (the LinkedIn check or ReachHunt found nobody), has no address and has not been looked for on
+FullEnrich yet straight to FullEnrich, starting their searches at once; a ReachHunt lookup still waiting for them closes.
 
 **LinkedIn or email** (D-063, `linkedin.py`, migration 025; plan in `docs/plan-linkedin-outreach.md`). Choosing a buyer
 queues a check in `engine_linkedin_outreach`. The same free people search as above must find exactly one member on the

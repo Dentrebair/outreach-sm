@@ -209,6 +209,15 @@ def build(app: FastAPI) -> Web:
         from dentrebair.engine.runtime import reachhunt_provider
         return reachhunt_provider(db=runtime().db)
 
+    def fullenrich():
+        """FullEnrich for Find email (D-120), or None when it is not configured. Tests set app.state.fullenrich."""
+        if getattr(app.state, "fullenrich", None) is not None:
+            return app.state.fullenrich
+        if app.state.outreach_deps is not None:
+            return None
+        from dentrebair.engine.runtime import fullenrich_provider
+        return fullenrich_provider()
+
     def outreach_deps():
         if app.state.outreach_deps is not None:
             return app.state.outreach_deps()
@@ -276,7 +285,7 @@ def build(app: FastAPI) -> Web:
             raise SendError("not sent: the mail service refused it (" + rep.detail[:300] + ")")
         return {"SENT": "sent", "DRY_RUN_RECORDED": "dry_run"}.get(rep.status, "unconfirmed")
 
-    return Web(templates=templates, runtime=runtime, read_upload=read_upload, login_conf=login_conf, host_of=host_of, host_ok=host_ok, is_https=is_https, client_of=client_of, safe_next=safe_next, operator=operator, csrf=csrf, render=render, back=back, error_page=error_page, engine_cfg=engine_cfg, engine_rt=engine_rt, run_now=run_now, reachhunt=reachhunt, outreach_deps=outreach_deps, limits_today=limits_today, uid=uid, email_waits_for_linkedin=email_waits_for_linkedin, send_email=send_email)
+    return Web(templates=templates, runtime=runtime, read_upload=read_upload, login_conf=login_conf, host_of=host_of, host_ok=host_ok, is_https=is_https, client_of=client_of, safe_next=safe_next, operator=operator, csrf=csrf, render=render, back=back, error_page=error_page, engine_cfg=engine_cfg, engine_rt=engine_rt, run_now=run_now, reachhunt=reachhunt, fullenrich=fullenrich, outreach_deps=outreach_deps, limits_today=limits_today, uid=uid, email_waits_for_linkedin=email_waits_for_linkedin, send_email=send_email)
 
 
 def _404():

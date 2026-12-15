@@ -136,6 +136,11 @@ def _wait(x: Ctx, row: dict, why: str) -> None:
     x.stats["waiting"] += 1
 
 
+def latest_lookup(db, contact_id) -> dict | None:
+    """The person's email lookup that matters: an open one (ReachHunt, or FullEnrich after it, D-120), else the latest."""
+    return db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s ORDER BY status IN ('queued','adding','finding') DESC, "
+                  "updated_at DESC LIMIT 1", (contact_id,))
+
 def _draft(x: Ctx, row: dict) -> dict | None:
     return x.db.one("SELECT * FROM engine_drafts WHERE opportunity_id=%s AND contact_id=%s AND status <> 'rejected' "
                     "ORDER BY created_at DESC LIMIT 1", (row["opportunity_id"], row["contact_id"]))
@@ -489,8 +494,7 @@ def _emailing(x: Ctx, row: dict) -> None:
         x.stats["emailed"] += 1
         return
     if not draft["recipient"]:
-        lk = x.db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s ORDER BY created_at DESC LIMIT 1",
-                      (row["contact_id"],))
+        lk = latest_lookup(x.db, row["contact_id"])
         if lk is None:
             # D-104: the address is looked for only now, after LinkedIn had its turn: Reacher first (free), then
             # ReachHunt (paid) only if Reacher has no confirmed address.
@@ -502,8 +506,7 @@ def _emailing(x: Ctx, row: dict) -> None:
                 x.db.run("UPDATE engine_email_lookups SET reason = 'LinkedIn got no answer in time; Reacher: ' || reason "
                          "WHERE contact_id=%s AND status='queued'", (row["contact_id"],))
                 return _wait(x, row, "Reacher had no confirmed address; ReachHunt is looking for it")
-            lk = x.db.one("SELECT * FROM engine_email_lookups WHERE contact_id=%s ORDER BY created_at DESC LIMIT 1",
-                          (row["contact_id"],))
+            lk = latest_lookup(x.db, row["contact_id"])
         if lk is None:
             with x.db.tx() as c:
                 queue_lookup(c, str(row["contact_id"]), str(row["opportunity_id"]),
@@ -513,7 +516,7 @@ def _emailing(x: Ctx, row: dict) -> None:
             _move(x, row, "no_address", f"no usable email address: {lk['detail'] or lk['status']}")
             x.stats["no_address"] += 1
             return
-        return _wait(x, row, "ReachHunt is looking for the email address")
+        return _wait(x, row, ("FullEnrich" if lk["provider"] == "fullenrich" else "ReachHunt") + " is looking for the email address")
     why = email_approved_problem(x.db, draft)
     if why:
         return _wait(x, row, why)

@@ -86,7 +86,7 @@ def cmd_work(a) -> None:
                 print("linkedin checks:", json.dumps(checked, default=str))
             looked = _lookups(db)
             if looked is not None:
-                print("reachhunt email lookups:", json.dumps(looked, default=str))
+                print("email lookups:", json.dumps(looked, default=str))
             sent = _outreach(db)
             if sent is not None:
                 print("linkedin outreach:", json.dumps(sent, default=str))
@@ -103,12 +103,24 @@ def cmd_work(a) -> None:
 
 
 def _lookups(db) -> dict | None:
-    """D-062: move ReachHunt email lookups on by one step (None when ReachHunt is not configured)."""
+    """D-062: move ReachHunt email lookups on by one step; D-120: then FullEnrich's, which take over what ReachHunt
+    could not find (or everything, when ReachHunt is not set up). None when neither is configured."""
     from dentrebair.engine.config import EngineConfig
-    from dentrebair.engine.email_lookup import run_lookups
-    from dentrebair.engine.runtime import email_verifier, reachhunt_provider
-    rh = reachhunt_provider(db=db)
-    return None if rh is None else run_lookups(db, EngineConfig.load(get_policy()), rh, verifier=email_verifier())
+    from dentrebair.engine.email_lookup import hand_over, run_fullenrich, run_lookups
+    from dentrebair.engine.runtime import email_verifier, fullenrich_provider, reachhunt_provider
+    cfg = EngineConfig.load(get_policy())
+    rh, fe = reachhunt_provider(db=db), fullenrich_provider()
+    fe_on = fe is not None and cfg.buyers.fullenrich.enabled
+    if rh is None and not fe_on:
+        return None
+    out: dict = {}
+    if rh is not None:
+        out = run_lookups(db, cfg, rh, verifier=email_verifier(), fallback=fe_on)
+    elif fe_on:
+        out["handed_to_fullenrich"] = hand_over(db)
+    if fe_on:
+        out["fullenrich"] = run_fullenrich(db, cfg, fe)
+    return out
 
 
 def _linkedin_checks(db) -> dict | None:
@@ -189,7 +201,7 @@ def cmd_emails(a) -> None:
     if a.retry:
         rh_on = reachhunt_provider(db=db) is not None and cfg.buyers.reachhunt.enabled
         out["retry"] = retry_pending(db, cfg, email_verifier(), reachhunt=rh_on, campaign_id=a.campaign)
-    out["reachhunt"] = _lookups(db) or "not configured (ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY)"
+    out["lookups"] = _lookups(db) or "not configured (REACHHUNT_API_KEY or FULLENRICH_API_KEY)"
     print(json.dumps(out, indent=2, default=str))
 
 

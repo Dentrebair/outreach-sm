@@ -253,6 +253,12 @@ def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, writ
         colour[status] = next(c for c in ("lookup-red", "lookup-orange", "lookup-green") if c in html)
     assert colour == {"queued": "lookup-red", "not_found": "lookup-red", "failed": "lookup-red", "found": "lookup-green"}
     assert "Email found" in html and f"sara@{DOMAIN}" in html and "being added" not in points
+    # D-120: FullEnrich's search has two steps and names itself
+    db.run("UPDATE engine_email_lookups SET provider='fullenrich', status='finding', email=NULL WHERE opportunity_id=%s",
+           (w.x.oid,))
+    html = client.get(f"/engine/opportunities/{w.x.oid}").text.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
+    assert '<progress max="4" value="3"' in html and "FullEnrich is searching" in html and "lookup-orange" in html
+    assert "Email search on FullEnrich" in html
 
 
 # ================================================================ D-117: emails not sent yet, sent from the dashboard

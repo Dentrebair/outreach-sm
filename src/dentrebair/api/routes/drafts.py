@@ -16,10 +16,10 @@ REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, sh
 
 def register(app: FastAPI, w: Web) -> None:
     # the shared helpers (api/web.py) under their usual names, so route bodies read as before the split
-    (runtime, operator, csrf, render, back, engine_cfg, run_now, reachhunt, outreach_deps, limits_today,
+    (runtime, operator, csrf, render, back, engine_cfg, run_now, reachhunt, fullenrich, outreach_deps, limits_today,
      uid, email_waits_for_linkedin, send_email) = (
         w.runtime, w.operator, w.csrf, w.render, w.back, w.engine_cfg, w.run_now, w.reachhunt,
-        w.outreach_deps, w.limits_today, w.uid, w.email_waits_for_linkedin, w.send_email)
+        w.fullenrich, w.outreach_deps, w.limits_today, w.uid, w.email_waits_for_linkedin, w.send_email)
 
     @app.get("/engine/opportunities/{oid}", response_class=HTMLResponse)
     def engine_opportunity(request: Request, oid: str, user: str = Depends(operator)):
@@ -72,7 +72,7 @@ def register(app: FastAPI, w: Web) -> None:
             from dentrebair.engine import linkedin_texts as lt        # D-063: the LinkedIn note and first message
             on_linkedin = lt.route(db, draft) is not None
             ctx.update(on_linkedin=on_linkedin, linkedin_missing=lt.missing_problem(db, draft),
-                       linkedin_cfg=engine_cfg().linkedin,
+                       linkedin_cfg=engine_cfg().linkedin, fe_poll=engine_cfg().buyers.fullenrich.poll_minutes,
                        my_mailboxes=db.all("SELECT id, address FROM mailboxes WHERE status='ACTIVE' ORDER BY address"),
                        linkedin_pending=on_linkedin and db.one(
                            "SELECT 1 AS x FROM engine_research_tasks WHERE kind=%s AND scope->>'draft_id'=%s "
@@ -243,8 +243,11 @@ def register(app: FastAPI, w: Web) -> None:
                     raise HTTPException(409, "no buyer was identified for this draft, so there is no one to look up")
                 r = runtime()
                 res = find_now(db, engine_cfg(), reachhunt(), email_verifier(r.settings, r.policy),
-                               opportunity_id=str(row["opportunity_id"]), contact_id=str(contact), actor=user)
-                why = res.get("stopped") or res.get("skipped") or res.get("error") or res.get("deferred")
+                               opportunity_id=str(row["opportunity_id"]), contact_id=str(contact), actor=user,
+                               fe=fullenrich())
+                fe_res = res.get("fullenrich") or {}
+                why = (res.get("stopped") or fe_res.get("stopped") or res.get("skipped") or res.get("error")
+                       or fe_res.get("error") or res.get("deferred"))
                 if why:
                     raise HTTPException(409, f"no address yet: {why}")
             elif action == "check_linkedin":       # D-078: move this buyer's LinkedIn check on by one step, now

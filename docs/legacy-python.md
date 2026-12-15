@@ -11,7 +11,7 @@ is shared infrastructure the engine uses. The pipeline itself is described in `d
 | `api/` | The operator web app: `app.py` builds it, `web.py` holds the shared request helpers, `routes/` has one module per area, `auth.py` the sign-in (D-065). |
 | `agents/llm.py`, `agents/prompts.py` | The OpenRouter model gateway (and the scripted one tests use) and prompt loading. |
 | `execution/` | Mailboxes and daily counts, the email renderer and signature, suppression, and the mailbox monitor (replies, bounces, opt-outs, health). |
-| `integrations/` | Hostinger mail, OpenRouter, ReachHunt, Reacher, Exa and Brave search, and the secure page fetcher. |
+| `integrations/` | Hostinger mail, OpenRouter, ReachHunt, FullEnrich (D-120), Reacher, Exa and Brave search, and the secure page fetcher. |
 | `orchestrator/runtime.py`, `tools.py`, `budget.py` | Builds the shared runtime: settings, database, guarded tools with permissions, the shared budget. |
 | `persistence/` | The database wrapper and the audit log and system controls (`repo.py`). |
 | `policies/` | Prompt-injection screening, jurisdiction checks and text normalising. |
