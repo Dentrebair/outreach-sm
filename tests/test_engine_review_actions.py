@@ -242,7 +242,17 @@ def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, writ
     assert r.status_code == 303
     assert db.one("SELECT status FROM engine_email_lookups WHERE opportunity_id=%s", (w.x.oid,))["status"] == "adding"
     points = client.get(f"/engine/opportunities/{w.x.oid}").text.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
-    assert "Searching ReachHunt, step" in points and 'aria-label="Check again"' in points and "being added" not in points
+    assert '<progress max="6" value="3"' in points and "Adding them on ReachHunt" in points
+    assert "Searching ReachHunt, step" not in points and 'aria-label="Check again"' in points
+    assert "lookup-orange" in points                          # D-119: red to start, orange while working
+    colour = {}
+    for status, email in (("queued", None), ("not_found", None), ("failed", None), ("found", f"sara@{DOMAIN}")):
+        db.run("UPDATE engine_email_lookups SET status=%s, email=%s, email_status='VALID' WHERE opportunity_id=%s",
+               (status, email, w.x.oid))
+        html = client.get(f"/engine/opportunities/{w.x.oid}").text.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
+        colour[status] = next(c for c in ("lookup-red", "lookup-orange", "lookup-green") if c in html)
+    assert colour == {"queued": "lookup-red", "not_found": "lookup-red", "failed": "lookup-red", "found": "lookup-green"}
+    assert "Email found" in html and f"sara@{DOMAIN}" in html and "being added" not in points
 
 
 # ================================================================ D-117: emails not sent yet, sent from the dashboard

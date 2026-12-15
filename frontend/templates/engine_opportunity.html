@@ -139,6 +139,12 @@
   {% if draft.status != 'sent' %}{{ left_today(limits.emails, 'email', 'No active mailbox, so no email can go') }}{% endif %}
   <span class="badge {{ 'b-ok' if draft.status in ('approved', 'sent') else 'b-bad' if draft.email_rejected_reason or draft.status == 'rejected' else '' }}">{{ 'Rejected' if draft.email_rejected_reason else state(draft.status) }}</span>
 </div>
+{# D-119: the email search as a bar: red when it starts, orange while ReachHunt works, green with an address, red when it failed #}
+{% macro lookup_bar(lk) %}{% set n = {'queued': 1, 'adding': 2, 'finding': 3}.get(lk.status, 3) %}{% set done = lk.status in ('found', 'not_found', 'failed') %}
+{% set tone = {'queued': 'red', 'adding': 'orange', 'finding': 'orange', 'found': 'green'}.get(lk.status, 'red') %}
+{% set what = {'queued': 'Finding them on LinkedIn', 'adding': 'Adding them on ReachHunt', 'finding': 'Searching for the email', 'found': 'Email found', 'not_found': 'No address found', 'failed': 'Search failed'}.get(lk.status, lk.status) %}
+<dd class="lookup-progress lookup-{{ tone }}"><progress max="6" value="{{ 6 if done else 2 * n - 1 }}" aria-label="Email search on ReachHunt: {{ 'finished, ' if done else 'step ' ~ n ~ ' of 3, ' }}{{ what|lower }}"{% if not done %} title="Checks again every {{ linkedin_cfg.send.poll_minutes }} minutes"{% endif %}>{{ what }}</progress>
+<span class="sub">{{ what }}</span></dd>{% endmacro %}
 {% set lk = lookups.get(draft.contact_id|string) %}{% set lk_open = lk and lk.status in ('queued', 'adding', 'finding') %}
 {% set lk_email = lk.email if lk and lk.status == 'found' else none %}
 {% set role = buyer.role if buyer and buyer.id|string == draft.contact_id|string else none %}
@@ -146,8 +152,9 @@
 <dl class="facts">
   {% call fact('person', 'To') %}
   {% if addr %}<dd>{% if rated_ok %}<span class="ok-mark" title="Found and rated valid">{{ icon('approve') }}<span class="visually-hidden">Found and rated valid: </span></span>{% endif %}{{ addr }}</dd>{% if role %}<dd class="muted">{{ role }}</dd>{% endif %}
-  {% elif lk_open %}<dd>{{ stage('working', 'Searching ReachHunt, step ' ~ {'queued': 1, 'adding': 2, 'finding': 3}[lk.status] ~ ' of 3', {'queued': 'Finding them on LinkedIn', 'adding': 'Adding them on ReachHunt', 'finding': 'ReachHunt is searching for the email'}[lk.status] ~ '. It checks again every ' ~ linkedin_cfg.send.poll_minutes ~ ' minutes.') }}</dd><dd class="muted">checked {{ lk.updated_at|when }}</dd>
-  {% else %}<dd class="muted">{{ 'No address found' if lk else 'No address yet' }}</dd>{% endif %}
+  {% if lk and lk.status == 'found' %}{{ lookup_bar(lk) }}{% endif %}
+  {% elif lk %}{{ lookup_bar(lk) }}{% if lk_open %}<dd class="muted">checked {{ lk.updated_at|when }}</dd>{% endif %}
+  {% else %}<dd class="muted">No address yet</dd>{% endif %}
   {% if open and not draft.recipient and not rated_ok %}<dd>{{ tiny('find_email', 'regenerate' if lk_open else 'search', 'Check again' if lk_open else 'Find email') }}</dd>{% endif %}
   {% if addr and not draft.recipient %}<dd class="sub">{% if lk.email_status != 'VALID' %}Rated {{ (lk.email_status or 'unknown')|lower|replace('_', ' ') }}, so not used. Edit the email to use it anyway.{% elif 'not on the company' in (lk.detail or '') %}Not on the company's own domain, so not used.{% elif email_waits %}Used if LinkedIn gets no answer.{% endif %}</dd>
   {% elif lk and not lk_open and not addr and lk.detail %}<dd class="sub">{{ lk.detail|first_upper }}.</dd>{% endif %}

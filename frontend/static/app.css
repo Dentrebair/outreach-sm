@@ -23,6 +23,7 @@
 @import url("./base.css");
 
 :root {
+  --color-progress-mid: light-dark(oklch(68% 0.17 50), oklch(76% 0.15 55));   /* D-119: the email search bar mid-way */
   --color-warn: light-dark(oklch(49% 0.1 70), oklch(80% 0.11 78)); --color-warn-wash: light-dark(oklch(94.5% 0.035 80), oklch(28% 0.045 75));
   --color-error-wash: light-dark(oklch(94.5% 0.025 27), oklch(28% 0.05 27)); --color-success-wash: light-dark(oklch(94.5% 0.03 150), oklch(27% 0.04 150));
   /* D-098: one colour per stage state: done green, working blue, waiting for you amber, stopped red, queued violet, not started grey */
@@ -532,6 +533,16 @@ progress { width: 100%; max-width: 40rem; height: 0.75rem; border: 0; border-rad
 progress::-webkit-progress-bar { background: var(--color-paper-3); border-radius: var(--radius-input); }
 progress::-webkit-progress-value { background: var(--color-board); border-radius: var(--radius-input); }
 progress::-moz-progress-bar { background: var(--color-board); border-radius: var(--radius-input); }
+.fact > dd.lookup-progress { gap: var(--space-sm); }
+.lookup-progress progress { width: 9rem; height: 0.5rem; }
+.lookup-progress .sub { white-space: nowrap; }
+.lookup-red { --bar: var(--color-error); }
+.lookup-orange { --bar: var(--color-progress-mid); }
+.fact > dd + dd.lookup-progress { flex-basis: 100%; margin-left: calc(1.75rem + var(--space-sm)); }
+.lookup-green { --bar: var(--color-success); }
+.lookup-progress progress { accent-color: var(--bar); color: var(--bar); }
+.lookup-progress progress::-webkit-progress-value { background: var(--bar); }
+.lookup-progress progress::-moz-progress-bar { background: var(--bar); }
 .step-action { color: var(--color-ink); font-weight: 600; }
 .worker-note { margin-block: var(--space-sm); }
 .plain > li + li { margin-top: var(--space-xs); }
