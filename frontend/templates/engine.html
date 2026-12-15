@@ -14,6 +14,7 @@
 <li><a href="/engine?campaign={{ c.id }}" title="{{ c.name }}">{{ c.name|list_label }}</a></li>{% endfor %}</ul></details>{% endif %}</div>{% endif %}
 
 {% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
+{% if moved or kept %}<div class="banner {{ 'good' if moved else 'warn' }}" role="status">{% if moved %}Moved {{ moved }} to <a href="/contacts">Contacts</a>.{% endif %}{% if kept %} {{ kept }} not finished, kept here.{% endif %}</div>{% endif %}
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if camp.config.source == 'paste' %}Added from your pasted text.{% else %}Uploaded {{ upload.filename }}.{% endif %}</b>
 {{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}{% if r.needs_review %}, {{ r.needs_review|length }} to review (may be a company already here){% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}. Budget ${{ r.company_usd }} per company. Each company is screened, researched and drafted in turn. The bar below shows how far it has got.</p>
@@ -46,11 +47,13 @@
 <section><h2>Companies</h2>
 <form method="post" action="/engine/campaigns/{{ cid }}/run" id="run-form"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if runnable %}<div class="run-bar"><label class="check"><input type="checkbox" data-select-all="companies" data-select-in="board-page"> Select all on this page</label>
+<label class="check"><input type="checkbox" data-select-done="companies"> Select done</label>
+<button class="secondary" formaction="/engine/campaigns/{{ cid }}/companies/move" title="Move the ticked finished companies to Contacts">{{ icon('done_hand') }} Move to contacts</button>
 <button class="secondary" title="Retry a stopped step, or start a company ahead of its batch">{{ icon('play') }} Run selected</button>
 <button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies, whatever stage they reached? Their research, drafts and LinkedIn steps are removed. Ticking them all deletes the list too, so you can upload the sheet again.">{{ icon('delete') }} Delete selected</button></div>{% endif %}
 {% macro head() %}<thead><tr><th class="pick"><span class="visually-hidden">Select</span></th><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th><th class="pick"><span class="visually-hidden">Run or delete</span></th></tr></thead>{% endmacro %}
 {% macro row(s) %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
-<tr><td class="pick"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}"></td><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ cname }}</a>
+<tr><td class="pick"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}"{% if s.movable %} data-done="1"{% endif %}></td><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ cname }}</a>
 <span class="sub">{{ s.note.challenge|truncate(90) if s.note and s.note.challenge else s.company.canonical_domain or '' }}</span></td>
 <td class="who">{% if s.buyer %}{{ s.buyer.full_name }}<span class="sub">{{ s.buyer.role }}</span>{% elif s.contacts %}{{ s.contacts|length }} from your upload<span class="sub">one is chosen next</span>{% else %}<span class="muted">Found next</span>{% endif %}</td>
 <td class="nobreak">{{ s.channel }}{% for f in s.flags %}<span class="sub warn">{{ (f)|prose }}</span>{% endfor %}</td>
@@ -60,13 +63,17 @@
 <td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td>
 <td class="pick">{% if s.active %}{{ ring(s, cname) }}{% else %}<button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now, ahead of its batch' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button>{% endif %}
 <button class="icon-btn reject" formaction="/engine/campaigns/{{ cid }}/companies/delete" name="only" value="{{ s.company.id }}" aria-label="Delete: {{ cname }}" title="Delete this company" data-confirm="Delete {{ cname }}, whatever stage it reached?">{{ icon('delete') }}</button></td></tr>{% endmacro %}
-{% set reachable = board|rejectattr('no_contact')|list %}{% set unreachable = board|selectattr('no_contact')|list %}
+{% set all_reachable = board|rejectattr('no_contact')|list %}{% set unreachable = board|selectattr('no_contact')|list %}
+{% set reachable = all_reachable|selectattr('bucket', 'equalto', sf)|list if sf else all_reachable %}
+<nav class="stage-filter" aria-label="Filter by stage"><a href="/engine?campaign={{ cid }}"{% if not sf %} aria-current="page"{% endif %}>All <b>{{ all_reachable|length }}</b></a>
+{% for key, name in [('waiting', 'Waiting for you'), ('working', 'In progress'), ('queued', 'Queued'), ('sent', 'Sent'), ('stopped', 'Stopped')] %}{% set n = all_reachable|selectattr('bucket', 'equalto', key)|list|length %}
+<a href="/engine?campaign={{ cid }}&stage={{ key }}" class="sf-{{ key }}"{% if sf == key %} aria-current="page"{% endif %}>{{ name }} <b>{{ n }}</b></a>{% endfor %}</nav>
 {% set pages = ((reachable|length + per_page - 1) // per_page) or 1 %}{% set pg = [[page, 1]|max, pages]|min %}
-{% macro pager() %}{% if pages > 1 %}<nav class="pager" aria-label="Pages of companies">{% if pg > 1 %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg - 1 }}">Previous</a>{% endif %}
+{% macro pager() %}{% if pages > 1 %}<nav class="pager" aria-label="Pages of companies">{% if pg > 1 %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg - 1 }}{% if sf %}&stage={{ sf }}{% endif %}">Previous</a>{% endif %}
 <span>Page {{ pg }} of {{ pages }}</span>
-{% if pg < pages %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg + 1 }}">Next</a>{% endif %}</nav>{% endif %}{% endmacro %}
+{% if pg < pages %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg + 1 }}{% if sf %}&stage={{ sf }}{% endif %}">Next</a>{% endif %}</nav>{% endif %}{% endmacro %}
 <div class="table-scroll"><table class="board" id="board-page" data-progress="/engine/campaigns/{{ cid }}/progress">{{ head() }}<tbody>
-{% for s in reachable[(pg - 1) * per_page : pg * per_page] %}{{ row(s) }}{% else %}<tr><td colspan="8" class="empty">{{ 'Every company is in No contact found below.' if unreachable else 'No companies in this campaign.' }}</td></tr>{% endfor %}
+{% for s in reachable[(pg - 1) * per_page : pg * per_page] %}{{ row(s) }}{% else %}<tr><td colspan="8" class="empty">{{ 'None at this stage.' if sf else 'Every company is in No contact found below.' if unreachable else 'No companies in this campaign.' }}</td></tr>{% endfor %}
 </tbody></table></div>
 {{ pager() }}
 {% if unreachable %}<details class="no-contact"><summary><h3 id="no-contact">No contact found ({{ unreachable|length }})</h3></summary>

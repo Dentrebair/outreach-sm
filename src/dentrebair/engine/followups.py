@@ -136,7 +136,7 @@ def first_name(full_name: str | None) -> str:
 
 # ---------------------------------------------------------------- where each sent email stands
 def _sends(db: Database, draft_id: str, dry: bool) -> list[dict]:
-    return db.all("SELECT id, status, engine_followup_step AS step, mailbox_id, provider_sent_uid, created_at, accepted_at "
+    return db.all("SELECT id, status, engine_followup_step AS step, mailbox_id, provider_sent_uid, manual, created_at, accepted_at "
                   "FROM outbox WHERE engine_draft_id=%s AND dry_run=%s ORDER BY created_at", (draft_id, dry))
 
 
@@ -233,6 +233,24 @@ def queue_text(db: Database, draft: dict, step: int, due: datetime, *, again: bo
 class FollowupText(StrictModel):
     draft_id: str = Field(max_length=64)
     body: str = Field(min_length=10, max_length=1500)
+    subject: str | None = Field(default=None, max_length=120)     # only when it goes as a new email (no thread)
+
+
+def threaded(first: dict | None, dry: bool) -> bool:
+    """A follow-up goes inside the first email's thread only when the app knows where that email sits in Sent."""
+    return bool(first and first.get("provider_sent_uid")) and not dry
+
+
+def subject_problems(subject: str) -> list[str]:
+    s = (subject or "").strip()
+    if not s:
+        return ["the subject is empty"]
+    found = []
+    if len(s) > 100:
+        found.append("keep the subject under 100 characters")
+    if "{" in s or "}" in s or re.search(r"https?://|www\.", s, re.I):
+        found.append("no links or fill-ins in the subject")
+    return found
 
 
 def text_problems(body: str, facts: str) -> list[str]:
@@ -297,10 +315,17 @@ def make_handlers(deps: FollowupDeps) -> dict[str, Handler]:
             raise StopTask(TaskStatus.FAILED, TerminationReason.PROVIDER_UNAVAILABLE, "no model gateway configured")
         conf = settings(ctx.db)
         facts = facts_for(ctx.db, draft, step, conf)
-        payload = "\n".join([f"Operator's instructions:\n{instructions(conf, step)}", f"Word limit: {MAX_WORDS}", "Facts:", facts])
+        first = next((s for s in _sends(ctx.db, did, False) if s["step"] is None and s["status"] in DONE), None)
+        in_thread = threaded(first, False)
+        how = ("Thread: it goes inside the first email's thread. Leave subject empty." if in_thread else
+               "Thread: none. It goes as a new email, so also write a short subject (no 'Re:', no link).")
+        payload = "\n".join([f"Operator's instructions:\n{instructions(conf, step)}", f"Word limit: {MAX_WORDS}", how, "Facts:", facts])
 
         def semantic(out: FollowupText) -> list[str]:
-            return ([] if out.draft_id == did else [f"draft_id must be {did}"]) + text_problems(out.body, payload)
+            found = ([] if out.draft_id == did else [f"draft_id must be {did}"]) + text_problems(out.body, payload)
+            if not in_thread and out.subject:
+                found += subject_problems(out.subject)
+            return found
 
         prompt = load_file_prompt(WORKER)
         try:
@@ -311,9 +336,11 @@ def make_handlers(deps: FollowupDeps) -> dict[str, Handler]:
             ctx.db.run("UPDATE engine_followups SET status='failed', error=%s, updated_at=now() WHERE id=%s", (str(exc)[:500], row["id"]))
             raise
         body = res.output.body.strip()
+        re_subject = draft["subject"] if draft["subject"].lower().startswith("re:") else f"Re: {draft['subject']}"
+        subject, ai_subject = (None, None) if in_thread else (re_subject, (res.output.subject or "").strip() or None)
         with ctx.db.tx() as c:
-            c.execute("UPDATE engine_followups SET body=%s, status='ready', model=%s, facts=%s, error=NULL, updated_at=now() "
-                      "WHERE id=%s AND status='writing'", (body, res.model, payload, row["id"]))
+            c.execute("UPDATE engine_followups SET body=%s, subject=%s, ai_subject=%s, status='ready', model=%s, facts=%s, error=NULL, "
+                      "updated_at=now() WHERE id=%s AND status='writing'", (body, subject, ai_subject, res.model, payload, row["id"]))
             audit(c, "engine:followups", "engine:followup_written", "engine_draft", did,
                   {"step": step, "words": len(body.split()), "model": res.model, "prompt_version": res.prompt_version})
         return {"draft_id": did, "step": step, "words": len(body.split())}
@@ -328,13 +355,14 @@ def body_hash(body: str) -> str:
 
 def ready(db: Database) -> list[dict]:
     """Follow-ups for the Follow-ups page: written, being written or failed, oldest due first."""
-    return db.all("SELECT f.*, d.subject, d.recipient, d.opportunity_id, co.name AS company, ct.full_name, ct.role "
+    return db.all("SELECT f.*, f.subject AS own_subject, d.subject AS draft_subject, d.recipient, d.opportunity_id, co.name AS company, "
+                  "ct.full_name, ct.role "
                   "FROM engine_followups f JOIN engine_drafts d ON d.id=f.draft_id JOIN engine_companies co ON co.id=d.company_id "
                   "LEFT JOIN engine_contacts ct ON ct.id=d.contact_id WHERE f.status IN ('writing','ready','failed') "
                   "ORDER BY f.due_at, co.name")
 
 
-def send(db: Database, sender, followup_id: str, *, body: str, seen: str, actor: str) -> str:
+def send(db: Database, sender, followup_id: str, *, body: str, seen: str, actor: str, subject: str | None = None) -> str:
     """Send one follow-up: `body` is the text on the operator's screen (their edit, if any); `seen` the hash of the
     stored text when the page was opened, so a text rewritten meanwhile is never sent unseen. Returns a message."""
     row = db.one("SELECT * FROM engine_followups WHERE id=%s", (followup_id,))
@@ -353,7 +381,8 @@ def send(db: Database, sender, followup_id: str, *, body: str, seen: str, actor:
         db.run("UPDATE engine_followups SET status='skipped', error=%s, updated_at=now() WHERE id=%s", (why, followup_id))
         raise FollowupError(f"not sent: {why}")
     body = (body or "").strip()
-    found = text_problems(body, (row.get("facts") or "") + "\n" + (row["body"] or ""))
+    subject = (subject if subject is not None else row.get("subject") or "").strip() or None
+    found = text_problems(body, (row.get("facts") or "") + "\n" + (row["body"] or "")) + (subject_problems(subject) if subject else [])
     if found:
         raise FollowupError("; ".join(found))
     dry = sender.is_dry_run()
@@ -369,9 +398,10 @@ def send(db: Database, sender, followup_id: str, *, body: str, seen: str, actor:
         raise FollowupError(f"follow-up {row['step'] - 1} has not gone yet")
     if sender.rt.repo.emergency_stopped():
         raise FollowupError("the emergency stop is on")
-    if body != (row["body"] or "").strip():
-        db.run("UPDATE engine_followups SET body=%s, edited=true, updated_at=now() WHERE id=%s", (body, followup_id))
-    result = _dispatch(db, sender, draft, row["step"], body, p["first"], dry, actor)
+    if body != (row["body"] or "").strip() or subject != row.get("subject"):
+        db.run("UPDATE engine_followups SET body=%s, subject=COALESCE(%s, subject), edited=true, updated_at=now() WHERE id=%s",
+               (body, subject, followup_id))
+    result = _dispatch(db, sender, draft, row["step"], body, p["first"], dry, actor, subject)
     if result in ("ACCEPTED", "DRY_RUN_RECORDED", "UNCERTAIN"):
         db.run("UPDATE engine_followups SET status='sent', approved_by=%s, approved_at=now(), updated_at=now() WHERE id=%s",
                (actor, followup_id))
@@ -380,7 +410,8 @@ def send(db: Database, sender, followup_id: str, *, body: str, seen: str, actor:
             "FAILED": "not sent: the mail server refused it"}.get(result, result.lower())
 
 
-def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: dict, dry: bool, actor: str) -> str:
+def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: dict, dry: bool, actor: str,
+              own_subject: str | None = None) -> str:
     mailbox = db.one("SELECT * FROM mailboxes WHERE id=%s", (first["mailbox_id"],))
     if mailbox is None or mailbox["status"] != "ACTIVE" or not mailbox["authorised"]:
         raise FollowupError("the mailbox the first email went from is not active")
@@ -389,8 +420,10 @@ def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: di
         if not ok:
             raise FollowupError(why)
     subject = draft["subject"] if draft["subject"].lower().startswith("re:") else f"Re: {draft['subject']}"
+    if own_subject and not threaded(first, dry):              # D-114: a new email, not a reply in the thread
+        subject = own_subject
     payload, h = sender.compose({**draft, "body": text, "subject": subject, "include_image": False, "image_sha256": None}, mailbox)
-    if first["provider_sent_uid"] and not dry:
+    if threaded(first, dry):
         payload["in_reply_to"] = {"uid": int(first["provider_sent_uid"]), "folder": "INBOX.Sent"}
     key = hashlib.sha256(f"{'dry' if dry else 'live'}:engine-followup:{draft['id']}:{step}".encode()).hexdigest()
     day = sending_day(sender.rt.settings.sending_timezone)

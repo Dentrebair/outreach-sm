@@ -20,6 +20,7 @@ With live sending off (or OUTREACH_MODE=DRY_RUN, or no live transport) step 5 re
 from __future__ import annotations
 
 import base64
+import re
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -571,3 +572,44 @@ def suggested_outcome(event: dict) -> Outcome | None:
 def events_for(db, draft_id: str) -> list[dict]:
     return db.all("SELECT e.* FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE o.engine_draft_id=%s "
                   "ORDER BY e.received_at NULLS LAST, e.created_at", (draft_id,))
+
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def mark_sent_by_hand(db, draft_id: str, *, mailbox_id: str, recipient: str | None, actor: str) -> str:
+    """D-114: the operator sent this email themself, from one of the app's mailboxes. Recorded as an outbox row (manual)
+    so a reply to it is matched and follow-ups count it; nothing is sent and none of the daily limit is used. Their own
+    text may differ from the draft, so no check or approval applies. Returns the outbox id."""
+    with db.tx() as c:
+        d = c.execute("SELECT * FROM engine_drafts WHERE id=%s FOR UPDATE", (draft_id,)).fetchone()
+        if d is None:
+            raise SendError("draft not found")
+        if d["status"] == DraftStatus.SENT:
+            raise SendError("already recorded as sent")
+        if d["status"] == DraftStatus.REJECTED:
+            raise SendError("you rejected this prospect")
+        to = (recipient or d["recipient"] or "").strip().lower()
+        if not EMAIL_RE.match(to):
+            raise SendError("type the address you sent it to")
+        mb = c.execute("SELECT id FROM mailboxes WHERE id=%s", (mailbox_id,)).fetchone()
+        if mb is None:
+            raise SendError("pick the mailbox you sent it from")
+        live = c.execute("SELECT status FROM outbox WHERE engine_draft_id=%s AND NOT dry_run AND status = ANY(%s) LIMIT 1",
+                         (draft_id, list(IN_FLIGHT))).fetchone()
+        if live:
+            raise SendError(f"a send from here is already {live['status'].lower()}")
+        if to != (d["recipient"] or "").lower():
+            c.execute("UPDATE engine_drafts SET recipient=%s, updated_at=now() WHERE id=%s", (to, draft_id))
+        outbox_id = str(c.execute(
+            "INSERT INTO outbox(engine_draft_id, idempotency_key, content_hash, mailbox_id, recipient, dry_run, counter_day, status, "
+            "attempts, accepted_at, manual, payload) VALUES (%s,%s,%s,%s,%s,false,%s,'ACCEPTED',0,now(),true,%s) "
+            "ON CONFLICT (idempotency_key) DO UPDATE SET updated_at=now() RETURNING id",
+            (draft_id, f"manual:{draft_id}", dr.email_hash(d), mailbox_id, to, datetime.now(timezone.utc).date(),
+             J({"manual": True, "subject": d["subject"], "text": d["body"]}))).fetchone()["id"])
+        opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s", (d["opportunity_id"],)).fetchone()
+        if opp and opp["state"] == OpportunityState.READY_FOR_REVIEW:
+            transition_opportunity(c, str(d["opportunity_id"]), OpportunityState.APPROVED, actor=actor)
+        mark_sent(c, draft_id, via="elsewhere", actor=actor)
+        audit(c, actor, "engine:sent_by_hand", "engine_draft", draft_id, {"outbox_id": outbox_id, "recipient": to})
+    return outbox_id

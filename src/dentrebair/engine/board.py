@@ -109,6 +109,20 @@ class CompanyStatus:
         return next((s for s in self.steps if s.status != "done"), self.steps[-1])
 
     @property
+    def bucket(self) -> str:
+        """D-114: the stage filter it falls under: waiting (for you), working, queued, sent, stopped."""
+        if self.queued_no:
+            return "queued"
+        if all(s.status == "done" for s in self.steps):
+            return "sent"
+        return {"waiting": "waiting", "stopped": "stopped", "working": "working"}.get(self.current.status, "queued")
+
+    @property
+    def movable(self) -> bool:
+        """D-114: finished, so it may move to Contacts: something went out, or nothing more can happen."""
+        return bool(self.no_contact) or self.bucket in ("sent", "stopped")
+
+    @property
     def at_budget(self) -> bool:
         return self.cost_usd >= self.budget_usd > 0
 
@@ -274,7 +288,8 @@ def channel_label(linkedin: dict | None, buyer: dict | None) -> str:
 
 def statuses(db: Database, campaign_id: str, company_id: str | None = None,
              company_ids: list[str] | None = None) -> list[CompanyStatus]:
-    """Every company of the campaign (or one, or some), in the list's order (D-071), else the order they were added."""
+    """Every company of the campaign (or one, or some), in the list's order (D-071), else the order they were added.
+    The whole list leaves out companies moved to Contacts (D-114); asking for one by id still finds it."""
     camp = db.one("SELECT company_budget_usd FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
     if camp is None:
         return []
@@ -282,7 +297,8 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None,
     companies = db.all("SELECT co.* FROM engine_campaign_companies cc JOIN engine_companies co ON co.id=cc.company_id "
                        "LEFT JOIN engine_company_notes n ON n.campaign_id=cc.campaign_id AND n.company_id=co.id "
                        "WHERE cc.campaign_id=%s AND (%s::uuid[] IS NULL OR co.id = ANY(%s::uuid[])) "
-                       "ORDER BY n.position NULLS LAST, co.created_at, co.name", (campaign_id, ids, ids))
+                       "AND (%s::uuid[] IS NOT NULL OR cc.moved_at IS NULL) "
+                       "ORDER BY n.position NULLS LAST, co.created_at, co.name", (campaign_id, ids, ids, ids))
     if not companies:
         return []
     ids = [str(c["id"]) for c in companies]
@@ -328,7 +344,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
     pains = pain_points(db, campaign_id, str(co["id"])) if note else []
     added = Step("Added", "done", "from your upload" if note else "found by a Maps search or import")
     screened, researched, verified = Step("Screened"), Step("Researched"), Step("Opportunity verified")
-    contact, channel, drafted, sent = Step("Contact chosen"), Step("Channel decided"), Step("Drafts written"), Step("Sent")
+    contact, channel, drafted, sent = Step("Contact chosen"), Step("Channel decided"), Step("Drafts written"), Step("Send")
     steps = [added, screened, researched, verified, contact, channel, drafted, sent]
     buyer = linkedin = None
     flags: list[str] = []
@@ -405,6 +421,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
     li_sent = LINKEDIN_SENT.get(linkedin["state"]) if linkedin else None
     if draft is not None and (draft["status"] == "sent" or li_sent):
         email_sent = draft["status"] == "sent" and not (linkedin and linkedin["state"] == "emailed")
+        sent.name = "Sent"                         # named Sent only once something has gone out
         sent.status, sent.detail = "done", "; ".join(x for x in (li_sent, "email sent" if email_sent else None) if x)
     elif draft is not None and draft["status"] in ("ready", "approved", "blocked"):
         sent.status, sent.detail = "waiting", "your review"

@@ -71,23 +71,23 @@
 
 {% if on_linkedin %}
 {% set li_written = draft.linkedin_note and draft.linkedin_message %}
-{% set li_locked = linkedin and linkedin.inviting_at %}
+{% set li_locked = linkedin and (linkedin.inviting_at or linkedin.sent_by_hand) %}
 {% set li_handing = li_locked and linkedin.state == 'inviting' %}
 {% set li_open = draft.status != 'rejected' %}
 <section aria-labelledby="li-head" class="part">
 <div class="part-head">
   <h2 id="li-head">LinkedIn DM</h2>
   {% if not li_locked %}{{ left_today(limits.linkedin_requests, 'connection request', 'The daily limit for connection requests is 0') }}{% endif %}
-  <span class="badge {{ 'b-warn' if li_handing else 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Waiting for ReachHunt' if li_handing else 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
+  <span class="badge {{ 'b-warn' if li_handing else 'b-ok' if li_locked else 'b-bad' if draft.linkedin_rejected_reason else '' }}">{{ 'Waiting for ReachHunt' if li_handing else 'Sent by you' if linkedin.sent_by_hand else 'Sent' if li_locked else 'Rejected' if draft.linkedin_rejected_reason else 'Not written yet' if not li_written else 'Needs changes' if linkedin_checks else 'Ready to send' }}</span>
 </div>
 <dl class="facts">
   {% call fact('person', 'To') %}<dd>{{ linkedin.full_name }}</dd>{% if linkedin.profile_url %}<dd>{{ in_link(linkedin.profile_url, linkedin.full_name) }}</dd>{% endif %}{% endcall %}
   {% call fact('linkedin', 'Status') %}{% set p = li_pill.get(linkedin.state, ('todo', linkedin.state)) %}<dd>{{ stage(p[0], p[1], linkedin_state[linkedin.state]|first_upper) }}</dd>
   {% if linkedin.waiting_for %}<dd class="muted">{% if linkedin.state == 'invited' and linkedin.accept_due_at %}acceptance until {{ linkedin.accept_due_at|when }}{% elif linkedin.state == 'messaged' and linkedin.reply_due_at %}a reply until {{ linkedin.reply_due_at|when }}{% else %}{{ (linkedin.waiting_for)|prose }}{% endif %}</dd>{% endif %}{% endcall %}
-  {% if linkedin.invited_at %}{% call fact('clock', 'History') %}<dd class="events">
-    <span class="event" title="Connection request sent">{{ icon('send') }}{{ linkedin.invited_at|when }}</span>
+  {% if linkedin.invited_at or linkedin.sent_by_hand %}{% call fact('clock', 'History') %}<dd class="events">
+    {% if linkedin.invited_at %}<span class="event" title="Connection request sent">{{ icon('send') }}{{ linkedin.invited_at|when }}</span>{% endif %}
     {% if linkedin.accepted_at %}<span class="event" title="Accepted (when the app saw it)">{{ icon('approve') }}{{ linkedin.accepted_at|when }}</span>{% endif %}
-    {% if linkedin.messaged_at %}<span class="event" title="First message sent">{{ icon('words') }}{{ linkedin.messaged_at|when }}</span>{% endif %}
+    {% if linkedin.messaged_at %}<span class="event" title="{{ 'You messaged them yourself' if linkedin.sent_by_hand else 'First message sent' }}">{{ icon('words') }}{{ linkedin.messaged_at|when }}{% if linkedin.sent_by_hand %} by you{% endif %}</span>{% endif %}
     {% if linkedin.replied_at %}<span class="event event-good" title="They replied">{{ icon('person') }}{{ linkedin.replied_at|when }}</span>{% endif %}
     {% if linkedin.emailed_at %}<span class="event" title="Email sent">{{ icon('mail') }}{{ linkedin.emailed_at|when }}</span>{% endif %}
   </dd>{% endcall %}{% endif %}
@@ -104,6 +104,8 @@
 {% if linkedin_checks %}<ul class="points points-bad">{% for c in linkedin_checks %}<li><span class="visually-hidden">Fails: </span>{{ c|first_upper }}</li>{% endfor %}</ul>{% endif %}
 {% if draft.sheet_linkedin and li_open and not li_locked %}{{ from_sheet(warns.linkedin) }}{% endif %}
 {% if li_handing %}<p class="callout">ReachHunt has the connection request but has not sent it to LinkedIn yet. This page says Sent once it has. The note and first message can no longer change. Rejecting the LinkedIn DM stops the campaign before anything goes.</p>
+{% elif linkedin.sent_by_hand %}<p class="callout">You messaged them yourself. The app can't see LinkedIn replies to your own message: mark it if they reply, or the email follows your wait setting.</p>
+{% if linkedin.state == 'messaged' %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" class="quiet-action">{{ hidden('linkedin_replied_by_hand') }}<button class="secondary">{{ icon('person') }} They replied</button></form>{% endif %}
 {% elif li_locked %}<p class="callout">The connection request has gone with this note. ReachHunt holds the first message and sends it as soon as they accept, so neither can change now. Rejecting the LinkedIn DM stops the campaign before the message goes.</p>{% endif %}
 <div class="part-body">
 <article class="sheet sheet-wide" aria-label="LinkedIn texts as they would be sent">
@@ -125,6 +127,7 @@
 {% set li_why = 'No LinkedIn texts yet' if not li_written else 'This prospect was rejected' if not li_open else 'You rejected these texts: regenerate or edit them first' if draft.linkedin_rejected_reason else 'Fix the failing checks first' if linkedin_checks else (None if linkedin.state == 'planned' else linkedin_state[linkedin.state]|first_upper) %}
 {% call rail('linkedin', 'li-head', 'LinkedIn DM', li_open and not li_locked, li_open and not li_locked, li_written and li_open and not draft.linkedin_rejected_reason) %}
   <form method="post" action="/engine/drafts/{{ draft.id }}/action">{{ hidden('send_linkedin') }}{{ send_icon('Send the connection request with this note now', li_why) }}</form>
+  {% if linkedin.state == 'planned' and li_open %}<form method="post" action="/engine/drafts/{{ draft.id }}/action" data-confirm="Mark the LinkedIn message as sent by you? The app then sends nothing on LinkedIn for this person.">{{ hidden('linkedin_sent_by_hand') }}<button class="icon-btn" aria-label="Already sent: I messaged them on LinkedIn myself" title="Already sent: I messaged them on LinkedIn myself">{{ icon('done_hand') }}</button></form>{% endif %}
 {% endcall %}
 </div>
 </section>
@@ -206,6 +209,12 @@
   {% if ask_country %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1" required> I checked the cold-email rules for {{ opp.country or 'this country' }}</label>{% endif %}
   <button>{{ 'Record a dry run' if dry_run else 'Send' }}</button></form></details>
   {% else %}<form method="post" action="/engine/drafts/{{ draft.id }}/send">{{ hidden() }}{{ send_icon(em_label, em_why) }}</form>{% endif %}
+  <details class="pop"><summary class="icon-btn" aria-label="Already sent: I emailed them myself" title="Already sent: I emailed them myself">{{ icon('done_hand') }}</summary>
+  <form method="post" action="/engine/drafts/{{ draft.id }}/action" class="pop-form">{{ hidden('sent_by_hand') }}
+  <div class="field"><label for="h-to">Sent to</label><input id="h-to" type="email" name="email" value="{{ addr or '' }}" required autocomplete="off"></div>
+  <div class="field"><label for="h-mb">Sent from</label><select id="h-mb" name="mailbox" required>{% for m in my_mailboxes %}<option value="{{ m.id }}">{{ m.address }}</option>{% endfor %}</select></div>
+  <p class="note">Replies to it are read from this mailbox. Follow-ups count it.</p>
+  <button>{{ icon('approve') }} Mark as sent</button></form></details>
 {% endcall %}
 {% endif %}
 </div>

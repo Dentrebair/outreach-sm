@@ -114,3 +114,18 @@ document.addEventListener("click", function (e) {
   }
   setTimeout(tick, 5000);
 })();
+
+// D-114: "Use the AI's subject" fills the subject field it names.
+document.addEventListener("click", function (e) {
+  var b = e.target.closest && e.target.closest("[data-fill]");
+  if (!b) return;
+  var f = document.getElementById(b.getAttribute("data-fill"));
+  if (f) { f.value = b.getAttribute("data-value"); f.focus(); }
+});
+
+// D-114: "Select done" ticks every finished company (on any page of the list in view).
+document.addEventListener("change", function (e) {
+  var name = e.target.getAttribute && e.target.getAttribute("data-select-done");
+  if (!name || !e.target.form) return;
+  e.target.form.querySelectorAll('input[name="' + name + '"][data-done]').forEach(function (b) { b.checked = e.target.checked; });
+});

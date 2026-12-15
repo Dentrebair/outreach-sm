@@ -770,6 +770,12 @@ company again.
 - Stops on: a reply, bounce or opt-out on any email of the draft, suppression, a LinkedIn reply, or the opportunity leaving `sent`.
 - Limit: a paused or stopped list writes no follow-ups (its budget refuses spending).
 
+## Sent by hand, stage filter and Contacts (D-114)
+
+- *Already sent* on the draft page, per channel. Email: `sending.mark_sent_by_hand` writes an outbox row with `manual=true`. LinkedIn: `linkedin_send.mark_sent_by_hand` (state `messaged`, `sent_by_hand`), `mark_replied_by_hand` for a reply.
+- Follow-ups without a thread (no `provider_sent_uid` on the first email): `engine_followups.subject` (default 'Re: ...') and `ai_subject`.
+- `CompanyStatus.bucket` drives the stage filter (`/engine?stage=`); `movable` decides what *Move to contacts* takes (`engine_campaign_companies.moved_at`). `/contacts` lists moved companies (`engine/contacts_book.py`).
+
 ## Operator pages
 
 Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_title`, `pb_objective`, `scenarios`,

@@ -681,3 +681,14 @@ details.how > ul { margin-top: var(--space-xs); }
 .dash-periods a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .dash-table { margin-top: var(--space-lg); }
 .dash-table .sub { display: block; }
+.link-btn { padding: 0; min-height: 0; background: none; border: 0; color: var(--color-accent-ink); text-decoration: underline; cursor: pointer; justify-self: start; }
+.link-btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+/* D-114 stage filter */
+.stage-filter { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-block: var(--space-sm); }
+.stage-filter a { display: inline-flex; gap: var(--space-2xs); align-items: center; padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: 999px; color: var(--color-ink); text-decoration: none; }
+.stage-filter a b { font-weight: 600; }
+.stage-filter a[aria-current="page"] { background: var(--color-ink); color: var(--color-paper); border-color: var(--color-ink); }
+.stage-filter a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.search { display: flex; gap: var(--space-xs); align-items: center; }
+.search input { min-width: 16rem; }

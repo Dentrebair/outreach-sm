@@ -217,7 +217,7 @@ def test_a_quote_found_on_its_page_becomes_the_offer_and_the_contact_step_starts
     assert kinds == {"screen", "buyer"}                                      # no research, verification or solution task
     assert uploads.note_for(db, res.campaign_id, co)["extra"] == {"Team size": "40"}
     st = board.statuses(db, res.campaign_id, co)[0]
-    assert [s.name for s in st.steps] == ["Added", "Evidence checked", "Contact chosen", "Channel decided", "Drafts written", "Sent"]
+    assert [s.name for s in st.steps] == ["Added", "Evidence checked", "Contact chosen", "Channel decided", "Drafts written", "Send"]
     assert st.steps[1].detail == "1 pain point with evidence; offering: Quotes take days"
 
 
@@ -519,7 +519,7 @@ def test_the_board_follows_each_company_through_its_steps(db, outreach):
     assert steps["Added"] == ("done", "from your upload") and steps["Evidence checked"][0] == "done"
     assert steps["Contact chosen"] == ("done", "Layla Noor, Head of Operations (from your upload)")
     assert steps["Channel decided"][1].startswith("Email") and steps["Drafts written"] == ("done", "email written")
-    assert s.current.name == "Sent" and s.current.status == "waiting"
+    assert s.current.name == "Send" and s.current.status == "waiting"      # not "Sent" before anything went
     assert s.cost_usd >= 0 and s.note["challenge"] == "Quotes take days" and [c["full_name"] for c in s.contacts] == ["Layla Noor"]
 
 

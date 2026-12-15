@@ -458,14 +458,13 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ contacts & outreach
     @app.get("/contacts", response_class=HTMLResponse)
-    def contacts(request: Request, user: str = Depends(operator)):
-        rows = runtime().db.all(
-            "SELECT c.*, co.name AS company, ce.email, ce.verification_status, ce.verified_at, ce.provider, ce.is_mock FROM contacts c "
-            "JOIN companies co ON co.id=c.company_id LEFT JOIN LATERAL (SELECT * FROM contact_emails e WHERE e.contact_id=c.id "
-            "ORDER BY e.created_at DESC LIMIT 1) ce ON true ORDER BY c.created_at DESC LIMIT 500")
+    def contacts(request: Request, q: str = "", moved: int = 0, kept: int = 0, user: str = Depends(operator)):
+        """D-114: the finished companies moved from Ranked opportunities (replaces the earlier pipeline's contact list)."""
+        from dentrebair.engine.contacts_book import moved as moved_rows
+        from dentrebair.engine.sending import EngineSender
         r = runtime()
-        waiting = r.db.one("SELECT COUNT(*) AS n FROM prospects WHERE state='AWAITING_ENRICHMENT'")["n"]
-        return render(request, "contacts.html", rows=rows, reachhunt=r.enrichment.asynchronous, waiting=waiting)
+        return render(request, "contacts.html", rows=moved_rows(r.db, q=q[:100], dry=EngineSender(r, engine_cfg()).is_dry_run()),
+                      q=q[:100], moved=moved, kept=kept)
 
     @app.get("/outreach", response_class=HTMLResponse)
     def outreach(request: Request, status: str | None = None, user: str = Depends(operator)):
@@ -614,12 +613,15 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
 
     @app.get("/engine", response_class=HTMLResponse)
     def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
-                    page: int = 1, user: str = Depends(operator)):
+                    page: int = 1, stage: str = "", moved: int = 0, kept: int = 0, user: str = Depends(operator)):
         from dentrebair.engine.sales import metrics, rank
         campaign = uid(campaign)
         db = runtime().db
-        campaigns = db.all("SELECT id, name, status, config, created_at FROM engine_research_campaigns "
-                           "WHERE NOT (config ? 'pending') ORDER BY created_at DESC LIMIT 50")      # D-069: a pasted list not yet started
+        campaigns = db.all("SELECT k.id, k.name, k.status, k.config, k.created_at FROM engine_research_campaigns k "
+                           "WHERE NOT (k.config ? 'pending') "                                      # D-069: a pasted list not yet started
+                           "AND NOT (EXISTS (SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id) AND NOT EXISTS "
+                           "(SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id AND cc.moved_at IS NULL)) "
+                           "ORDER BY k.created_at DESC LIMIT 50")      # D-114: a list moved to Contacts in full is done
         cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
         if cid and not any(str(c["id"]) == cid for c in campaigns):
             _404()
@@ -637,7 +639,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       m=metrics(db, cid) if cid else None, camp=camp,
                       board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
                       just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
-                      page=page, per_page=PER_PAGE, limits=limits_today(),
+                      page=page, per_page=PER_PAGE, limits=limits_today(), moved=moved, kept=kept,
+                      sf=stage if stage in ("waiting", "working", "queued", "sent", "stopped") else "",
                       batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
 
     @app.get("/engine/campaigns/{campaign_id}/progress")
@@ -780,6 +783,24 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         return back(f"/engine?deleted={done['companies']}&list_deleted=1" if done["list_deleted"] else
                     f"/engine?campaign={cid}&deleted={done['companies']}")
 
+    @app.post("/engine/campaigns/{campaign_id}/companies/move", dependencies=[Depends(csrf)])
+    def engine_move_companies(campaign_id: str, companies: list[str] = Form(default=[]), user: str = Depends(operator)):
+        """D-114: move the ticked finished companies to Contacts. Their follow-ups, replies and LinkedIn steps go on."""
+        db, cid = runtime().db, uid(campaign_id)
+        ids = [uid(c) for c in companies]
+        if not ids:
+            raise HTTPException(400, "tick the finished companies first (Select done ticks them all)")
+        done = [str(s.company["id"]) for s in board.statuses(db, cid, company_ids=ids) if s.movable]
+        if done:
+            from dentrebair.engine.states import audit as audit_row
+            with db.tx() as c:
+                c.execute("UPDATE engine_campaign_companies SET moved_at=now(), moved_by=%s WHERE campaign_id=%s "
+                          "AND company_id = ANY(%s::uuid[]) AND moved_at IS NULL", (user, cid, done))
+                audit_row(c, user, "engine:companies_moved", "engine_campaign", cid, {"companies": len(done)})
+        left = db.one("SELECT count(*) AS n FROM engine_campaign_companies WHERE campaign_id=%s AND moved_at IS NULL", (cid,))["n"]
+        kept = len(ids) - len(done)
+        return back(f"/contacts?moved={len(done)}&kept={kept}" if not left else f"/engine?campaign={cid}&moved={len(done)}&kept={kept}")
+
     @app.post("/engine/campaigns/{campaign_id}/run", dependencies=[Depends(csrf)])
     def engine_run(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),
                    user: str = Depends(operator)):
@@ -913,6 +934,7 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             on_linkedin = lt.route(db, draft) is not None
             ctx.update(on_linkedin=on_linkedin, linkedin_missing=lt.missing_problem(db, draft),
                        linkedin_cfg=engine_cfg().linkedin,
+                       my_mailboxes=db.all("SELECT id, address FROM mailboxes WHERE status='ACTIVE' ORDER BY address"),
                        linkedin_pending=on_linkedin and db.one(
                            "SELECT 1 AS x FROM engine_research_tasks WHERE kind=%s AND scope->>'draft_id'=%s "
                            "AND status IN ('queued','running') LIMIT 1", (lt.KIND, str(draft["id"]))) is not None)
@@ -1083,8 +1105,9 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
     def engine_draft_action(did: str, action: str = Form(...), subject: str | None = Form(None), body: str | None = Form(None),
                             email: str = Form(""), note: str = Form(""), page: str = Form(""), include: str = Form(""),
                             li_note: str | None = Form(None), li_message: str | None = Form(None), part: str = Form("email"),
-                            seen: str = Form(""), user: str = Depends(operator)):
+                            seen: str = Form(""), mailbox: str = Form(""), user: str = Depends(operator)):
         from dentrebair.engine import drafts as dr
+        from dentrebair.engine.linkedin_send import ByHandError
         from dentrebair.engine.sending import SendError, mark_sent_elsewhere
         did = uid(did)
         db = runtime().db
@@ -1168,12 +1191,21 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                     raise HTTPException(409, f"LinkedIn check: {why}")
             elif action == "reject_prospect":      # the whole prospect: nothing on either channel; the contact stays
                 dr.reject(db, did, actor=user, reason=note or "rejected by operator")
+            elif action == "sent_by_hand":         # D-114: they emailed it themself, from one of the app's mailboxes
+                from dentrebair.engine.sending import mark_sent_by_hand
+                mark_sent_by_hand(db, did, mailbox_id=uid(mailbox) if mailbox else "", recipient=email, actor=user)
+            elif action == "linkedin_sent_by_hand":   # D-114: they messaged the person on LinkedIn themself
+                from dentrebair.engine.linkedin_send import mark_sent_by_hand as li_by_hand
+                li_by_hand(db, engine_cfg(), str(row["opportunity_id"]), actor=user)
+            elif action == "linkedin_replied_by_hand":
+                from dentrebair.engine.linkedin_send import mark_replied_by_hand
+                mark_replied_by_hand(db, str(row["opportunity_id"]), actor=user)
             elif action == "sent_elsewhere":       # D-066: recording it approves the version on screen
                 dr.approve_seen(db, engine_cfg(), did, part="email", seen=seen, actor=user)
                 mark_sent_elsewhere(db, engine_cfg(), did, actor=user)
             else:
                 raise HTTPException(400, "unknown action")
-        except (dr.DraftError, SendError) as exc:
+        except (dr.DraftError, SendError, ByHandError) as exc:
             raise HTTPException(409, str(exc))
         return back(f"/engine/opportunities/{row['opportunity_id']}")
 
@@ -1385,13 +1417,14 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       due_now=sum(1 for r in rows if r["status"] == "ready" and r["due_at"] <= datetime.now(timezone.utc)))
 
     @app.post("/followups/{fid}/action", dependencies=[Depends(csrf)])
-    def followup_action(fid: str, action: str = Form(...), body: str = Form(""), seen: str = Form(""), user: str = Depends(operator)):
+    def followup_action(fid: str, action: str = Form(...), body: str = Form(""), seen: str = Form(""), subject: str | None = Form(None),
+                        user: str = Depends(operator)):
         from dentrebair.engine import followups as fu
         from dentrebair.engine.sending import EngineSender
         db = runtime().db
         try:
             if action == "send":
-                said = fu.send(db, EngineSender(runtime(), engine_cfg()), fid, body=body, seen=seen, actor=user)
+                said = fu.send(db, EngineSender(runtime(), engine_cfg()), fid, body=body, seen=seen, actor=user, subject=subject)
                 if said.startswith("not sent"):
                     raise fu.FollowupError(said)
                 return back(f"/followups?done={quote(said)}")

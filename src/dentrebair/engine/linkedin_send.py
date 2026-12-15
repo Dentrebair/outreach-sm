@@ -536,3 +536,38 @@ def replied_on_linkedin(db: Database, contact_id: str) -> bool:
     """D-080: the email search starts at once for every contact; it stops only once they replied on LinkedIn."""
     return db.one("SELECT 1 AS x FROM engine_linkedin_outreach WHERE contact_id=%s AND route='linkedin' AND state='replied' LIMIT 1",
                   (contact_id,)) is not None
+
+
+# ---------------------------------------------------------------- D-114: the operator's own LinkedIn message
+class ByHandError(Exception):
+    pass
+
+
+def mark_sent_by_hand(db: Database, cfg: Any, opportunity_id: str, *, actor: str, now: dt.datetime | None = None) -> None:
+    """The operator messaged this person on LinkedIn themself. The app sends nothing more on LinkedIn for them; the
+    email follows the wait chosen on the controls page (as after the app's own first message), unless marked replied."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    row = db.one("SELECT * FROM engine_linkedin_outreach WHERE opportunity_id=%s AND route='linkedin' ORDER BY created_at DESC LIMIT 1",
+                 (opportunity_id,))
+    if row is None:
+        raise ByHandError("this prospect is not on the LinkedIn route")
+    if row["state"] != "planned":
+        raise ByHandError("the app already started LinkedIn for this person")
+    hours = email_wait(db, cfg) or float(cfg.linkedin.send.reply_wait_hours)
+    due = now + dt.timedelta(hours=hours)
+    _set(db, str(row["id"]), state="messaged", sent_by_hand=True, messaged_at=now, reply_due_at=due,
+         waiting_for=f"you messaged them yourself; a reply until {due:%Y-%m-%d %H:%M} UTC; then the email")
+    with db.tx() as c:
+        audit(c, actor, "engine:linkedin_sent_by_hand", "engine_opportunity", opportunity_id,
+              {"contact_id": str(row["contact_id"]), "campaign": row.get("rh_campaign_id")})
+
+
+def mark_replied_by_hand(db: Database, opportunity_id: str, *, actor: str) -> None:
+    """They answered on LinkedIn, where the app cannot see (the operator messaged them themself): no email goes."""
+    row = db.one("SELECT * FROM engine_linkedin_outreach WHERE opportunity_id=%s AND route='linkedin' ORDER BY created_at DESC LIMIT 1",
+                 (opportunity_id,))
+    if row is None or row["state"] not in ("messaged", "emailing", "invited", "accepted"):
+        raise ByHandError("nothing to mark: LinkedIn is not waiting for a reply")
+    _set(db, str(row["id"]), state="replied", replied_at=dt.datetime.now(dt.timezone.utc), waiting_for=None)
+    with db.tx() as c:
+        audit(c, actor, "engine:linkedin_replied_by_hand", "engine_opportunity", opportunity_id, {"contact_id": str(row["contact_id"])})
