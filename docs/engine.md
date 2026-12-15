@@ -815,7 +815,18 @@ page.
 
 - An upload or pasted list goes into the list shown on Ranked opportunities: the newest running uploaded list with a company not yet moved to Contacts.
 - New companies come after the existing ones, in the sheet's order, and wait their turn in the batches of 10.
-- A company already in the list is skipped; the upload banner names it.
+- A company already in the list is updated from the new sheet (D-116); the upload banner names it.
 - The budget grows by the companies added; the upload's per-company budget applies to the list from then on.
 - With no open list (everything moved to Contacts, or the list paused or stopped), the sheet starts a new list.
 - 20 companies a page.
+
+## Uploading the sheet again updates its companies (D-116)
+
+- A company already in the open list takes the new sheet's data: notes, pain points and automations, and its texts. Contacts are added or updated, never removed.
+- Its drafts take the new texts as a new version, part by part:
+  - email: unless it was sent or a send is being confirmed;
+  - LinkedIn note and first message: unless LinkedIn was started (request sent, or sent by hand).
+- A part whose text changed loses its approval, so it waits for your Send again.
+- A pain point given again unchanged keeps its check; a new one is unchecked.
+- A company already moved to Contacts is left as it is.
+- The upload banner lists the companies updated and any part kept because it already went.

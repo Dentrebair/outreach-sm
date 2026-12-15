@@ -657,6 +657,50 @@ def edit(db: Database, cfg: EngineConfig, draft_id: str, *, subject: str, body: 
     return {"version": v, "status": status, "problems": found}
 
 
+def apply_sheet(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str) -> list[str]:
+    """D-116: the sheet was uploaded again with new texts: they replace the draft's, as a new version, for each part
+    that has not gone yet. The email changes unless it was sent (or a send is being confirmed); the note and first
+    message unless LinkedIn was started. A part whose text changed loses its approval. Returns the parts changed."""
+    from dentrebair.engine.sheet import draft_for, fill
+    with db.tx() as c:
+        row = _draft(c, draft_id)
+        if row["status"] in (DraftStatus.REJECTED, DraftStatus.SENT):
+            return []
+        try:
+            _frozen(c, row)
+        except DraftError:
+            return []
+        who = c.execute("SELECT full_name FROM engine_contacts WHERE id=%s", (row["contact_id"],)).fetchone() \
+            if row["contact_id"] else None
+        co = c.execute("SELECT name FROM engine_companies WHERE id=%s", (row["company_id"],)).fetchone()
+        names = (who["full_name"] if who else None, co["name"].split("|")[0].strip())
+        sheet = draft_for(db, str(row["campaign_id"]), str(row["company_id"]), names[0])
+        if sheet is None:
+            return []
+        subject, body = row["subject"], row["body"]
+        if sheet["subject"] and sheet["body"]:
+            subject, body = fill(sheet["subject"], *names), fill(sheet["body"], *names)
+        linkedin = None
+        li = c.execute("SELECT state, inviting_at FROM engine_linkedin_outreach WHERE opportunity_id=%s",
+                       (row["opportunity_id"],)).fetchone()
+        started = bool(li and (li["inviting_at"] or li["state"] not in ("planned",)))
+        if (sheet["linkedin_note"] or sheet["linkedin_message"]) and not started:
+            linkedin = (fill(sheet["linkedin_note"], *names) or row["linkedin_note"],
+                        fill(sheet["linkedin_message"], *names) or row["linkedin_message"])
+        before = (row["subject"], row["body"], row["linkedin_note"], row["linkedin_message"])
+        _new_version(c, row, subject=subject, body=body, recipient=row["recipient"], email_id=row["contact_email_id"],
+                     actor=actor, why="sheet_updated", linkedin=linkedin)
+        after = _draft(c, draft_id)
+        changed = (["email"] if before[:2] != (after["subject"], after["body"]) else []) + \
+            (["linkedin"] if before[2:] != (after["linkedin_note"], after["linkedin_message"]) else [])
+        if changed:
+            c.execute("UPDATE engine_drafts SET sheet_email = sheet_email OR %s, sheet_linkedin = sheet_linkedin OR %s "
+                      "WHERE id=%s", ("email" in changed, "linkedin" in changed, draft_id))
+    with db.tx() as c:
+        _recheck(c, db, cfg, draft_id)
+    return changed
+
+
 def set_recipient(db: Database, cfg: EngineConfig, draft_id: str, *, email: str, actor: str) -> dict:
     """The operator supplies an address they know for the buyer. It is stored as operator-supplied, never as
     verified (AT-41); the recipient is part of the approved hash, so any approval is void."""

@@ -18,7 +18,7 @@
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if upload.filename == 'pasted.csv' %}Added from your pasted text{% else %}Uploaded {{ upload.filename }}{% endif %}{% if r.appended %}, added to this list{% endif %}.</b></p>
 <ul class="points"><li>{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}</li>
-{% if r.already_listed %}<li>Skipped {{ r.already_listed|length }} already in this list: {{ r.already_listed|map(attribute='name')|join(', ')|truncate(160) }}</li>{% endif %}
+{% if r.updated %}<li>Updated {{ r.updated|length }} already in this list with the new sheet: {{ r.updated|map(attribute='name')|join(', ')|truncate(160) }}</li>{% for u in r.updated if u.kept %}<li>{{ u.name }}: {{ u.kept }}</li>{% endfor %}{% endif %}
 {% for line, why in r.rejected %}<li>Row {{ line }}: {{ (why)|prose }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ (w)|prose }}</li>{% endfor %}</ul></div>{% endif %}
 
 {% if board is not none %}

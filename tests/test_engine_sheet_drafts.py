@@ -110,3 +110,61 @@ def test_the_draft_page_says_it_is_the_sheets_text_and_the_list_links_to_it(db, 
     assert "Hi Lina," in page and "Text, claims and verdict checks pass." not in page
     home = client.get(f"/engine?campaign={res.campaign_id}").text
     assert f'href="/engine/opportunities/{opp["id"]}"' in home and "Open drafts" in home and "page-split" not in home
+
+
+# ================================================================ D-116: the sheet uploaded again updates the drafts
+NEW_BODY = "Hi [First name],\n\nA different angle: client onboarding at [Company], done once.\n\nWorth a look?"
+NEW_NOTE = "Hi [First name], I help forwarders onboard clients faster and would like to connect."
+NEW_MESSAGE = "Thanks, [First name]. How long does onboarding a new client take at [Company]?"
+
+
+def upload_again(db, rt, **texts):
+    t = {"subject": "Onboarding at [Company]", "body": NEW_BODY, "note": NEW_NOTE, "message": NEW_MESSAGE, **texts}
+    return uploads.import_upload(db, rt.cfg, filename="list-v2.csv", data=sheet(
+        ["Alpha Fixture", "alpha-fixture.example", "Client onboarding", "Lina Fixture", "Head of Operations",
+         "lina@alpha-fixture.example", t["subject"], t["body"], t["note"], t["message"]], head=HEAD),
+        campaign_name=None, company_usd=None, actor="test", is_mock=True)
+
+
+def test_uploading_the_sheet_again_replaces_the_drafts_texts_and_their_approvals(db, policy):
+    rt, _, res, co, opp = run_sheet(db)
+    d = draft_of(db, opp["id"])
+    db.run("INSERT INTO engine_draft_approvals(draft_id, content_hash, part, approved_by, status) "
+           "VALUES (%s,%s,'linkedin','test','active')", (d["id"], dr.linkedin_hash(d)))
+    again = upload_again(db, rt)
+    assert again.campaign_id == res.campaign_id and again.report["created"] == []
+    (u,) = again.report["updated"]
+    assert (u["name"], sorted(u["changed"]), u["kept"]) == ("Alpha Fixture", ["email", "linkedin"], None)
+    d2 = draft_of(db, opp["id"])
+    assert (d2["subject"], d2["version"]) == ("Onboarding at Alpha Fixture", d["version"] + 1)
+    assert d2["body"] == NEW_BODY.replace("[First name]", "Lina").replace("[Company]", "Alpha Fixture")
+    assert d2["linkedin_note"] == NEW_NOTE.replace("[First name]", "Lina")
+    assert d2["linkedin_message"] == "Thanks, Lina. How long does onboarding a new client take at Alpha Fixture?"
+    assert db.one("SELECT count(*) AS n FROM engine_draft_approvals WHERE draft_id=%s AND status='active'", (d["id"],))["n"] == 0
+    assert [p["text"] for p in uploads.pain_points(db, res.campaign_id, co)] == ["Client onboarding"]
+
+    page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(
+        f"/engine?campaign={res.campaign_id}&uploaded=1").text
+    assert "Uploaded list-v2.csv, added to this list." in page
+    assert "Updated 1 already in this list with the new sheet: Alpha Fixture" in page
+
+
+def test_what_has_already_gone_is_kept_when_the_sheet_is_uploaded_again(db):
+    rt, _, _, co, opp = run_sheet(db)
+    d = draft_of(db, opp["id"])
+    db.run("UPDATE engine_drafts SET status='sent' WHERE id=%s", (d["id"],))
+    again = upload_again(db, rt)
+    (u,) = again.report["updated"]
+    assert u["changed"] == [] and u["kept"] == "email already started, so kept"
+    assert draft_of(db, opp["id"])["subject"] == d["subject"]
+
+
+def test_the_linkedin_texts_are_kept_once_linkedin_started_and_the_email_still_changes(db):
+    rt, _, _, co, opp = run_sheet(db)
+    d = draft_of(db, opp["id"])
+    db.run("INSERT INTO engine_linkedin_outreach(opportunity_id, contact_id, route, state, inviting_at) "
+           "VALUES (%s,%s,'linkedin','invited',now())", (opp["id"], d["contact_id"]))
+    (u,) = upload_again(db, rt).report["updated"]
+    assert (u["changed"], u["kept"]) == (["email"], "LinkedIn already started, so kept")
+    d2 = draft_of(db, opp["id"])
+    assert d2["subject"] == "Onboarding at Alpha Fixture" and d2["linkedin_note"] == d["linkedin_note"]

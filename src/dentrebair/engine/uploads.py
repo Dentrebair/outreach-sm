@@ -524,7 +524,8 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                (per, reserve, per * len(companies), cid))
     start_campaign(db, cid, actor)
     offset = db.one("SELECT COALESCE(max(position), 0) AS n FROM engine_company_notes WHERE campaign_id=%s", (cid,))["n"]
-    report: dict[str, Any] = {"created": [], "duplicate": [], "needs_review": [], "contacts": 0, "already_listed": [],
+    refreshed: list[tuple[str, Company]] = []
+    report: dict[str, Any] = {"created": [], "duplicate": [], "needs_review": [], "contacts": 0, "updated": [],
                               "appended": bool(into), "rejected": [], "warnings": parsed.warnings, "company_usd": str(per)}
     with db.tx() as c:
         uid = str(c.execute("INSERT INTO engine_uploads(campaign_id, filename, rows, report, created_by) VALUES (%s,%s,%s,%s,%s) "
@@ -536,7 +537,7 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
             existing = find_existing(c, place_id=None, domain=co.domain) if co.domain else _same_name(c, co)
             if existing and c.execute("SELECT 1 FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",
                                       (cid, existing["id"])).fetchone():
-                report["already_listed"].append({"line": co.line, "name": co.name})   # D-115: already in this list
+                refreshed.append((str(existing["id"]), co))          # D-116: already in this list: its data is replaced
                 continue
             if existing:
                 company_id, outcome = str(existing["id"]), "duplicate"
@@ -552,26 +553,14 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                       "challenge_date, position, extra) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                       (cid, company_id, uid, co.challenge, co.challenge_url, co.challenge_date, position,
                        J({h: "; ".join(vals)[:1500] for h, vals in co.extra.items()})))
-            for seq, p in enumerate(co.pain_points, start=1):
-                checked = p.kind == "pain_point" and p.url
-                c.execute("INSERT INTO engine_pain_points(campaign_id, company_id, upload_id, seq, line, text, evidence_type, url, "
-                          "quote, said_on, angle, kind, status, checked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                          (cid, company_id, uid, seq, p.line, p.text, p.evidence_type, p.url, p.quote, p.said_on, p.angle,
-                           p.kind, "unchecked" if checked else "no_link", None if checked else dt.datetime.now(dt.timezone.utc)))
-            for seq, d in enumerate(co.drafts, start=1):
-                t = d.texts
-                c.execute("INSERT INTO engine_sheet_drafts(campaign_id, company_id, upload_id, seq, line, contact_key, subject, body, "
-                          "linkedin_note, linkedin_message) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                          (cid, company_id, uid, seq, d.line, d.contact_key, (t.get("email_subject") or "")[:200] or None,
-                           (t.get("email_body") or "")[:5000] or None, (t.get("li_note") or "")[:1000] or None,
-                           (t.get("li_message") or "")[:3000] or None))
-            for pos, ct in enumerate(co.contacts, start=1):
-                _store_contact(c, company_id, uid, pos, ct, is_mock)
+            _sheet_rows(c, cid, company_id, uid, co, is_mock)
             report["contacts"] += len(co.contacts)
             audit(c, actor, "engine:company_uploaded", "engine_company", company_id,
                   {"campaign_id": cid, "upload_id": uid, "outcome": outcome, "contacts": len(co.contacts),
                    "challenge": bool(co.challenge), "pain_points": len(co.pain_points), "sheet_drafts": len(co.drafts), "extra_columns": sorted(co.extra)})
         report[outcome].append({"line": co.line, "name": co.name, "domain": co.domain, "company_id": company_id})
+    for company_id, co in refreshed:
+        report["updated"].append(_refresh(db, cfg, cid, company_id, uid, co, actor, is_mock))
     if into:
         added = len(report["created"]) + len(report["duplicate"])
         db.run("UPDATE engine_research_campaigns SET budget_usd=budget_usd + %s WHERE id=%s", (per * added, cid))
@@ -579,6 +568,67 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
     report["rejected"] = sorted(rejected)
     db.run("UPDATE engine_uploads SET report=%s WHERE id=%s", (J(report), uid))
     return UploadResult(cid, uid, report)
+
+
+def _sheet_rows(c, cid: str, company_id: str, uid: str, co: Company, is_mock: bool) -> None:
+    """The company's pain points, the sheet's texts and its contacts, as this upload gives them."""
+    for seq, p in enumerate(co.pain_points, start=1):
+        checked = p.kind == "pain_point" and p.url
+        c.execute("INSERT INTO engine_pain_points(campaign_id, company_id, upload_id, seq, line, text, evidence_type, url, "
+                  "quote, said_on, angle, kind, status, checked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                  (cid, company_id, uid, seq, p.line, p.text, p.evidence_type, p.url, p.quote, p.said_on, p.angle,
+                   p.kind, "unchecked" if checked else "no_link", None if checked else dt.datetime.now(dt.timezone.utc)))
+    for seq, d in enumerate(co.drafts, start=1):
+        t = d.texts
+        c.execute("INSERT INTO engine_sheet_drafts(campaign_id, company_id, upload_id, seq, line, contact_key, subject, body, "
+                  "linkedin_note, linkedin_message) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                  (cid, company_id, uid, seq, d.line, d.contact_key, (t.get("email_subject") or "")[:200] or None,
+                   (t.get("email_body") or "")[:5000] or None, (t.get("li_note") or "")[:1000] or None,
+                   (t.get("li_message") or "")[:3000] or None))
+    for pos, ct in enumerate(co.contacts, start=1):
+        _store_contact(c, company_id, uid, pos, ct, is_mock)
+
+
+def _refresh(db: Database, cfg: EngineConfig, cid: str, company_id: str, uid: str, co: Company, actor: str,
+             is_mock: bool) -> dict:
+    """D-116: a company already in the list, uploaded again: the sheet's data replaces what the last upload gave
+    (notes, pain points, its texts; contacts are added or updated, never removed), and its drafts take the new texts
+    for each part not yet sent. A company already moved to Contacts is left as it is."""
+    from dentrebair.engine.drafts import apply_sheet
+    out: dict[str, Any] = {"line": co.line, "name": co.name, "company_id": company_id, "changed": [], "kept": None}
+    if db.one("SELECT moved_at FROM engine_campaign_companies WHERE campaign_id=%s AND company_id=%s",
+              (cid, company_id))["moved_at"]:
+        out["kept"] = "in Contacts"
+        return out
+    with db.tx() as c:
+        old = {(r["text"], r["url"], r["quote"]): r for r in c.execute(
+            "SELECT text, url, quote, status, checked_at FROM engine_pain_points WHERE campaign_id=%s AND company_id=%s",
+            (cid, company_id)).fetchall()}
+        c.execute("DELETE FROM engine_pain_points WHERE campaign_id=%s AND company_id=%s", (cid, company_id))
+        c.execute("DELETE FROM engine_sheet_drafts WHERE campaign_id=%s AND company_id=%s", (cid, company_id))
+        c.execute("UPDATE engine_company_notes SET upload_id=%s, challenge=%s, challenge_url=%s, challenge_date=%s, extra=%s "
+                  "WHERE campaign_id=%s AND company_id=%s",
+                  (uid, co.challenge, co.challenge_url, co.challenge_date,
+                   J({h: "; ".join(vals)[:1500] for h, vals in co.extra.items()}), cid, company_id))
+        _sheet_rows(c, cid, company_id, uid, co, is_mock)
+        for (text, url, quote), r in old.items():           # a pain point given again keeps its check
+            c.execute("UPDATE engine_pain_points SET status=%s, checked_at=%s WHERE campaign_id=%s AND company_id=%s "
+                      "AND text=%s AND url IS NOT DISTINCT FROM %s AND quote IS NOT DISTINCT FROM %s",
+                      (r["status"], r["checked_at"], cid, company_id, text, url, quote))
+        audit(c, actor, "engine:company_reuploaded", "engine_company", company_id,
+              {"campaign_id": cid, "upload_id": uid, "pain_points": len(co.pain_points), "sheet_drafts": len(co.drafts),
+               "contacts": len(co.contacts)})
+    sent = []
+    for d in db.all("SELECT id, status FROM engine_drafts WHERE campaign_id=%s AND company_id=%s", (cid, company_id)):
+        out["changed"] += apply_sheet(db, cfg, str(d["id"]), actor=actor)
+        if d["status"] == "sent":
+            sent.append("email")
+    if db.one("SELECT 1 AS x FROM engine_linkedin_outreach l JOIN engine_opportunities o ON o.id=l.opportunity_id "
+              "WHERE o.company_id=%s AND o.campaign_id=%s AND (l.inviting_at IS NOT NULL OR l.state<>'planned')",
+              (company_id, cid)):
+        sent.append("LinkedIn")
+    out["kept"] = " and ".join(sent) + " already started, so kept" if sent else None
+    return out
 
 
 def open_list(db: Database, exclude: str | None = None) -> str | None:

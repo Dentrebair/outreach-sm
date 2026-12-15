@@ -722,7 +722,7 @@ def test_a_new_sheet_joins_the_open_list_after_its_unfinished_companies(db, poli
                                              "Co09 Fixture,co09-fixture.example,AE,,,,,,,,,"), usd=Decimal("0.40"))
     assert again.campaign_id == first.campaign_id and again.report["appended"] is True
     assert [c["name"] for c in again.report["created"]] == ["Co09 Fixture"]
-    assert again.report["already_listed"] == [{"line": 2, "name": "Co02 Fixture"}]          # already in this list: skipped
+    assert [u["name"] for u in again.report["updated"]] == ["Co02 Fixture"]                 # already in this list: updated
     order = [r["name"] for r in db.all("SELECT co.name FROM engine_company_notes n JOIN engine_companies co ON co.id=n.company_id "
                                        "WHERE n.campaign_id=%s ORDER BY n.position", (first.campaign_id,))]
     assert order == ["Co01 Fixture", "Co02 Fixture", "Co03 Fixture", "Co09 Fixture"]        # appended after the others
@@ -732,7 +732,7 @@ def test_a_new_sheet_joins_the_open_list_after_its_unfinished_companies(db, poli
 
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={first.campaign_id}&uploaded=1").text
-    assert "Uploaded list.csv, added to this list." in page and "Skipped 1 already in this list: Co02 Fixture" in page
+    assert "Uploaded list.csv, added to this list." in page and "Updated 1 already in this list with the new sheet: Co02 Fixture" in page
     assert "Other lists" not in page and "Co09 Fixture" in page and "Co01 Fixture" in page
 
 
