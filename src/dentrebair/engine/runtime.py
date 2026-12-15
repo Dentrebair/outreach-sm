@@ -19,6 +19,8 @@ from dentrebair.engine.drafts import make_handlers as draft_handlers
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.gateway import ProviderGateway
 from dentrebair.engine.images import ImageDeps, queue_image
+from dentrebair.engine.followups import FollowupDeps
+from dentrebair.engine.followups import make_handlers as followup_handlers
 from dentrebair.engine.images import make_handlers as image_handlers
 from dentrebair.engine.linkedin_texts import LinkedInTextDeps
 from dentrebair.engine.linkedin_texts import make_handlers as linkedin_text_handlers
@@ -186,6 +188,7 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                                            on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True))
                                            if image and cfg.outreach.images.default_included else None)),
                 **linkedin_text_handlers(LinkedInTextDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today)),
+                **followup_handlers(FollowupDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today)),
                 **image_handlers(ImageDeps(llm=llm, budget=budget, cfg=cfg, generate=image, logo=logo_config(p), usage=usage))}
     names = {"model": [type(llm).__name__] if llm else [], "email": [type(email).__name__] if email else [],
              "image": ["openrouter_image"] if image else [],

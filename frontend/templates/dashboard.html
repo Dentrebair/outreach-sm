@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Dashboard{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Dashboard</h1>
+<p class="page-sub">{% if dry %}Live sending is off: dry runs shown.{% else %}Everyone you contacted, best reply first.{% endif %}</p></div>
+<nav class="dash-periods" aria-label="Period">{% for k, name in [('7', '7 days'), ('30', '30 days'), ('all', 'All')] %}<a href="/dashboard?period={{ k }}"{% if period == k %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
+</header>
+<div class="tiles">
+  <div class="tile"><span class="tile-label">{{ icon('mail') }}Emails sent</span><span class="tile-value">{{ t.emails }}</span></div>
+  <div class="tile"><span class="tile-label">{{ icon('send') }}Follow-ups sent</span><span class="tile-value">{{ t.followups }}</span></div>
+  <div class="tile"><span class="tile-label">{{ icon('linkedin') }}LinkedIn requests</span><span class="tile-value">{{ t.li_requests }}<span class="muted"> / {{ t.li_accepted }} accepted</span></span></div>
+  <div class="tile"><span class="tile-label">{{ icon('person') }}Replies</span><span class="tile-value">{{ t.replies }}<span class="muted"> / {{ t.reply_rate }}%</span></span></div>
+  <div class="tile"><span class="tile-label">{{ icon('approve') }}Interested</span><span class="tile-value">{{ t.interested }}<span class="muted"> / {{ t.meetings }} meeting{{ '' if t.meetings == 1 else 's' }}</span></span></div>
+  <div class="tile"><span class="tile-label">{{ icon('stop') }}Bounced / opted out</span><span class="tile-value">{{ t.bounces }}<span class="muted"> / {{ t.opt_outs }}</span></span></div>
+</div>
+<div class="table-scroll dash-table"><table><thead><tr><th>Reply</th><th>Company</th><th>Person</th><th>Email</th><th>Follow-ups</th><th>LinkedIn</th><th>Last</th></tr></thead><tbody>
+{% for p in people %}<tr>
+  <td>{{ stage(p.tone, p.reply_label, p.summary) }}{% if p.summary %}<span class="sub">{{ p.summary|truncate(90) }}</span>{% endif %}</td>
+  <td><a href="/engine/opportunities/{{ p.opportunity_id }}">{{ (p.company or '').split('|')[0] }}</a></td>
+  <td>{{ p.full_name or '' }}{% if p.role %}<span class="sub">{{ p.role }}</span>{% endif %}</td>
+  <td class="nowrap">{{ (p.emailed_at|when) if p.emailed_at else '' }}</td>
+  <td>{{ p.followups or '' }}</td>
+  <td class="nowrap">{{ li_label.get(p.li_state, '') }}</td>
+  <td class="nowrap">{{ ((p.replied_at or p.last_email_at or p.first_at)|when) if (p.replied_at or p.last_email_at or p.first_at) else '' }}</td>
+</tr>{% else %}<tr><td colspan="7" class="empty">Nobody contacted in this period.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

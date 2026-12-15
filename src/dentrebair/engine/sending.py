@@ -486,9 +486,10 @@ class EngineSender:
                     c.execute("UPDATE outbox SET status='FAILED', last_error=%s, updated_at=now() WHERE id=%s",
                               (f"retryable: not found in the Sent folder {grace} min after the attempt", outbox_id))
                     release(c, ob)
-                    cur = c.execute("SELECT * FROM engine_drafts WHERE id=%s", (did,)).fetchone()
-                    c.execute("UPDATE engine_draft_approvals SET status='active' WHERE draft_id=%s AND part='email' "
-                              "AND status='consumed' AND content_hash=%s", (did, dr.email_hash(cur)))
+                    if ob.get("engine_followup_step") is None:    # D-112: a follow-up has no approval of its own to reopen
+                        cur = c.execute("SELECT * FROM engine_drafts WHERE id=%s", (did,)).fetchone()
+                        c.execute("UPDATE engine_draft_approvals SET status='active' WHERE draft_id=%s AND part='email' "
+                                  "AND status='consumed' AND content_hash=%s", (did, dr.email_hash(cur)))
                     audit(c, actor, "engine:reconcile_not_found", "outbox", outbox_id, {})
                 return "FAILED"
         return ob["status"]

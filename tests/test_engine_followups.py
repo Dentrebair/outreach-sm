@@ -1,0 +1,223 @@
+"""D-112: email follow-ups written by the AI from the operator's prompts, sent on the operator's Send. Companies,
+people and addresses are synthetic fixtures; the mailbox is `FakeTransport`, which sends nothing anywhere, and the AI
+is the `ScriptedGateway`."""
+from __future__ import annotations
+
+import datetime as dt
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dentrebair.api.app import create_app
+from dentrebair.engine import followups as fu
+from dentrebair.execution.monitor import MailboxMonitor
+from dentrebair.execution.service import ExecutionService
+from tests.test_engine_outreach import drafted, opp_row, outreach  # noqa: F401
+from tests.test_engine_playbooks import work
+from tests.test_engine_research import make  # noqa: F401
+from tests.test_engine_sending import RECIPIENT, SUBJECT, build, inbound, outbox, send
+
+NOW = dt.datetime.now(dt.timezone.utc)
+DAYS = [3, 4, None, None]
+PROMPTS = ["A gentle nudge (FIXTURE).", "If they accepted on LinkedIn, say so (FIXTURE).", "", ""]
+TEXT = "Hi Sara,\n\nBringing this back up in case it slipped by (FIXTURE).\n\nWorth a short look?"
+
+
+def wrote(body=TEXT, echo=None):
+    def fn(user):
+        did = re.search(r"^draft_id: (\S+)$", user, re.M).group(1)
+        return {"draft_id": echo or did, "body": body}
+    return fn
+
+
+@pytest.fixture
+def w(db, policy, drafted):
+    w = build(db, policy, drafted)
+    assert send(w).status == "SENT"
+    ExecutionService(w.rt).reconcile_pending()            # learns the first email's place in the Sent folder
+    w.x.llm.responses["engine_followup"] = wrote()
+    return w
+
+
+def turn_on(db, days=DAYS, prompts=PROMPTS, at=None):
+    fu.save(db, days, prompts, [True] * 4, "Be brief (FIXTURE).", actor="operator")
+    if at is not None:
+        db.run("UPDATE system_controls SET value = value || jsonb_build_object('started_at', %s::text) WHERE key=%s",
+               (at.isoformat(), fu.KEY))
+
+
+def write_all(w):
+    while work(w.db, w.x.rt, kinds=[fu.KIND]) is not None:
+        pass
+
+
+def rows(db, did):
+    return db.all("SELECT * FROM engine_followups WHERE draft_id=%s ORDER BY step", (did,))
+
+
+def sent_followups(db, did):
+    return [o for o in outbox(db, did) if o["engine_followup_step"] is not None]
+
+
+def send_row(w, row, body=None):
+    return fu.send(w.db, w.s, str(row["id"]), body=row["body"] if body is None else body, seen=fu.body_hash(row["body"]), actor="operator")
+
+
+def test_nothing_is_written_until_the_operator_saves_the_sequence(w):
+    assert fu.queue_due(w.db, w.s, NOW + dt.timedelta(days=30)).get("off")
+    assert rows(w.db, w.x.did) == []
+
+
+def test_the_ai_writes_a_follow_up_just_before_it_is_due_and_it_goes_only_on_send(w):
+    sent_at = outbox(w.db, w.x.did)[0]["accepted_at"]
+    turn_on(w.db, at=sent_at - dt.timedelta(hours=1))      # on before the email went
+    assert fu.queue_due(w.db, w.s, sent_at + dt.timedelta(days=3, minutes=-6))["queued"] == 0    # more than 5 minutes early
+    assert fu.queue_due(w.db, w.s, sent_at + dt.timedelta(days=3, minutes=-4))["queued"] == 1    # 5 minutes before day 3
+    assert fu.queue_due(w.db, w.s, sent_at + dt.timedelta(days=3, minutes=-2))["queued"] == 0    # never twice
+    write_all(w)
+    [row] = rows(w.db, w.x.did)
+    assert (row["status"], row["step"], row["body"]) == ("ready", 1, TEXT)
+    call = w.x.llm.calls[-1]
+    assert call["worker"] == "engine_followup" and "A gentle nudge (FIXTURE)." in call["user"] and "Be brief (FIXTURE)." in call["user"]
+    assert "First email, subject: " in call["user"]
+    assert sent_followups(w.db, w.x.did) == []                                                   # nothing went on its own
+    assert send_row(w, row) == "sent"
+    [ob] = sent_followups(w.db, w.x.did)
+    assert ob["engine_followup_step"] == 1 and ob["status"] == "ACCEPTED"
+    payload = w.t.calls[-1][1]
+    assert payload["subject"] == f"Re: {SUBJECT}" and "slipped by (FIXTURE)" in payload["text"]
+    assert payload["in_reply_to"]["folder"] == "INBOX.Sent" and w.t.calls[-1][0] == w.t.calls[0][0]     # same thread, same mailbox
+    assert rows(w.db, w.x.did)[0]["status"] == "sent"
+    with pytest.raises(fu.FollowupError, match="already sent"):
+        send_row(w, row)
+    second_due = ob["accepted_at"] + dt.timedelta(days=4)
+    assert fu.queue_due(w.db, w.s, second_due - dt.timedelta(minutes=4))["queued"] == 1         # 4 days after follow-up 1
+    write_all(w)
+    assert "Follow-up 1 already sent: " in w.x.llm.calls[-1]["user"] and "If they accepted on LinkedIn" in w.x.llm.calls[-1]["user"]
+    assert fu.queue_due(w.db, w.s, second_due + dt.timedelta(days=30))["queued"] == 0              # 3 and 4 are off
+
+
+def test_the_operators_edit_is_what_goes(w):
+    turn_on(w.db, at=NOW + dt.timedelta(hours=1))           # emails sent earlier get follow-up 1 at once
+    assert fu.queue_due(w.db, w.s, NOW + dt.timedelta(hours=1, minutes=1))["queued"] == 1
+    write_all(w)
+    [row] = rows(w.db, w.x.did)
+    assert send_row(w, row, body="Hi Sara,\n\nA shorter nudge of mine (FIXTURE).") == "sent"
+    assert "A shorter nudge of mine" in w.t.calls[-1][1]["text"] and rows(w.db, w.x.did)[0]["edited"]
+
+
+def test_a_text_rewritten_after_the_page_was_opened_is_not_sent_unseen(w):
+    turn_on(w.db, at=NOW + dt.timedelta(hours=1))
+    fu.queue_due(w.db, w.s, NOW + dt.timedelta(hours=2))
+    write_all(w)
+    [row] = rows(w.db, w.x.did)
+    with pytest.raises(fu.FollowupError, match="changed since you opened"):
+        fu.send(w.db, w.s, str(row["id"]), body=row["body"], seen="stale", actor="operator")
+    assert sent_followups(w.db, w.x.did) == []
+
+
+def test_ai_texts_that_break_a_rule_are_not_stored(w):
+    w.x.llm.responses["engine_followup"] = wrote(body="Hi Sara, we saved clients 40% (FIXTURE). See https://example.test")
+    turn_on(w.db, at=NOW + dt.timedelta(hours=1))
+    fu.queue_due(w.db, w.s, NOW + dt.timedelta(hours=2))
+    write_all(w)
+    [row] = rows(w.db, w.x.did)
+    assert row["status"] == "failed" and row["body"] is None
+    assert fu.text_problems("Hi, we saved 40% (FIXTURE).", "no numbers here") == ["the number 40% is not in the first email or the sheet"]
+    assert fu.text_problems("Hi {first_name}", "") == ["it contains { or }: a fill-in was left in"]
+
+
+def test_a_reply_stops_the_sequence_and_skips_the_written_one(w):
+    turn_on(w.db, at=NOW + dt.timedelta(hours=1))
+    fu.queue_due(w.db, w.s, NOW + dt.timedelta(hours=2))
+    write_all(w)
+    msgid = outbox(w.db, w.x.did)[0]["provider_message_id"]
+    w.t.inbox.append(inbound(800, RECIPIENT, in_reply_to=msgid))
+    w.t.texts[800] = "Thanks, let's talk next week."
+    MailboxMonitor(w.rt).poll()
+    [row] = rows(w.db, w.x.did)
+    with pytest.raises(fu.FollowupError, match="not sent: they replied"):
+        send_row(w, row)
+    assert rows(w.db, w.x.did)[0]["status"] == "skipped" and sent_followups(w.db, w.x.did) == []
+
+
+def test_an_opt_out_stops_it_too(w):
+    turn_on(w.db)
+    w.t.inbox.append(inbound(801, RECIPIENT))
+    w.t.texts[801] = "Please unsubscribe me."
+    MailboxMonitor(w.rt).poll()
+    draft = w.db.one("SELECT * FROM engine_drafts WHERE id=%s", (w.x.did,))
+    assert fu.plan(w.db, draft, fu.settings(w.db), False)["stopped"] == "they opted out"
+
+
+def test_the_settings_are_checked_when_saved(db):
+    with pytest.raises(fu.FollowupError, match="follow-up 1: write its prompt"):
+        fu.save(db, [3, None, None, None], ["", "", "", ""], [False] * 4, "", actor="operator")
+    with pytest.raises(fu.FollowupError, match="pick a day"):
+        fu.save(db, [9, None, None, None], ["Hi", "", "", ""], [True] * 4, "", actor="operator")
+    fu.save(db, [3, None, 5, 6], ["", "", "x", "y"], [True] * 4, "Shared rules (FIXTURE).", actor="operator")   # shared rules suffice
+    conf = fu.settings(db)
+    assert [s.days for s in conf["steps"]] == [3, None, None, None]      # Off ends the sequence
+    assert fu.instructions(conf, 1) == "Rules for every follow-up: Shared rules (FIXTURE)."
+
+
+def test_resaving_keeps_the_start(db):
+    turn_on(db)
+    start = fu.settings(db)["started_at"]
+    turn_on(db)
+    assert fu.settings(db)["started_at"] == start
+
+
+def test_the_controls_page_saves_the_days_and_prompts(db, policy, drafted):
+    w = build(db, policy, drafted)
+    client = TestClient(create_app(w.rt))
+    page = client.get("/mailboxes")
+    assert 'id="followups"' in page.text and 'name="prompt4"' in page.text and 'name="shared"' in page.text
+    csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    r = client.post("/followups/settings", data={"csrf": csrf, "day1": "2", "day2": "5", "day3": "off", "day4": "off",
+                                                 "prompt1": "One (FIXTURE).", "prompt2": "Two (FIXTURE).", "prompt3": "", "prompt4": "",
+                                                 "shared1": "on", "shared": "Rules (FIXTURE)."}, follow_redirects=False)
+    assert r.status_code == 303
+    conf = fu.settings(db)
+    assert conf["active"] and [s.days for s in conf["steps"]] == [2, 5, None, None]
+    assert [s.shared for s in conf["steps"]][:2] == [True, False] and conf["shared"] == "Rules (FIXTURE)."
+    assert "Follow-ups run for every sent email" in client.get("/mailboxes?saved=followups").text
+
+
+def test_the_follow_ups_page_sends_skips_and_rewrites(w):
+    turn_on(w.db, at=dt.datetime.now(dt.timezone.utc))          # after the email went: follow-up 1 is due now
+    fu.queue_due(w.db, w.s)
+    write_all(w)
+    client = TestClient(create_app(w.rt))
+    page = client.get("/followups").text
+    assert "slipped by (FIXTURE)" in page and "Send all due (1)" in page and 'aria-label="1 ready to send"' in page
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    [row] = rows(w.db, w.x.did)
+    r = client.post(f"/followups/{row['id']}/action", data={"csrf": csrf, "action": "regenerate"}, follow_redirects=False)
+    assert r.status_code == 303 and rows(w.db, w.x.did)[0]["status"] == "writing"
+    write_all(w)
+    r = client.post("/followups/send-all", data={"csrf": csrf, "fid": str(row["id"]), f"seen_{row['id']}": fu.body_hash(TEXT)},
+                    follow_redirects=False)
+    assert r.status_code == 303 and "1%20sent" in r.headers["location"]
+    assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
+
+
+def test_skip_stops_one_follow_up(w):
+    turn_on(w.db, at=dt.datetime.now(dt.timezone.utc))          # after the email went: follow-up 1 is due now
+    fu.queue_due(w.db, w.s)
+    write_all(w)
+    [row] = rows(w.db, w.x.did)
+    fu.skip(w.db, str(row["id"]), actor="operator")
+    with pytest.raises(fu.FollowupError, match="not written yet"):
+        send_row(w, row)
+
+
+def test_first_name_falls_back_politely():
+    assert fu.first_name("Sara Fixture") == "Sara" and fu.first_name(None) == "there"
+
+
+def test_the_draft_page_shows_where_the_follow_ups_stand(w):
+    turn_on(w.db, at=NOW - dt.timedelta(minutes=1))
+    page = TestClient(create_app(w.rt)).get(f"/engine/opportunities/{w.x.oid}").text
+    assert "Follow-ups" in page and "Follow-up 1" in page and 'href="/followups"' in page

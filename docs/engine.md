@@ -762,6 +762,14 @@ failed with Try again), or the best opportunity's score below `research.enrichme
 button (`/engine/opportunities/{id}/verify-anyway`, a reason required) that records the operator exception and routes the
 company again.
 
+## Email follow-ups (D-112)
+
+- Settings: Mailboxes & controls, Email follow-ups. Per follow-up: a day (2 to 7 after the previous email, or Off) and a prompt. One shared prompt, added where ticked. Stored in `system_controls` key `email_followups`.
+- Writing: the worker step `_followups` calls `followups.queue_due` every run. A follow-up due within five minutes gets a `followup_text` task (`prompts/engine_followup.md`, worker `engine_followup`). Rows live in `engine_followups` (writing, ready, sent, skipped, failed).
+- Sending: the Follow-ups page (`/followups`). Send or Send all due; Regenerate rewrites; Skip drops one. Each send is an outbox row with `engine_followup_step` 1 to 4, a reply in the first email's thread.
+- Stops on: a reply, bounce or opt-out on any email of the draft, suppression, a LinkedIn reply, or the opportunity leaving `sent`.
+- Limit: a paused or stopped list writes no follow-ups (its budget refuses spending).
+
 ## Operator pages
 
 Shared display helpers live in `api/presentable.py` (filters `when`, `day`, `pb_title`, `pb_objective`, `scenarios`,

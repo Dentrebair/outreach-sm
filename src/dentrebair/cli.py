@@ -257,7 +257,8 @@ class EngineLoop:
         minutes = EngineConfig.load(get_policy()).linkedin.send.poll_minutes
         if now - self.last_linkedin >= minutes * 60:
             self.last_linkedin = now
-            step = {"checks": ecli._linkedin_checks(self.db), "lookups": ecli._lookups(self.db), "outreach": ecli._outreach(self.db)}
+            step = {"checks": ecli._linkedin_checks(self.db), "lookups": ecli._lookups(self.db), "outreach": ecli._outreach(self.db),
+                    "followups": ecli._followups(self.db)}
             out.append("linkedin " + json.dumps(step, default=str))
         return out
 

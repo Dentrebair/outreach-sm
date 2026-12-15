@@ -655,3 +655,29 @@ details.how > ul { margin-top: var(--space-xs); }
 .sheet-flag b { color: var(--color-ink-2); font-weight: 600; }
 .sheet-flag.warn { padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card); background: var(--color-warn-wash); color: var(--color-ink); }
 .sheet-flag .points { margin-top: var(--space-2xs); }
+
+/* D-112: email follow-ups on Mailboxes & controls */
+.followups { margin-block: var(--space-xl); max-width: 48rem; }
+.fu-form { display: grid; gap: var(--space-md); }
+.fu-step { display: grid; gap: var(--space-xs); margin: 0; padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); }
+.fu-step legend { padding-inline: var(--space-2xs); font-weight: 600; }
+.fu-day { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.fu-day select { width: auto; min-width: 5rem; }
+.fu-text { display: grid; gap: var(--space-2xs); }
+.fu-text textarea { width: 100%; }
+.fu-label { font-weight: 600; }
+.fu-check { display: flex; align-items: center; gap: var(--space-xs); }
+.fu-list { display: grid; gap: var(--space-md); max-width: 52rem; }
+.fu-card { display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); background: var(--color-cotton); }
+.fu-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
+.fu-head h2 { margin: 0; font-size: var(--text-md); }
+.fu-card textarea { width: 100%; }
+.fu-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+
+/* D-113 dashboard */
+.dash-periods { display: flex; gap: var(--space-xs); align-items: center; }
+.dash-periods a { padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: var(--radius-input); color: var(--color-ink); text-decoration: none; }
+.dash-periods a[aria-current="page"] { background: var(--color-ink); color: var(--color-paper); border-color: var(--color-ink); }
+.dash-periods a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.dash-table { margin-top: var(--space-lg); }
+.dash-table .sub { display: block; }

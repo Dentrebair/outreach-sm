@@ -1,0 +1,31 @@
+{% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Follow-ups{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Follow-ups</h1>
+<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Off. <a href="/mailboxes#followups">Set the days and prompts</a>.{% endif %}</p></div>
+{% if due_now %}<form method="post" action="/followups/send-all"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% for r in rows if r.status == 'ready' and r.due_at <= now %}<input type="hidden" name="fid" value="{{ r.id }}"><input type="hidden" name="seen_{{ r.id }}" value="{{ r.seen }}">{% endfor %}
+<button>{{ icon('send') }} Send all due ({{ due_now }})</button></form>{% endif %}
+</header>
+{% if done %}<div class="banner good" role="status">{{ {'skipped': 'Skipped.', 'rewriting': 'Rewriting. Ready in a minute or two.'}.get(done, done|first_upper) }}</div>{% endif %}
+<div class="fu-list">
+{% for r in rows %}<article class="fu-card" aria-labelledby="fu-{{ r.id }}">
+  <div class="fu-head"><h2 id="fu-{{ r.id }}">{{ (r.company or '').split('|')[0] }}</h2>
+    <span class="muted">{{ r.full_name or r.recipient }}{% if r.role %}, {{ r.role }}{% endif %}</span>
+    {% if r.status == 'writing' %}{{ stage('working', 'Follow-up ' ~ r.step ~ ': writing') }}
+    {% elif r.status == 'failed' %}{{ stage('stopped', 'Follow-up ' ~ r.step ~ ': not written', (r.error or '')|prose) }}
+    {% else %}{{ stage('waiting' if r.due_at <= now else 'queued', 'Follow-up ' ~ r.step) }}{% endif %}
+    <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></div>
+  <p class="muted">Re: {{ r.subject }}</p>
+  {% if r.status == 'failed' %}<p class="callout bad">{{ (r.error or 'The AI could not write it.')|prose }}</p>{% endif %}
+  {% if r.status == 'ready' %}
+  <form method="post" action="/followups/{{ r.id }}/action" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ r.seen }}">
+    <label><span class="visually-hidden">Follow-up text</span><textarea name="body" rows="7">{{ r.body }}</textarea></label>
+    <div class="fu-row"><button name="action" value="send">{{ icon('send') }} Send</button><span class="muted">{{ icon('words') }}{{ r.words }} words</span></div>
+  </form>{% endif %}
+  {% if r.status != 'writing' %}<div class="fu-row">
+    <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="regenerate" class="icon-btn" aria-label="Rewrite follow-up {{ r.step }}" title="Rewrite with the AI">{{ icon('regenerate') }}</button></form>
+    <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="skip" class="icon-btn" aria-label="Skip follow-up {{ r.step }}" title="Skip this follow-up">{{ icon('reject') }}</button></form>
+    <a href="/engine/opportunities/{{ r.opportunity_id }}" class="muted">First email</a></div>{% endif %}
+</article>{% else %}<p class="empty">Nothing to send. Follow-ups appear here when they're due.</p>{% endfor %}
+</div>
+{% endblock %}

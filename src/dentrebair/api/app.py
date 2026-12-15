@@ -45,6 +45,7 @@ from dentrebair.api import auth as login
 from dentrebair.api.background import CampaignRunner, start_preview
 from dentrebair.engine import board, uploads
 from dentrebair.engine.plain_errors import plain
+from dentrebair.engine.followups import DAY_CHOICES as FOLLOWUP_DAYS, settings as followup_settings
 from dentrebair.engine.uploads import batches, is_upload_campaign
 from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.persistence.excel import workbook_bytes
@@ -197,7 +198,8 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
         ctx.update(request=request, csrf=token, now=datetime.now(timezone.utc),
                    phoenix=r.settings.phoenix_ui_url if phoenix_up(r.settings.phoenix_ui_url) else None,
                    emergency=r.repo.emergency_stopped(), live=r.settings.live_sending_enabled, env_mode=r.settings.outreach_mode.value,
-                   usage_alerts=open_alerts(r.db), login_on=login_conf()["on"])
+                   usage_alerts=open_alerts(r.db), login_on=login_conf()["on"],
+                   followups_ready=r.db.one("SELECT count(*) AS n FROM engine_followups WHERE status='ready'")["n"])
         resp = templates.TemplateResponse(request, name, ctx)
         resp.set_cookie("csrf", token, httponly=True, samesite="strict", secure=is_https(request))
         if flash:
@@ -919,6 +921,11 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
             from dentrebair.engine.linkedin_send import email_wait
             from dentrebair.engine.sending import EngineSender
             from dentrebair.policies.jurisdiction import rule_for
+            if draft["status"] == "sent":                    # D-112: where its follow-ups stand
+                from dentrebair.engine.followups import plan
+                fu_conf = followup_settings(db)
+                ctx.update(followup=plan(db, {**draft, "opportunity_id": oid}, fu_conf, EngineSender(runtime(), engine_cfg()).is_dry_run()),
+                           followup_conf=fu_conf)
             editing = request.query_params.get("edit")      # D-066: one part's texts open for editing in place
             ctx.update(editing=editing if editing in ("email", "linkedin") and live else None,
                        email_waits=email_waits_for_linkedin(db, oid), email_wait=email_wait(db, engine_cfg()), dry_run=EngineSender(runtime(), engine_cfg()).is_dry_run(),
@@ -1339,7 +1346,91 @@ def create_app(rt: Runtime | None = None) -> FastAPI:
                       global_live=sum(live.values()),
                       auto=r.repo.get_control("auto_send_activation"),
                       email_wait=email_wait(r.db, engine_cfg()), email_wait_choices=EMAIL_WAIT_CHOICES,
+                      followups=followup_settings(r.db), followup_days=FOLLOWUP_DAYS, saved=request.query_params.get("saved"),
                       suppressions=r.db.all("SELECT * FROM suppressions ORDER BY created_at DESC LIMIT 100"))
+
+    @app.post("/followups/settings", dependencies=[Depends(csrf)])
+    async def followups_save(request: Request, user: str = Depends(operator)):
+        """D-112: the follow-up days and prompts (each follow-up its own; the shared rules added where ticked)."""
+        from dentrebair.engine.followups import STEPS, FollowupError, save
+        f = await request.form()
+        try:
+            days = [int(d) if (d := str(f.get(f"day{i}", ""))).isdigit() else None for i in range(1, STEPS + 1)]
+            save(runtime().db, days, [str(f.get(f"prompt{i}", "")) for i in range(1, STEPS + 1)],
+                 [f.get(f"shared{i}") == "on" for i in range(1, STEPS + 1)], str(f.get("shared", "")), actor=user)
+        except FollowupError as exc:
+            raise HTTPException(422, str(exc))
+        return back("/mailboxes?saved=followups#followups")
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard_page(request: Request, period: str = "30", user: str = Depends(operator)):
+        """D-113: emails, follow-ups, LinkedIn and replies; everyone contacted, best reply first."""
+        from dentrebair.engine import dashboard as dash
+        from dentrebair.engine.sending import EngineSender
+        db = runtime().db
+        period = period if period in dash.PERIODS else "30"
+        dry, since = EngineSender(runtime(), engine_cfg()).is_dry_run(), dash.since_for(period)
+        ppl = dash.people(db, dry=dry, since=since)
+        return render(request, "dashboard.html", people=ppl, t=dash.totals(db, ppl, dry=dry, since=since), period=period, dry=dry,
+                      li_label={"invited": "Request sent", "accepted": "Accepted", "messaged": "Messaged", "replied": "Replied",
+                                "emailing": "No answer", "emailed": "No answer", "no_address": "No answer", "withdrawn": "Stopped"})
+
+    @app.get("/followups", response_class=HTMLResponse)
+    def followups_page(request: Request, user: str = Depends(operator)):
+        """D-112: the follow-ups the AI wrote, waiting for the operator's Send."""
+        from dentrebair.engine.followups import body_hash, ready, settings as fs
+        db = runtime().db
+        rows = [dict(r, seen=body_hash(r["body"] or ""), words=len((r["body"] or "").split())) for r in ready(db)]
+        return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"),
+                      due_now=sum(1 for r in rows if r["status"] == "ready" and r["due_at"] <= datetime.now(timezone.utc)))
+
+    @app.post("/followups/{fid}/action", dependencies=[Depends(csrf)])
+    def followup_action(fid: str, action: str = Form(...), body: str = Form(""), seen: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine import followups as fu
+        from dentrebair.engine.sending import EngineSender
+        db = runtime().db
+        try:
+            if action == "send":
+                said = fu.send(db, EngineSender(runtime(), engine_cfg()), fid, body=body, seen=seen, actor=user)
+                if said.startswith("not sent"):
+                    raise fu.FollowupError(said)
+                return back(f"/followups?done={quote(said)}")
+            if action == "skip":
+                fu.skip(db, fid, actor=user)
+                return back("/followups?done=skipped")
+            if action == "regenerate":
+                row = db.one("SELECT f.*, d.campaign_id, d.company_id FROM engine_followups f JOIN engine_drafts d ON d.id=f.draft_id "
+                             "WHERE f.id=%s", (fid,))
+                if row is None or row["status"] == "sent":
+                    raise fu.FollowupError("that follow-up was already sent or no longer exists")
+                fu.queue_text(db, {"id": row["draft_id"], "campaign_id": row["campaign_id"], "company_id": row["company_id"]},
+                              row["step"], row["due_at"], again=True, actor=user)
+                return back("/followups?done=rewriting")
+        except fu.FollowupError as exc:
+            raise HTTPException(409, str(exc))
+        raise HTTPException(400, "unknown action")
+
+    @app.post("/followups/send-all", dependencies=[Depends(csrf)])
+    async def followups_send_all(request: Request, user: str = Depends(operator)):
+        """Send every follow-up shown as due, each exactly as it was on the page (its seen hash)."""
+        from dentrebair.engine import followups as fu
+        from dentrebair.engine.sending import EngineSender
+        db, f = runtime().db, await request.form()
+        sender, sent, held = EngineSender(runtime(), engine_cfg()), 0, []
+        for fid in f.getlist("fid"):
+            row = db.one("SELECT body FROM engine_followups WHERE id=%s", (str(fid),))
+            try:
+                said = fu.send(db, sender, str(fid), body=(row or {}).get("body") or "", seen=str(f.get(f"seen_{fid}", "")), actor=user)
+                if said.startswith("not sent"):
+                    held.append(said)
+                    if "limit" in said:
+                        break
+                else:
+                    sent += 1
+            except fu.FollowupError as exc:
+                held.append(str(exc))
+        note = f"{sent} sent" + (f", {len(held)} held: {held[0]}" if held else "")
+        return back(f"/followups?done={quote(note)}")
 
     @app.post("/mailboxes/{mid}/action", dependencies=[Depends(csrf)])
     def mailbox_action(mid: str, action: str = Form(...), limit: int = Form(20), user: str = Depends(operator)):

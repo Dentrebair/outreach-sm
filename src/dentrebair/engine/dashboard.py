@@ -1,0 +1,87 @@
+"""D-113: the outreach dashboard. Counts of emails, follow-ups, LinkedIn requests and replies, and every contacted
+person ranked by how their reply reads, using the label the reply classifier already gives (no new score, no open
+tracking). Live sends only, or dry runs only while live sending is off."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from dentrebair.persistence.db import Database
+
+DONE = ("ACCEPTED", "DRY_RUN_RECORDED")
+PERIODS = {"7": 7, "30": 30, "all": None}
+LI_CONTACTED = ("invited", "accepted", "messaged", "replied", "emailing", "emailed", "no_address")
+# Best first. A meeting asked for outranks every label; no answer ranks last.
+RANK = {"MEETING": 0, "POSITIVE": 1, "QUESTION": 2, "LINKEDIN": 3, "NEUTRAL": 4, "OUT_OF_OFFICE": 5, "UNCLASSIFIED": 6,
+        "NEGATIVE": 7, "OPT_OUT": 8, "BOUNCE": 9, None: 10}
+LABEL = {"MEETING": "Meeting asked", "POSITIVE": "Interested", "QUESTION": "Question", "LINKEDIN": "Replied on LinkedIn",
+         "NEUTRAL": "Neutral", "OUT_OF_OFFICE": "Out of office", "UNCLASSIFIED": "Replied", "NEGATIVE": "Not interested",
+         "OPT_OUT": "Opted out", "BOUNCE": "Bounced", None: "No reply"}
+TONE = {"MEETING": "done", "POSITIVE": "done", "QUESTION": "working", "LINKEDIN": "working", "NEUTRAL": "waiting",
+        "OUT_OF_OFFICE": "waiting", "UNCLASSIFIED": "waiting", "NEGATIVE": "stopped", "OPT_OUT": "stopped", "BOUNCE": "stopped",
+        None: "todo"}
+
+
+def since_for(period: str) -> datetime | None:
+    days = PERIODS.get(period)
+    return datetime.now(timezone.utc) - timedelta(days=days) if days else None
+
+
+def people(db: Database, *, dry: bool, since: datetime | None = None) -> list[dict]:
+    """Everyone contacted by email or LinkedIn, with what they got and how they answered, best reply first."""
+    rows = db.all(
+        "SELECT d.id AS draft_id, d.opportunity_id, d.recipient, co.name AS company, ct.full_name, ct.role, "
+        "  (SELECT min(COALESCE(o.accepted_at, o.created_at)) FROM outbox o WHERE o.engine_draft_id=d.id AND o.engine_followup_step IS NULL "
+        "     AND o.dry_run=%(dry)s AND o.status = ANY(%(done)s)) AS emailed_at, "
+        "  (SELECT count(*) FROM outbox o WHERE o.engine_draft_id=d.id AND o.engine_followup_step IS NOT NULL "
+        "     AND o.dry_run=%(dry)s AND o.status = ANY(%(done)s)) AS followups, "
+        "  (SELECT max(COALESCE(o.accepted_at, o.created_at)) FROM outbox o WHERE o.engine_draft_id=d.id "
+        "     AND o.dry_run=%(dry)s AND o.status = ANY(%(done)s)) AS last_email_at, "
+        "  l.state AS li_state, l.invited_at, l.accepted_at AS li_accepted_at, l.replied_at AS li_replied_at "
+        "FROM engine_drafts d JOIN engine_companies co ON co.id=d.company_id LEFT JOIN engine_contacts ct ON ct.id=d.contact_id "
+        "LEFT JOIN engine_linkedin_outreach l ON l.opportunity_id=d.opportunity_id AND l.contact_id=d.contact_id "
+        "WHERE EXISTS (SELECT 1 FROM outbox o WHERE o.engine_draft_id=d.id AND o.dry_run=%(dry)s AND o.status = ANY(%(done)s)) "
+        "   OR (NOT %(dry)s AND l.state = ANY(%(li)s))",
+        {"dry": dry, "done": list(DONE), "li": list(LI_CONTACTED)})
+    events = db.all(
+        "SELECT o.engine_draft_id AS draft_id, e.kind, e.classification, e.details, COALESCE(e.received_at, e.created_at) AS at "
+        "FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE o.engine_draft_id IS NOT NULL AND o.dry_run=%s "
+        "AND e.kind IN ('REPLY','OPT_OUT','BOUNCE') ORDER BY at", (dry,))
+    bounced = {str(r["engine_draft_id"]) for r in db.all(
+        "SELECT DISTINCT engine_draft_id FROM outbox WHERE engine_draft_id IS NOT NULL AND status='BOUNCED' AND dry_run=%s", (dry,))}
+    by_draft: dict[str, list[dict]] = {}
+    for e in events:
+        by_draft.setdefault(str(e["draft_id"]), []).append(e)
+    out = []
+    for r in rows:
+        first = r["emailed_at"] or r["invited_at"]
+        if since and (first is None or first < since):
+            continue
+        did, key, summary, at = str(r["draft_id"]), None, None, None
+        for e in by_draft.get(did, []):
+            k = ("MEETING" if (e["details"] or {}).get("meeting_requested") else (e["classification"] or "UNCLASSIFIED")) \
+                if e["kind"] == "REPLY" else e["kind"]
+            if RANK.get(k, 6) <= RANK.get(key, 10):
+                key, summary, at = k, (e["details"] or {}).get("summary"), e["at"]
+        if key is None and did in bounced:
+            key = "BOUNCE"
+        if r["li_state"] == "replied" and RANK["LINKEDIN"] < RANK.get(key, 10):
+            key, at = "LINKEDIN", r["li_replied_at"]
+        out.append({**r, "reply": key, "reply_label": LABEL.get(key, "Replied"), "tone": TONE.get(key, "waiting"),
+                    "summary": summary, "replied_at": at, "first_at": first})
+    out.sort(key=lambda p: (RANK.get(p["reply"], 6), -(p["replied_at"] or p["first_at"] or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
+    return out
+
+
+def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None) -> dict:
+    cond, args = ("AND COALESCE(accepted_at, created_at) >= %s", (dry, list(DONE), since)) if since else ("", (dry, list(DONE)))
+    sent = db.one("SELECT count(*) FILTER (WHERE engine_followup_step IS NULL) AS emails, "
+                  "count(*) FILTER (WHERE engine_followup_step IS NOT NULL) AS followups FROM outbox "
+                  f"WHERE engine_draft_id IS NOT NULL AND dry_run=%s AND status = ANY(%s) {cond}", args)
+    emailed = [p for p in ppl if p["emailed_at"]]
+    replied = [p for p in ppl if p["reply"] not in (None, "BOUNCE", "OPT_OUT")]
+    return {"emails": sent["emails"], "followups": sent["followups"], "people": len(ppl),
+            "li_requests": sum(1 for p in ppl if p["invited_at"]), "li_accepted": sum(1 for p in ppl if p["li_accepted_at"]),
+            "replies": len(replied), "reply_rate": round(100 * len(replied) / len(ppl)) if ppl else 0,
+            "interested": sum(1 for p in ppl if p["reply"] in ("MEETING", "POSITIVE")),
+            "meetings": sum(1 for p in ppl if p["reply"] == "MEETING"),
+            "bounces": sum(1 for p in emailed if p["reply"] == "BOUNCE"), "opt_outs": sum(1 for p in ppl if p["reply"] == "OPT_OUT")}

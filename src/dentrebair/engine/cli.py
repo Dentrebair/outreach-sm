@@ -194,6 +194,15 @@ def _outreach(db) -> dict | None:
     return run_outreach(db, cfg, rh, EngineSender(build_runtime(db=db), cfg, verifier=email_verifier()))
 
 
+def _followups(db) -> dict:
+    """D-112: queue the writing of every email follow-up due within five minutes (the operator sends them)."""
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.followups import queue_due
+    from dentrebair.engine.sending import EngineSender
+    from dentrebair.orchestrator.runtime import build_runtime
+    return queue_due(db, EngineSender(build_runtime(db=db), EngineConfig.load(get_policy())))
+
+
 def cmd_linkedin(a) -> None:
     """D-063: decide LinkedIn or email for each chosen buyer. --queue-existing first queues buyers chosen before the
     check existed (open opportunities not yet sent). Then every open check moves on one step; run it again later
