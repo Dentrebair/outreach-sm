@@ -28,9 +28,8 @@ from typing import Any
 from dentrebair.engine.buyers import person_key
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.identity import canonical_domain, find_existing
-from dentrebair.engine.registry import load_registry
 from dentrebair.engine.repo import create_campaign
-from dentrebair.engine.sourcing import _insert, screen_if_ready
+from dentrebair.engine.screening import screen_if_ready
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import start_campaign
 from dentrebair.integrations.reachhunt.client import linkedin_handle
@@ -492,6 +491,16 @@ class UploadResult:
     report: dict
 
 
+def _insert_company(c, campaign_id: str, co: "Company", is_mock: bool) -> str:
+    row = c.execute(
+        "INSERT INTO engine_companies(name, canonical_domain, country, city, website, categories, archetypes, identity_status, "
+        "discovery_mode, is_mock) VALUES (%s,%s,%s,%s,%s,'[]','[]','confirmed','csv',%s) RETURNING id",
+        (co.name, co.domain, co.country, co.city, co.website, is_mock)).fetchone()
+    cid = str(row["id"])
+    c.execute("INSERT INTO engine_campaign_companies(campaign_id, company_id) VALUES (%s,%s) ON CONFLICT DO NOTHING", (campaign_id, cid))
+    return cid
+
+
 def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes, campaign_name: str | None,
                   company_usd: Decimal | None, actor: str, is_mock: bool = False,
                   campaign_id: str | None = None) -> UploadResult:
@@ -531,7 +540,6 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
         uid = str(c.execute("INSERT INTO engine_uploads(campaign_id, filename, rows, report, created_by) VALUES (%s,%s,%s,%s,%s) "
                             "RETURNING id", (cid, filename[:200], sum(1 + len(co.contacts) for co in companies), J({}), actor)
                             ).fetchone()["id"])
-    registry = load_registry()
     for position, co in enumerate(companies, start=offset + 1):
         with db.tx() as c:
             existing = find_existing(c, place_id=None, domain=co.domain) if co.domain else _same_name(c, co)
@@ -545,9 +553,7 @@ def import_upload(db: Database, cfg: EngineConfig, *, filename: str, data: bytes
                           (cid, company_id))
                 _fresh_pass(c, company_id, cid, actor)
             else:
-                company_id = _insert(c, cid, name=co.name, discovery_mode="csv", place_id=None, domain=co.domain,
-                                     country=co.country, city=co.city, website=co.website, phone=None, identity_note=None,
-                                     place=None, search_term=None, registry=registry, is_mock=is_mock)
+                company_id = _insert_company(c, cid, co, is_mock)
                 outcome = "created"
             c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, challenge_url, "
                       "challenge_date, position, extra) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",

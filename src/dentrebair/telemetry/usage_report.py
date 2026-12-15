@@ -52,40 +52,34 @@ def configured_services(rt) -> set[str]:
 
 
 def per_email(rt, limit: int = 200) -> list[dict]:
-    """Every drafted email with what was spent on it: research and drafting for its company, its image, its send."""
+    """Every drafted email with what was spent on its company (the engine's budget ledger: contacts, LinkedIn check,
+    drafting, image) and whether it went (the outbox: accepted live, or recorded as a dry run)."""
     return rt.db.all(
-        "WITH u AS (SELECT prospect_id, "
-        "  COALESCE(SUM(cost_usd) FILTER (WHERE service IN ('exa','brave')),0) AS search_usd, "
-        "  COUNT(*) FILTER (WHERE service IN ('exa','brave')) AS searches, "
-        "  COALESCE(SUM(cost_usd) FILTER (WHERE service='openrouter'),0) AS ai_usd, "
-        "  COALESCE(SUM(units) FILTER (WHERE service='openrouter'),0) AS ai_tokens, "
-        "  COUNT(*) FILTER (WHERE service='openrouter') AS ai_calls, "
-        "  COALESCE(SUM(cost_usd) FILTER (WHERE service='openrouter_image'),0) AS image_usd, "
-        "  COALESCE(SUM(units) FILTER (WHERE service='reacher'),0) AS reacher_checks "
-        "  FROM service_usage WHERE prospect_id IS NOT NULL GROUP BY prospect_id), "
-        "rh AS (SELECT c.company_id, COALESCE(SUM(s.credits),0) AS rh_credits FROM service_usage s JOIN contacts c ON c.id=s.contact_id "
-        "  WHERE s.service='reachhunt' GROUP BY c.company_id), "
-        "snd AS (SELECT message_id, COUNT(*) FILTER (WHERE ok) AS sends, MAX(at) AS last_send, "
-        "  bool_or(detail='DRY_RUN') AS dry FROM service_usage WHERE service='hostinger' GROUP BY message_id) "
-        "SELECT m.id, m.created_at, m.status, m.recipient, m.subject, co.name AS company, mb.address AS mailbox, p.id AS prospect_id, "
-        "  COALESCE(u.search_usd,0) AS search_usd, COALESCE(u.searches,0) AS searches, COALESCE(u.ai_usd,0) AS ai_usd, "
-        "  COALESCE(u.ai_tokens,0) AS ai_tokens, COALESCE(u.ai_calls,0) AS ai_calls, "
-        "  COALESCE(u.image_usd,0) AS image_usd, COALESCE(u.reacher_checks,0) AS reacher_checks, COALESCE(rh.rh_credits,0) AS rh_credits, "
-        "  COALESCE(snd.sends,0) AS sends, snd.last_send, COALESCE(snd.dry,false) AS dry, "
-        "  COALESCE(u.search_usd,0)+COALESCE(u.ai_usd,0)+COALESCE(u.image_usd,0) AS total_usd "
-        "FROM messages m JOIN opportunities o ON o.id=m.opportunity_id JOIN prospects p ON p.id=o.prospect_id "
-        "JOIN companies co ON co.id=p.company_id LEFT JOIN mailboxes mb ON mb.id=m.mailbox_id "
-        "LEFT JOIN u ON u.prospect_id=p.id LEFT JOIN rh ON rh.company_id=p.company_id LEFT JOIN snd ON snd.message_id=m.id "
-        "ORDER BY m.created_at DESC LIMIT %s", (limit,))
+        "WITH spend AS (SELECT engine_company_id AS company_id, "
+        "  COALESCE(SUM(amount) FILTER (WHERE kind='cost_usd'),0) AS total_usd, "
+        "  COALESCE(SUM(amount) FILTER (WHERE kind='searches'),0) AS searches "
+        "  FROM budget_ledger WHERE scope='engine' AND entry='actual' AND engine_company_id IS NOT NULL GROUP BY 1), "
+        "snd AS (SELECT engine_draft_id, COUNT(*) FILTER (WHERE status IN ('ACCEPTED','DRY_RUN_RECORDED')) AS sends, "
+        "  MAX(COALESCE(accepted_at, updated_at)) AS last_send, bool_and(dry_run) AS dry, MAX(mailbox_id::text) AS mailbox_id "
+        "  FROM outbox WHERE engine_draft_id IS NOT NULL GROUP BY 1) "
+        "SELECT d.id, d.opportunity_id, d.created_at, d.status, d.recipient, d.subject, co.name AS company, "
+        "  mb.address AS mailbox, COALESCE(sp.searches,0) AS searches, COALESCE(sp.total_usd,0) AS total_usd, "
+        "  COALESCE(snd.sends,0) AS sends, snd.last_send, COALESCE(snd.dry,false) AS dry "
+        "FROM engine_drafts d JOIN engine_companies co ON co.id=d.company_id "
+        "LEFT JOIN spend sp ON sp.company_id=d.company_id LEFT JOIN snd ON snd.engine_draft_id=d.id "
+        "LEFT JOIN mailboxes mb ON mb.id::text=snd.mailbox_id "
+        "ORDER BY d.created_at DESC LIMIT %s", (limit,))
 
 
 def per_company_without_email(rt, limit: int = 100) -> list[dict]:
-    """Spend on companies that produced no email (rejected, no contact, budget exhausted): the cost of the misses."""
+    """Spend on companies that produced no draft (no contact, stopped, budget used up): the cost of the misses."""
     return rt.db.all(
-        "SELECT p.id, co.name AS company, p.state, COALESCE(SUM(s.cost_usd),0) AS cost, COUNT(s.id) AS calls "
-        "FROM prospects p JOIN companies co ON co.id=p.company_id JOIN service_usage s ON s.prospect_id=p.id "
-        "WHERE NOT EXISTS (SELECT 1 FROM opportunities o JOIN messages m ON m.opportunity_id=o.id WHERE o.prospect_id=p.id) "
-        "GROUP BY p.id, co.name, p.state ORDER BY cost DESC LIMIT %s", (limit,))
+        "SELECT co.id, co.name AS company, MAX(b.engine_campaign_id::text) AS campaign_id, "
+        "  COALESCE(SUM(b.amount),0) AS cost, COUNT(*) AS calls "
+        "FROM budget_ledger b JOIN engine_companies co ON co.id=b.engine_company_id "
+        "WHERE b.scope='engine' AND b.entry='actual' AND b.kind='cost_usd' "
+        "  AND NOT EXISTS (SELECT 1 FROM engine_drafts d WHERE d.company_id=co.id) "
+        "GROUP BY co.id, co.name ORDER BY cost DESC LIMIT %s", (limit,))
 
 
 def per_mailbox(rt) -> list[dict]:

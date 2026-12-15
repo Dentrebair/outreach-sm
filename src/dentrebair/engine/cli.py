@@ -1,4 +1,4 @@
-"""`dentrebair engine ...`: source, import, research, exception, work and status for the new pipeline. Nothing here sends,
+"""`dentrebair engine ...`: queue, work and status for the pipeline. Nothing here sends,
 except D-063's LinkedIn route (`engine linkedin --send`, and `engine work`): the connection request, first message and
 email the operator approved, only while live sending is permitted."""
 from __future__ import annotations
@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from dentrebair.config import get_policy
 
@@ -16,65 +15,6 @@ def _runtime(db):
     from dentrebair.telemetry.usage import UsageRecorder
     return build_engine(db, usage=UsageRecorder(db, get_policy()), email=email_verifier(), image=image_generator(),
                         reachhunt=reachhunt_provider(db=db))
-
-
-def _campaign(db, cfg, a) -> str:
-    from dentrebair.engine.repo import create_campaign
-    from dentrebair.engine.tasks import start_campaign
-    if a.campaign:
-        return a.campaign
-    cid = create_campaign(db, a.name or f"{a.term} in {a.city}", cfg, actor=a.actor)
-    start_campaign(db, cid, a.actor)
-    return cid
-
-
-def cmd_source(a) -> None:
-    from dentrebair.engine.config import EngineConfig
-    from dentrebair.engine.sourcing import maps_search_task
-    from dentrebair.engine.tasks import enqueue
-    from dentrebair.persistence.db import get_db
-    db = get_db()
-    cid = _campaign(db, EngineConfig.load(get_policy()), a)
-    tid, created = enqueue(db, maps_search_task(cid, term=a.term, city=a.city, country=a.country, max_places=a.max))
-    print(json.dumps({"campaign": cid, "task": tid, "created": created}, indent=2))
-
-
-def cmd_import(a) -> None:
-    from dentrebair.engine.sourcing import import_csv
-    from dentrebair.persistence.db import get_db
-    report = import_csv(get_db(), a.campaign, Path(a.file).read_text(encoding="utf-8"))
-    print(json.dumps(report.__dict__, indent=2))
-
-
-def cmd_research(a) -> None:
-    """Queue research for screened companies that have none yet (companies screened before Phase 2, for example)."""
-    from dentrebair.engine.research import queue_research
-    from dentrebair.persistence.db import get_db
-    print(json.dumps(queue_research(get_db(), a.campaign, retry_failed=a.retry_failed), indent=2))
-
-
-def cmd_exception(a) -> None:
-    """D-048 (b): let a below-threshold opportunity be enriched; routing then runs for its company."""
-    from dentrebair.engine.playbooks import mark_exception
-    from dentrebair.persistence.db import get_db
-    db = get_db()
-    rt = _runtime(db)
-    from dentrebair.engine.runtime import after_routing
-    o = db.one("SELECT campaign_id, company_id FROM engine_opportunities WHERE id=%s", (a.opportunity,))
-    if o is None:
-        sys.exit("no opportunity with that ID")
-    decision = mark_exception(db, rt.budget, rt.cfg, a.opportunity, a.reason, actor=a.actor)
-    print(json.dumps(after_routing(db, decision, str(o["campaign_id"]), str(o["company_id"])), indent=2, default=str))
-
-
-def cmd_verify(a) -> None:
-    """Queue verification for researched companies with no pending playbook (catches companies a failed task left behind)."""
-    from dentrebair.engine.verification import queue_verification
-    from dentrebair.persistence.db import get_db
-    db = get_db()
-    rows = db.all("SELECT c.id, c.name FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
-                  "WHERE cc.campaign_id=%s AND c.state='researched'", (a.campaign,))
-    print(json.dumps({r["name"]: queue_verification(db, a.campaign, str(r["id"])) for r in rows}, indent=2, default=str))
 
 
 def cmd_outreach(a) -> None:
@@ -268,61 +208,20 @@ def cmd_status(a) -> None:
         print(f"  spend by stage (USD): {json.dumps(spent)}; research pool {k['budget_usd']}, sourcing pool {k['sourcing_budget_usd']}")
         print(f"  tasks: {json.dumps(tasks)}")
         rows = db.all(
-            "SELECT c.id, c.name, c.state, c.termination_reason, c.identity_status, c.industry, a.score, a.coverage, a.route "
-            "FROM engine_campaign_companies cc JOIN engine_companies c ON c.id=cc.company_id "
-            "LEFT JOIN LATERAL (SELECT * FROM engine_company_assessments x WHERE x.company_id=c.id ORDER BY version DESC LIMIT 1) a ON TRUE "
-            "WHERE cc.campaign_id=%s ORDER BY a.score DESC NULLS LAST, c.name", (k["id"],))
+            "SELECT c.id, c.name, c.state, c.termination_reason, c.identity_status FROM engine_campaign_companies cc "
+            "JOIN engine_companies c ON c.id=cc.company_id WHERE cc.campaign_id=%s ORDER BY cc.added_at, c.name", (k["id"],))
         for r in rows:
-            score = "-" if r["score"] is None else f"{r['score']}"
-            print(f"  {r['name'][:40]:<40} {r['state']:<10} {r['route'] or '':<22} score {score:<5} cov {r['coverage'] or '-'} "
-                  f"{r['termination_reason'] or ''} {'(identity: review)' if r['identity_status'] != 'confirmed' else ''}")
-            for o in db.all("SELECT id, title, category, score, coverage, enrichment_eligible, exception_by FROM engine_opportunities "
-                            "WHERE company_id=%s AND campaign_id=%s ORDER BY score DESC NULLS LAST", (r["id"], k["id"])):
-                flag = (" (enrichment eligible)" if o["enrichment_eligible"] else
-                        f" ({o['exception_by']} exception)" if o["exception_by"] else "")
-                print(f"      opportunity {o['id']}: {o['title'][:60]} [{o['category']}] "
-                      f"score {o['score'] if o['score'] is not None else '-'} cov {o['coverage']}{flag}")
-                for g in db.all("SELECT severity, kind, status, item FROM engine_intelligence_gaps WHERE opportunity_id=%s "
-                                "AND severity IN ('critical','material') ORDER BY severity, seq", (o["id"],)):
-                    print(f"        gap [{g['severity']}, {g['kind'] or 'no kind'}, {g['status']}]: {g['item'][:70]}")
-                for run in db.all("SELECT playbook_id, playbook_version, status, outcome, cost_usd FROM engine_playbook_runs "
-                                  "WHERE opportunity_id=%s ORDER BY created_at", (o["id"],)):
-                    print(f"        playbook {run['playbook_id']} v{run['playbook_version']}: {run['status']} "
-                          f"{run['outcome'] or ''} ${run['cost_usd']}")
-            ns = db.one("SELECT nothing_solid FROM engine_company_research WHERE company_id=%s AND campaign_id=%s "
-                        "ORDER BY version DESC LIMIT 1", (r["id"], k["id"]))
-            if ns and ns["nothing_solid"]:
-                print(f"      nothing solid: {ns['nothing_solid']['reason'][:100]}")
+            print(f"  {r['name'][:40]:<40} {r['state']:<10} {r['termination_reason'] or ''} "
+                  f"{'(identity: review)' if r['identity_status'] != 'confirmed' else ''}")
+            for o in db.all("SELECT id, title, score, state FROM engine_opportunities WHERE company_id=%s AND campaign_id=%s "
+                            "ORDER BY score DESC NULLS LAST", (r["id"], k["id"])):
+                print(f"      opportunity {o['id']}: {o['title'][:60]} {o['state']} "
+                      f"score {o['score'] if o['score'] is not None else '-'}")
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    e = sub.add_parser("engine", help="new pipeline: source, import, research, exception, verify, work, status")
+    e = sub.add_parser("engine", help="the pipeline: outreach, redraft, image, rank, work, emails, linkedin, status")
     es = e.add_subparsers(dest="engine_cmd", required=True)
-    s = es.add_parser("source", help="queue a Google Maps search (creates and starts a campaign unless --campaign is given)")
-    s.add_argument("--term", required=True)
-    s.add_argument("--city", required=True)
-    s.add_argument("--country", required=True, help="two-letter code, e.g. AE")
-    s.add_argument("--max", type=int, default=5, help="places to read (each about $0.01)")
-    s.add_argument("--campaign")
-    s.add_argument("--name")
-    s.add_argument("--actor", default="cli-operator")
-    s.set_defaults(fn=cmd_source)
-    s = es.add_parser("import", help="import companies from CSV (name, country, website | place_id, city, phone)")
-    s.add_argument("file")
-    s.add_argument("--campaign", required=True)
-    s.set_defaults(fn=cmd_import)
-    s = es.add_parser("research", help="queue research for screened companies in a campaign that have none yet")
-    s.add_argument("--campaign", required=True)
-    s.add_argument("--retry-failed", action="store_true", help="also give a new task to companies whose research failed")
-    s.set_defaults(fn=cmd_research)
-    s = es.add_parser("exception", help="let a below-threshold opportunity get a playbook (D-048), then route it")
-    s.add_argument("--opportunity", required=True)
-    s.add_argument("--reason", required=True)
-    s.add_argument("--actor", default="cli-operator")
-    s.set_defaults(fn=cmd_exception)
-    s = es.add_parser("verify", help="queue verification for researched companies in a campaign")
-    s.add_argument("--campaign", required=True)
-    s.set_defaults(fn=cmd_verify)
     s = es.add_parser("outreach", help="queue buyer discovery and drafting for solved opportunities in a campaign")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_outreach)

@@ -11,7 +11,6 @@ import datetime as dt
 import math
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
 
 from dentrebair.persistence.db import Database
 
@@ -44,7 +43,6 @@ class Step:
     detail: str = ""
     action: str = ""                   # what the operator has to do; empty when nothing
     retry_task: str = ""               # a failed task the operator can run again (Try again)
-    verify_anyway: str = ""            # D-075: a below-threshold opportunity the operator can send to verification
     why: str = ""                      # D-078: the longer reason, shown folded under the short detail
 
 
@@ -227,27 +225,6 @@ def _task_step(step: Step, task: dict | None, done_detail: str = "", q: Queue | 
     return False
 
 
-def _not_verified(step: Step, playbook: dict | None, opps: list[dict], threshold: int, q: Queue | None) -> None:
-    """D-075: why verification has not started. Only an enriched, enrichment-eligible or operator-exception opportunity
-    is verified (D-031), so a lower-scoring one waits for the operator instead of 'starting by itself'."""
-    if playbook is not None and playbook["status"] != "completed":
-        _task_step(step, playbook, "", q)
-        step.detail = "first testing a gap in the evidence (playbook): " + step.detail
-        return
-    candidates = [o for o in opps if o["state"] == "candidate"]
-    if not candidates or any(o["enrichment_eligible"] or o["exception_by"] == "operator" for o in candidates):
-        return
-    top = max(candidates, key=lambda o: (o["score"] is not None, o["score"] or 0))
-    step.status = "waiting"
-    step.detail = (f"its best opportunity, {top['title']}, scored {top['score']:.0f}, below the {threshold} that goes on by itself"
-                   if top["score"] is not None else
-                   f"its best opportunity, {top['title']}, could not be scored: evidence quality and commercial value both "
-                   "need a score")
-    step.action = ("Read the opportunity. If it is worth writing about, give a reason and press Verify it anyway; "
-                   "verification still checks the evidence.")
-    step.verify_anyway = str(top["id"])
-
-
 def _working(task: dict, q: Queue | None, now: dt.datetime | None = None) -> str:
     if q is None:
         return "in line" if task["status"] == "queued" else "running now"
@@ -308,14 +285,9 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None,
     opps = by(db.all("SELECT * FROM engine_opportunities WHERE campaign_id=%s AND company_id = ANY(%s::uuid[])", (campaign_id, ids)))
     drafts = {str(d["opportunity_id"]): d for d in db.all("SELECT * FROM engine_drafts WHERE campaign_id=%s", (campaign_id,))}
     notes = {str(n["company_id"]): n for n in db.all("SELECT * FROM engine_company_notes WHERE campaign_id=%s", (campaign_id,))}
-    assess = {str(a["company_id"]): a for a in db.all(
-        "SELECT DISTINCT ON (company_id) * FROM engine_company_assessments WHERE campaign_id=%s ORDER BY company_id, version DESC",
-        (campaign_id,))}
     costs = {str(r["engine_company_id"]): Decimal(r["usd"]) for r in db.all(
         "SELECT engine_company_id, COALESCE(sum(amount),0) AS usd FROM budget_ledger WHERE engine_campaign_id=%s "
         "AND kind='cost_usd' AND entry='actual' AND engine_company_id IS NOT NULL GROUP BY 1", (campaign_id,))}
-    from dentrebair.engine.config import EngineConfig
-    threshold = EngineConfig.load().research.enrichment_threshold
     q, out = queue_info(db), []
     for co in companies:
         cid = str(co["id"])
@@ -323,9 +295,8 @@ def statuses(db: Database, campaign_id: str, company_id: str | None = None,
         for task in tasks.get(cid, []):
             t.setdefault(task["kind"], task)                               # newest task of each kind
         opp = _pick_opportunity(opps.get(cid, []), drafts)
-        out.append(_status(db, co, notes.get(cid), t, opps.get(cid, []), opp, drafts.get(str(opp["id"])) if opp else None,
-                           assess.get(cid), costs.get(cid, Decimal("0")), Decimal(camp["company_budget_usd"]), campaign_id, q,
-                           threshold))
+        out.append(_status(db, co, notes.get(cid), t, opp, drafts.get(str(opp["id"])) if opp else None,
+                           costs.get(cid, Decimal("0")), Decimal(camp["company_budget_usd"]), campaign_id, q))
     return out
 
 
@@ -336,16 +307,14 @@ def _group(rows: list[dict], key: str) -> dict[str, list[dict]]:
     return g
 
 
-def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps: list[dict], opp: dict | None,
-            draft: dict | None, assessment: dict | None, cost: Decimal, budget: Decimal, campaign_id: str,
-            q: Queue | None = None, threshold: int = 70) -> CompanyStatus:
+def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opp: dict | None, draft: dict | None,
+            cost: Decimal, budget: Decimal, campaign_id: str, q: Queue | None = None) -> CompanyStatus:
     from dentrebair.engine.uploads import pain_points, uploaded_contacts
     contacts = uploaded_contacts(db, campaign_id, str(co["id"])) if note else []
     pains = pain_points(db, campaign_id, str(co["id"])) if note else []
-    added = Step("Added", "done", "from your upload" if note else "found by a Maps search or import")
-    screened, researched, verified = Step("Screened"), Step("Researched"), Step("Opportunity verified")
+    added = Step("Added", "done", "from your upload" if note else "added before uploads")
+    screened = Step("Screened")
     contact, channel, drafted, sent = Step("Contact chosen"), Step("Channel decided"), Step("Drafts written"), Step("Send")
-    steps = [added, screened, researched, verified, contact, channel, drafted, sent]
     buyer = linkedin = None
     flags: list[str] = []
 
@@ -357,33 +326,10 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
         screened.action = "Say whether it is the same business as the one named: use the buttons on this company's page."
     elif co["state"] == "rejected" and co["termination_reason"] == "duplicate":
         screened.status, screened.detail, screened.action = "stopped", "you marked it as the same business as another", NOTHING
-    elif _task_step(screened, t.get("screen"),
-                    f"score {assessment['score']}" if assessment and assessment["score"] is not None else "screened", q):
-        if co["state"] in ("rejected", "monitor") and not t.get("research"):
-            screened.status = "stopped"
-            screened.detail = f"{co['state']}: {(co['termination_reason'] or (assessment or {}).get('route') or '').replace('_', ' ')}"
-            screened.action = "Nothing: screening found it is not worth researching now."
+    elif _task_step(screened, t.get("screen"), "checked", q):
+        pass
     elif t.get("screen") is None and co["state"] != "new":
         screened.status, screened.detail = "done", f"already {co['state']} in an earlier campaign"
-
-    if _task_step(researched, t.get("research"), f"{len(opps)} opportunit{'y' if len(opps) == 1 else 'ies'} found", q):
-        if not opps:
-            researched.status, researched.detail = "stopped", "no opportunity worth pursuing"
-            researched.action = "Nothing: there is no opportunity to write to them about."
-            why = db.one("SELECT nothing_solid FROM engine_company_research WHERE company_id=%s AND campaign_id=%s "
-                         "ORDER BY version DESC LIMIT 1", (str(co["id"]), campaign_id))
-            if why and why["nothing_solid"] and why["nothing_solid"].get("reason"):
-                researched.why = why["nothing_solid"]["reason"]
-
-    if opp is not None and _task_step(verified, t.get("verify"), opp["title"], q):
-        verified.detail = f"{opp['title']}: {(opp['verdict'] or 'no verdict').replace('_', ' ')}"
-        if opp["verdict"] in ("insufficient_evidence", "contradicted") and not t.get("solution"):
-            verified.status = "stopped"
-            verified.action = "Nothing: the evidence was not strong enough to write to them about it."
-    elif opp is not None and verified.status == "todo" and opp["verdict"]:
-        verified.status, verified.detail = "done", f"{opp['title']}: {opp['verdict'].replace('_', ' ')}"
-    if verified.status == "todo" and researched.status == "done" and t.get("verify") is None:
-        _not_verified(verified, t.get("playbook"), opps, threshold, q)
 
     if opp is not None:
         buyer = db.one("SELECT ct.*, oc.selection_reason, oc.fit FROM engine_opportunity_contacts oc "
@@ -427,8 +373,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opps:
         sent.status, sent.detail = "waiting", "your review"
         sent.action = ("Open the drafts: the email fails a check, so edit it, then press Send." if draft["status"] == "blocked"
                        else "Open the drafts, read them and press Send.")
-    if note is not None:                          # D-088: your sheet is the research: no research or verification step
-        steps = [added, _sheet_step(screened, co, opp, pains), contact, channel, drafted, sent]
+    steps = [added, _sheet_step(screened, co, opp, pains), contact, channel, drafted, sent]     # D-088: the sheet is the research
     for before, step in zip(steps, steps[1:]):
         if step.status == "todo" and before.status in ("todo", "working"):
             step.detail = f"starts by itself after {before.name.lower()}"

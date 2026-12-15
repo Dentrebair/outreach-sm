@@ -5,14 +5,15 @@ Nothing here sends anything.
 """
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 from typing import Any
 
 from dentrebair.agents.llm import LLMGateway, OpenRouterGateway
-from dentrebair.agents.outreach.infographic import logo_config
+from dentrebair.engine.image_files import logo_config
 from dentrebair.config import PolicyConfig, Settings, get_policy, get_settings
 from dentrebair.engine.budget import EngineBudget
-from dentrebair.engine.buyers import BuyerDeps, queue_buyer
+from dentrebair.engine.buyers import BuyerDeps
 from dentrebair.engine.buyers import make_handlers as buyer_handlers
 from dentrebair.engine.drafts import DraftDeps, queue_draft
 from dentrebair.engine.drafts import make_handlers as draft_handlers
@@ -25,19 +26,8 @@ from dentrebair.engine.images import make_handlers as image_handlers
 from dentrebair.engine.linkedin_texts import LinkedInTextDeps
 from dentrebair.engine.linkedin_texts import make_handlers as linkedin_text_handlers
 from dentrebair.engine.providers.base import Provider
-from dentrebair.engine.playbooks import PlaybookDeps, route
-from dentrebair.engine.playbooks import make_handlers as playbook_handlers
-from dentrebair.engine.registry import load_registry
-from dentrebair.engine.solutions import SolutionDeps, queue_solution
-from dentrebair.engine.solutions import make_handlers as solution_handlers
-from dentrebair.engine.verification import VerificationDeps, queue_verification
-from dentrebair.engine.verification import make_handlers as verification_handlers
-from dentrebair.engine.research import ResearchDeps
-from dentrebair.engine.research import make_handlers as research_handlers
 from dentrebair.engine.screening import ScreeningDeps
 from dentrebair.engine.screening import make_handlers as screening_handlers
-from dentrebair.engine.sourcing import SourcingDeps
-from dentrebair.engine.sourcing import make_handlers as sourcing_handlers
 from dentrebair.engine.enums import TaskStatus, TerminationReason
 from dentrebair.engine.tasks import Handler, StopTask
 from dentrebair.persistence.db import Database
@@ -98,13 +88,6 @@ def image_generator(settings: Settings | None = None, policy: PolicyConfig | Non
     return generate
 
 
-def after_routing(db: Database, decision: dict, campaign_id: str, company_id: str) -> dict:
-    """No playbook to run: the selected opportunity goes straight to verification."""
-    if not decision.get("activated") and not decision.get("refused"):
-        decision["verification"] = queue_verification(db, campaign_id, company_id)
-    return decision
-
-
 @dataclass
 class EngineRuntime:
     db: Database
@@ -117,7 +100,6 @@ class EngineRuntime:
 
 
 def build_engine(db: Database, *, settings: Settings | None = None, policy: PolicyConfig | None = None, llm: LLMGateway | None = None,
-                 places: list[Provider] | None = None, jobs: list[Provider] | None = None, reviews: list[Provider] | None = None,
                  search: list[Provider] | None = None, fetcher: Any = None, usage: Any = None, today=None,
                  email: Any = None, image: Any = None, reachhunt: Any = None) -> EngineRuntime:
     """`email`: the buyer email verifier (Reacher). Not built from Settings here: the CLI passes it explicitly
@@ -135,22 +117,6 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
         llm = OpenRouterGateway(client, p)
     if isinstance(llm, OpenRouterGateway) and usage is not None:
         llm.usage = usage
-    if places is None or jobs is None:
-        apify = None
-        if s.apify_token:
-            from dentrebair.engine.providers.apify import ApifyClient
-            apify = ApifyClient(s.apify_token.get_secret_value())
-        if places is None:                    # D-088: no company search unless sourcing.company_search is on
-            from dentrebair.engine.providers.apify import ApifyPlaces
-            places = [ApifyPlaces(apify)] if apify and p.get("sourcing.company_search", False) else []
-        if jobs is None:
-            from dentrebair.engine.providers.apify import ApifyJobs
-            jobs = [ApifyJobs(apify, limit=cfg.screening.indeed_limit)] if apify else []
-    if reviews is None:
-        reviews = []
-        if s.dataforseo_login and s.dataforseo_password:
-            from dentrebair.engine.providers.dataforseo import DataForSEOReviews
-            reviews = [DataForSEOReviews(s.dataforseo_login, s.dataforseo_password.get_secret_value())]
     if search is None:
         search = []
         if s.search_provider == "exa" and s.search_api_key:
@@ -164,34 +130,20 @@ def build_engine(db: Database, *, settings: Settings | None = None, policy: Poli
                                 respect_robots=bool(p.get("research.respect_robots_txt", True)))
     budget = EngineBudget(db)
     gateway = ProviderGateway(db, budget, provider_attempts=cfg.provider_attempts, usage=usage)
-    sdeps = ScreeningDeps(llm=llm, budget=budget, cfg=cfg, jobs=jobs, reviews=reviews, search=search, fetcher=fetcher)
-    if today is not None:
-        sdeps.today = today
-    registry = load_registry()
-    rdeps = ResearchDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, collectors=sdeps, search=search, today=sdeps.today,
-                         on_researched=lambda campaign, company: after_routing(db, route(db, budget, cfg, campaign, company),
-                                                                               campaign, company))
-    pdeps = PlaybookDeps(llm=llm, budget=budget, cfg=cfg, registry=registry, search=search, today=sdeps.today,
-                         on_finished=lambda campaign, company: queue_verification(db, campaign, company))
-    vdeps = VerificationDeps(llm=llm, budget=budget, cfg=cfg, search=search, today=sdeps.today,
-                             on_verified=lambda campaign, company, opp: queue_solution(db, campaign, company, opp))
-    bdeps = BuyerDeps(llm=llm, budget=budget, cfg=cfg, search=search, fetcher=fetcher, email=email, today=sdeps.today,
+    today = today or dt.date.today
+    bdeps = BuyerDeps(llm=llm, budget=budget, cfg=cfg, search=search, fetcher=fetcher, email=email, today=today,
                       reachhunt=reachhunt is not None and cfg.buyers.reachhunt.enabled,
                       linkedin=reachhunt is not None and cfg.linkedin.enabled,
                       on_found=lambda campaign, company, opp: queue_draft(db, campaign, company, opp))
-    handlers = {**sourcing_handlers(SourcingDeps(places=places, registry=registry)), **screening_handlers(sdeps),
-                **research_handlers(rdeps), **playbook_handlers(pdeps), **verification_handlers(vdeps),
-                **solution_handlers(SolutionDeps(llm=llm, budget=budget, cfg=cfg,
-                                                 on_solved=lambda campaign, company, opp: queue_buyer(db, campaign, company, opp))),
+    handlers = {**screening_handlers(ScreeningDeps(cfg=cfg, fetcher=fetcher)),
                 **buyer_handlers(bdeps),
-                **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today,
+                **draft_handlers(DraftDeps(llm=llm, budget=budget, cfg=cfg, today=today,
                                            on_drafted=(lambda did: queue_image(db, cfg, did, only_missing=True))
                                            if image and cfg.outreach.images.default_included else None)),
-                **linkedin_text_handlers(LinkedInTextDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today)),
-                **followup_handlers(FollowupDeps(llm=llm, budget=budget, cfg=cfg, today=sdeps.today)),
+                **linkedin_text_handlers(LinkedInTextDeps(llm=llm, budget=budget, cfg=cfg, today=today)),
+                **followup_handlers(FollowupDeps(llm=llm, budget=budget, cfg=cfg, today=today)),
                 **image_handlers(ImageDeps(llm=llm, budget=budget, cfg=cfg, generate=image, logo=logo_config(p), usage=usage))}
     names = {"model": [type(llm).__name__] if llm else [], "email": [type(email).__name__] if email else [],
              "image": ["openrouter_image"] if image else [],
-             "places": [x.name for x in places], "jobs": [x.name for x in jobs],
-             "reviews": [x.name for x in reviews], "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
+             "search": [x.name for x in search], "fetcher": [type(fetcher).__name__]}
     return EngineRuntime(db=db, cfg=cfg, budget=budget, gateway=gateway, handlers=handlers, providers=names, llm=llm)

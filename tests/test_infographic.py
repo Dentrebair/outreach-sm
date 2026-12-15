@@ -2,28 +2,15 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import json
 
 import httpx
-import pytest
 from PIL import Image, ImageDraw
 
-from dentrebair.agents.outreach.infographic import BRAND_NOTE, add_logo_strip, brief_validator, compress, evaluation_passed, logo_config
-from dentrebair.execution import messages as msg
-from dentrebair.execution.brand import signature_logo
+from dentrebair.engine.image_files import add_logo_strip, compress, logo_config
 from dentrebair.execution.render import IMAGE_MARKER, place_marker, render
-from dentrebair.execution.service import ExecutionService
 from dentrebair.integrations.openrouter.images import GeneratedImage, ImageClient
-from dentrebair.orchestrator.runner import Orchestrator
-from dentrebair.orchestrator.state import S
-from dentrebair.policies.estimates import savings_estimate
-from dentrebair.policies.outreach_rules import check_draft
-from dentrebair.schemas.outreach import EmailDraft, ImageEvaluation, InfographicBrief
-from tests.conftest import make_settings
-from tests.helpers import FakeTransport
-from tests.test_pipeline import gateway, setup
 
 
 def png(w=1584, h=672, label="workflow") -> bytes:
@@ -86,40 +73,6 @@ def test_without_image_marker_is_dropped():
 
 
 # ---------------------------------------------------------------- figures and estimates
-def test_savings_estimate_from_scope():
-    est = savings_estimate({"remaining_manual_minutes": 6000, "conservative_pct": 55, "central_pct": 72, "credible": True})
-    assert (est.low_hours, est.high_hours) == (55, 70) and est.phrase == "an estimated 55-70 staff hours a month"
-    assert savings_estimate({"remaining_manual_minutes": 6000, "conservative_pct": 55, "central_pct": 72, "credible": False}) is None
-    assert savings_estimate({"remaining_manual_minutes": 60, "conservative_pct": 55, "central_pct": 72, "credible": True}) is None
-
-
-def _check(body, policy, estimate="an estimated 55-70 staff hours a month"):
-    draft = EmailDraft(subject="Approvals at Acme Foods", body=body, claims=[{"text": "x", "evidence_refs": ["E1"]}])
-    nums = {"55", "70"}
-    return {v.rule for v in check_draft(draft, allowed_urls=set(), valid_refs={"E1"}, solution_names=set(),
-                                        supported_text="serves 600 retailers\n" + estimate, company_name="Acme Foods", policy=policy,
-                                        estimate_numbers=nums)}
-
-
-@pytest.mark.critical
-def test_only_evidence_numbers_and_labelled_estimate_allowed(policy):
-    filler = " word" * 80
-    assert "unsupported_figure" not in _check("Acme Foods serves 600 retailers, saving an estimated 55-70 staff hours a month." + filler, policy)
-    assert "unsupported_figure" in _check("Acme Foods could save 125 staff hours per 500 transactions." + filler, policy)
-    assert "estimate_not_labelled" in _check("Acme Foods would save 55-70 staff hours a month." + filler, policy)
-    assert "unsupported_figure" not in _check("Acme Foods before Diwali 2026." + filler, policy)          # years are fine
-    assert "raw_html" in _check("Acme Foods <b>bold</b>" + filler, policy)
-
-
-def test_brief_validator_rules():
-    check = brief_validator({"55", "70"}, needs_human_step=True)
-    assert check(InfographicBrief.model_validate(BRIEF)) == []
-    bad = json.loads(json.dumps(BRIEF))
-    bad["dashboard_labels"] = ["Orders 248"]
-    bad["outcome_line"] = "Save 125 hours"
-    bad["steps"][2]["kind"] = "AUTOMATED"
-    errs = " | ".join(check(InfographicBrief.model_validate(bad)))
-    assert "125" in errs and "dashboard labels" in errs and "HUMAN step" in errs
 
 
 def test_compress_meets_email_limits():
@@ -150,113 +103,7 @@ def test_dark_artwork_gets_a_white_strip(policy):
     assert out.getpixel((5, 510)) == (255, 255, 255)
 
 
-def test_evaluation_gate(policy):
-    ok = ImageEvaluation.model_validate(good_review(""))
-    assert evaluation_passed(ok, policy) == (True, [])
-    for change in ({"leaked_instructions": ["orange indicator"]}, {"automates_human_work": True}, {"readability": 3}):
-        assert evaluation_passed(ImageEvaluation.model_validate(good_review("") | change), policy)[0] is False
-
-
 # ---------------------------------------------------------------- full draft flow
-def img_gateway(review=good_review):
-    return gateway(infographic_brief=lambda u: BRIEF, infographic_evaluator=review)
-
-
-def test_email_draft_gets_reviewed_infographic(db, settings, policy):
-    fake = FakeImages()
-    llm = img_gateway()
-    rt, cid, pid = setup(db, settings, policy, llm, images=fake)
-    assert Orchestrator(rt).process_prospect(pid) == S.AWAITING_APPROVAL
-    m = rt.db.one("SELECT * FROM messages")
-    asset = msg.active_asset(rt.db, str(m["id"]))
-    assert asset and asset["passed"] and m["image_sha256"] == asset["sha256"] == hashlib.sha256(bytes(asset["bytes"])).hexdigest()
-    assert m["evaluation_passed"] and m["evaluation"]["image"]["passed"] and IMAGE_MARKER in m["body"]
-    assert len(bytes(asset["bytes"])) <= 250_000 and asset["width"] == 1200
-    prompt = fake.prompts[0]
-    assert '"From Purchase Request to Stocked Shelves"' in prompt and "Render ONLY the quoted strings" in prompt
-    evaluator_call = next(c for c in llm.calls if c["worker"] == "infographic_evaluator")
-    assert evaluator_call["images"] and evaluator_call["images"][0][0] == "image/jpeg"     # the reviewer sees the image
-    assert BRAND_NOTE.strip() in evaluator_call["user"]                                      # ...with our logo, declared approved
-    assert asset["height"] == Image.open(io.BytesIO(bytes(asset["bytes"]))).height > 509    # logo strip included in the approved image
-    assert '"AUTOMATED"' in prompt and "do not draw a logo" in prompt
-
-
-def test_failing_image_review_goes_to_operator_then_waiver(db, settings, policy):
-    fake = FakeImages()
-    rt, cid, pid = setup(db, settings, policy, img_gateway(review=bad_review), images=fake)
-    assert Orchestrator(rt).process_prospect(pid) == S.DRAFT_NEEDS_OPERATOR
-    m = rt.db.one("SELECT * FROM messages")
-    assert len(fake.prompts) == 2 and "fix spelling" in fake.prompts[1]                   # bounded retry with feedback
-    assert msg.active_asset(rt.db, str(m["id"])) is None and not m["evaluation_passed"]
-    with pytest.raises(msg.MessageStateError):
-        msg.approve(rt.db, str(m["id"]), "operator")
-    # operator removes the image deliberately and re-evaluates
-    from dentrebair.agents.outreach.stage import reevaluate_message
-    msg.set_image(rt.db, str(m["id"]), None, "operator")
-    reevaluate_message(rt, str(m["id"]))
-    m = rt.db.one("SELECT * FROM messages")
-    assert m["image_waived"] and m["evaluation_passed"] and m["status"] == "APPROVAL_REQUIRED"
-
-
-@pytest.mark.critical
-def test_swapping_or_tampering_image_invalidates_approval(db, policy):
-    t = FakeTransport()
-    rt, cid, pid = setup(db, make_settings(live_sending_enabled=True), policy, img_gateway(), images=FakeImages())
-    rt.transport = t
-    from dentrebair.orchestrator.runtime import register_tools
-    from dentrebair.orchestrator.tools import ToolRegistry
-    rt.tools = ToolRegistry()
-    register_tools(rt)
-    Orchestrator(rt).process_prospect(pid)
-    m = rt.db.one("SELECT * FROM messages")
-    msg.approve(rt.db, str(m["id"]), "operator")
-    rt.db.run("UPDATE message_assets SET bytes = bytes || '\\x00'::bytea WHERE message_id=%s AND status='ACTIVE'", (m["id"],))
-    rep = ExecutionService(rt).send(str(m["id"]))
-    assert rep.status == "BLOCKED" and any(c.name == "content_matches_approval" and "image" in c.detail for c in rep.failed_checks)
-    assert t.calls == []
-
-
-@pytest.mark.critical
-def test_inline_image_is_sent_exactly_as_approved(db, policy):
-    t = FakeTransport()
-    rt, cid, pid = setup(db, make_settings(live_sending_enabled=True), policy, img_gateway(), images=FakeImages())
-    rt.transport = t
-    from dentrebair.orchestrator.runtime import register_tools
-    from dentrebair.orchestrator.tools import ToolRegistry
-    rt.tools = ToolRegistry()
-    register_tools(rt)
-    for mb in rt.db.all("SELECT id FROM mailboxes"):
-        rt.db.run("UPDATE mailboxes SET provider_ref='AC'||key, health='{\"ok\": true}', last_health_check_at=now() WHERE id=%s", (mb["id"],))
-    Orchestrator(rt).process_prospect(pid)
-    rt.db.run("UPDATE contact_emails SET is_mock=false")        # stand-in for a real ReachHunt-verified address
-    m = rt.db.one("SELECT * FROM messages")
-    msg.approve(rt.db, str(m["id"]), "operator")
-    rep = ExecutionService(rt).send(str(m["id"]))
-    assert rep.status == "SENT", rep.detail
-    sent = t.calls[0][1]
-    asset = msg.active_asset(rt.db, str(m["id"]))
-    att = sent["attachments"][0]
-    assert att["cid"] == "infographic" and att["contentType"] == "image/jpeg" and base64.b64decode(att["content"]) == bytes(asset["bytes"])
-    assert 'src="cid:infographic"' in sent["html"] and "[Image:" in sent["text"]
-    stored = rt.db.one("SELECT payload FROM outbox")["payload"]
-    assert "attachments" not in stored and stored["image"]["sha256"] == asset["sha256"]     # no image bytes in the ledger
-    # signature with the logo, attached inline from the brand file
-    logo = signature_logo(rt.policy)
-    assert "Deepak<br>AI Consultant | Business Automations" in sent["html"] and '<a href="https://dentrebair.com/">dentrebair.com</a>' in sent["html"]
-    assert f'src="cid:{logo["cid"]}"' in sent["html"] and "[[logo]]" not in sent["html"] + sent["text"]
-    assert "Deepak\nAI Consultant | Business Automations\ndentrebair.com (https://dentrebair.com/)" in sent["text"]
-    logo_att = next(a for a in sent["attachments"] if a["cid"] == logo["cid"])
-    assert base64.b64decode(logo_att["content"]) == logo["path"].read_bytes() and stored["signature_logo"]["sha256"] == logo["sha256"]
-
-
-def test_signature_logo_swapped_after_queueing_is_refused(db, policy):
-    rt = setup(db, make_settings(), policy, img_gateway())[0]
-    ex = ExecutionService(rt)
-    logo = signature_logo(rt.policy)
-    payload = {"to": "a@b.c", "subject": "s", "text": "t", "html": "h", "signature_logo": {**{k: logo[k] for k in ("cid", "media_type", "filename")},
-                                                                                          "sha256": "0" * 64}}
-    with pytest.raises(RuntimeError, match="signature logo file changed"):
-        ex._with_attachments(payload)
 
 
 def test_signature_renders_link_and_logo_or_drops_the_marker():

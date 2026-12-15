@@ -17,18 +17,16 @@ from dentrebair.agents.llm import ScriptedGateway
 from dentrebair.config import ROOT
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.enums import DraftStatus, Outcome
+from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.sending import EngineSender, SendError, events_for, mark_sent_elsewhere, record_outcome, suggested_outcome
 from dentrebair.execution.mailboxes import authorise_mailbox, sending_day, sync_mailboxes
 from dentrebair.execution.monitor import MailboxMonitor
-from dentrebair.execution.service import ExecutionService
 from dentrebair.execution.suppression import is_suppressed, suppress
 from dentrebair.integrations.hostinger.transport import InboundMessage
 from dentrebair.persistence.db import J
 from tests.conftest import make_settings
-from tests.helpers import FakeTransport, make_rt, seed_sendable
-from tests.test_engine_outreach import (BODY_L1, DOMAIN, SUBJECT, FakeVerifier, draft_of, drafted, opp_row,  # noqa: F401
-                                        outreach)
-from tests.test_engine_research import make  # noqa: F401
+from tests.helpers import FakeTransport, make_rt
+from tests.engine_kit import BODY_L1, DOMAIN, SUBJECT, FakeVerifier, draft_of, drafted, opp_row, outreach  # noqa: F401
 
 pytestmark = pytest.mark.critical
 
@@ -85,7 +83,7 @@ def counter(db, mailbox_id, dry=False):
 
 # ================================================================ schema
 def test_sql_check_lists_match_enums(db):
-    from tests.test_engine_screening import check_values
+    from tests.engine_kit import check_values  # noqa: F401
     assert check_values(db, "engine_outcomes_outcome_check") == {o.value for o in Outcome}
     assert check_values(db, "engine_drafts_status_check") == {s.value for s in DraftStatus}
     sql = (ROOT / "migrations" / "018_engine_sending.sql").read_text()
@@ -306,7 +304,7 @@ def test_timeout_after_acceptance_is_reconciled_not_retried(w):
         dr.edit(w.db, w.x.rt.cfg, w.x.did, subject=SUBJECT, body=BODY_L1.replace("Glad", "Happy"), actor="operator")
     w.t.mode = "accept"
     assert send(w).status == "BLOCKED" and len(w.t.calls) == 1          # no second send while uncertain
-    assert ExecutionService(w.rt).reconcile_pending() == {rep.outbox_id: "ACCEPTED"}
+    assert EngineSender(w.rt, EngineConfig.load(w.rt.policy)).reconcile_pending() == {rep.outbox_id: "ACCEPTED"}
     ob = outbox(w.db, w.x.did)[0]
     assert ob["status"] == "ACCEPTED" and ob["provider_message_id"]
     assert opp_row(w.db, w.x.oid)["state"] == "sent" and draft_of(w.db, w.x.oid)["status"] == "sent"
@@ -316,9 +314,9 @@ def test_timeout_before_acceptance_allows_one_retry_after_the_grace_period(w):
     w.t.mode = "timeout_before_accept"
     rep = send(w)
     assert rep.status == "UNCERTAIN"
-    assert ExecutionService(w.rt).reconcile_pending() == {rep.outbox_id: "UNCERTAIN"}       # inside the grace period
+    assert EngineSender(w.rt, EngineConfig.load(w.rt.policy)).reconcile_pending() == {rep.outbox_id: "UNCERTAIN"}       # inside the grace period
     w.db.run("UPDATE outbox SET last_attempt_at=now() - interval '20 minutes' WHERE id=%s", (rep.outbox_id,))
-    assert ExecutionService(w.rt).reconcile_pending() == {rep.outbox_id: "FAILED"}
+    assert EngineSender(w.rt, EngineConfig.load(w.rt.policy)).reconcile_pending() == {rep.outbox_id: "FAILED"}
     mb = w.db.one("SELECT id FROM mailboxes WHERE key='deepak'")["id"]
     assert counter(w.db, mb) == 0 and dr.active_approval(w.db, w.x.did) is not None
     w.t.mode = "accept"
@@ -335,20 +333,6 @@ def test_a_definite_failure_releases_the_slot_and_is_not_retried(w):
     assert send(w).status == "DUPLICATE" and len(w.t.calls) == 1
 
 
-# ================================================================ shared with the legacy pipeline
-def test_an_address_the_legacy_pipeline_already_emailed_is_not_emailed_again(w):
-    legacy = seed_sendable(w.rt, contact_name="S.haddad Legacy", domain=DOMAIN, country="AE")
-    assert legacy["email"] == RECIPIENT
-    assert ExecutionService(w.rt).send(legacy["message_id"]).status == "SENT"
-    rep = send(w)
-    assert "not_duplicate" in failed(rep) and len(w.t.calls) == 1
-
-
-def test_the_legacy_pipeline_does_not_email_an_address_the_engine_emailed(w):
-    assert send(w).status == "SENT"
-    legacy = seed_sendable(w.rt, contact_name="S.haddad Legacy", domain=DOMAIN, country="AE")
-    rep = ExecutionService(w.rt).send(legacy["message_id"])
-    assert rep.status == "BLOCKED" and "not_duplicate" in {c.name for c in rep.failed_checks}
 
 
 # ================================================================ sent elsewhere
@@ -403,7 +387,7 @@ def test_a_reply_waits_on_the_opportunity_with_a_suggested_outcome(db, policy, d
     llm = ScriptedGateway({"reply_classifier": {"label": "POSITIVE", "meeting_requested": True, "summary": "wants a call (FIXTURE)"}})
     w = build(db, policy, drafted, llm=llm)
     assert send(w).status == "SENT"
-    ExecutionService(w.rt).reconcile_pending()
+    EngineSender(w.rt, EngineConfig.load(w.rt.policy)).reconcile_pending()
     msgid = outbox(db, w.x.did)[0]["provider_message_id"]
     w.t.inbox.append(inbound(700, RECIPIENT, in_reply_to=msgid))
     w.t.texts[700] = "Yes, a short call next week works."

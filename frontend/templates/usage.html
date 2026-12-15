@@ -34,21 +34,20 @@
 
 <section>
 <h2>Per email</h2>
-<div class="table-scroll"><table><thead><tr><th>Drafted</th><th>Company</th><th>To</th><th>From</th><th>Status</th><th class="num">Searches</th><th class="num">AI tokens</th><th class="num">AI cost</th><th class="num">Image</th><th class="num">Reacher checks</th><th class="num">ReachHunt credits</th><th class="num">Total</th></tr></thead><tbody>
+<div class="table-scroll"><table><thead><tr><th>Drafted</th><th>Company</th><th>To</th><th>From</th><th>Status</th><th class="num">Searches</th><th class="num">Spent</th></tr></thead><tbody>
 {% for e in emails %}<tr>
-<td class="nowrap muted">{{ (e.created_at|when) }}</td><td>{{ e.company }}</td><td><a href="/messages/{{ e.id }}">{{ e.recipient }}</a></td>
+<td class="nowrap muted">{{ (e.created_at|when) }}</td><td><a href="/engine/opportunities/{{ e.opportunity_id }}">{{ e.company }}</a></td><td>{{ e.recipient or 'No address yet' }}</td>
 <td class="muted">{{ e.mailbox or '' }}</td>
 <td>{{ state(e.status) }}{% if e.sends %}<span class="sub">{{ 'dry run' if e.dry else 'sent' }} {{ (e.last_send|when) if e.last_send else '' }}</span>{% endif %}</td>
-<td class="num">{{ e.searches }}<br>{{ usd(e.search_usd) }}</td><td class="num">{{ "{:,.0f}".format(e.ai_tokens|float) }}<br>{{ e.ai_calls }} calls</td><td class="num">{{ usd(e.ai_usd) }}</td><td class="num">{{ usd(e.image_usd) }}</td>
-<td class="num">{{ "{:,.0f}".format(e.reacher_checks|float) }}</td><td class="num">{{ "{:,.0f}".format(e.rh_credits|float) }}</td>
+<td class="num">{{ "{:,.0f}".format(e.searches|float) }}</td>
 <td class="num"><b>{{ usd(e.total_usd) }}</b></td></tr>
-{% else %}<tr><td colspan="12" class="empty">No emails drafted yet. Each drafted email shows its full research and drafting cost here.</td></tr>{% endfor %}</tbody></table></div>
-<p class="note">An email's cost includes all research, qualification and drafting for its company, plus its image. If one company gets more than one email, each row shows the company's full spend.</p>
+{% else %}<tr><td colspan="7" class="empty">No emails drafted yet. Each drafted email shows what was spent on its company here.</td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Spent is everything recorded for the company: finding contacts, the LinkedIn check, drafting and the image.</p>
 </section>
 
 {% if misses %}<section><h2>Spend on companies without an email</h2>
-<div class="table-scroll"><table><thead><tr><th>Company</th><th>Outcome</th><th class="num">Calls</th><th class="num">Spent</th></tr></thead><tbody>
-{% for m in misses %}<tr><td><a href="/prospects/{{ m.id }}">{{ m.company }}</a></td><td>{{ state(m.state) }}</td><td class="num">{{ m.calls }}</td><td class="num">{{ usd(m.cost) }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+<div class="table-scroll"><table><thead><tr><th>Company</th><th class="num">Calls</th><th class="num">Spent</th></tr></thead><tbody>
+{% for m in misses %}<tr><td>{% if m.campaign_id %}<a href="/engine/companies/{{ m.id }}?campaign={{ m.campaign_id }}">{{ m.company }}</a>{% else %}{{ m.company }}{% endif %}</td><td class="num">{{ m.calls }}</td><td class="num">{{ usd(m.cost) }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
 
 <section>
 <h2>Per mailbox (Hostinger)</h2>

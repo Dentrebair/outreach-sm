@@ -60,8 +60,10 @@ def _check_host(host: str) -> None:
     except socket.gaierror as exc:
         raise FetchRefused("ERROR", f"cannot resolve {host}: {exc}")
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])      # a scoped IPv6 address carries "%en0"
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:      # ::ffff:127.0.0.1 is 127.0.0.1
+            ip = ip.ipv4_mapped
+        if not ip.is_global or ip.is_multicast:     # private, loopback, link-local, carrier NAT, reserved, unspecified
             raise FetchRefused("BLOCKED_NETWORK", f"{host} resolves to non-public address {ip}")
 
 

@@ -34,22 +34,6 @@ def counts_today(db: Database, day: date, dry_run: bool) -> dict[str, int]:
     return {str(r["mailbox_id"]): int(r["sent_count"]) for r in rows}
 
 
-def assign_mailbox(db: Database, contact_id: str) -> tuple[str, str]:
-    """Return (mailbox_id, thread_id). Existing conversations keep their mailbox; new ones rotate."""
-    with db.tx() as c:
-        c.execute("SELECT pg_advisory_xact_lock(hashtext('mailbox-assign'))")
-        t = c.execute("SELECT id, mailbox_id FROM threads WHERE contact_id=%s AND channel='email'", (contact_id,)).fetchone()
-        if t:
-            return str(t["mailbox_id"]), str(t["id"])
-        mb = c.execute("SELECT id FROM mailboxes WHERE status='ACTIVE' AND daily_limit > 0 "
-                       "ORDER BY last_assigned_at ASC NULLS FIRST, key LIMIT 1").fetchone()
-        if not mb:
-            raise RuntimeError("no active mailbox available for allocation")
-        c.execute("UPDATE mailboxes SET last_assigned_at=clock_timestamp() WHERE id=%s", (mb["id"],))
-        t = c.execute("INSERT INTO threads(contact_id, mailbox_id) VALUES (%s,%s) RETURNING id", (contact_id, mb["id"])).fetchone()
-        return str(mb["id"]), str(t["id"])
-
-
 def set_mailbox_status(db: Database, mailbox_id: str, status: str, reason: str, actor: str) -> None:
     db.run("UPDATE mailboxes SET status=%s, status_reason=%s WHERE id=%s", (status, reason, mailbox_id))
     db.run("INSERT INTO audit_log(actor, action, target_type, target_id, details) VALUES (%s,%s,'mailbox',%s,jsonb_build_object('reason',%s::text))",

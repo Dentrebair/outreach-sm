@@ -70,14 +70,6 @@ class CollectedLead(BaseModel):
     enriching: bool = False        # an email search is running now (only on single-lead reads)
 
 
-class CollectRequest(BaseModel):
-    pass
-
-
-class CollectResponse(BaseModel):
-    leads: list[CollectedLead]
-
-
 ROLE_ACCOUNTS = {"info", "sales", "contact", "hello", "admin", "support", "office", "enquiries", "inquiries", "team", "hr", "jobs", "careers"}
 
 
@@ -91,12 +83,9 @@ class EnrichmentProvider(ABC):
     asynchronous: bool = False
 
     def find_and_verify(self, req: EnrichmentRequest) -> EnrichmentResult:
-        raise NotImplementedError(f"{self.name} is asynchronous: use request() and collect()")
+        raise NotImplementedError(f"{self.name} is asynchronous: use request()")
 
     def request(self, batch: EnrichmentBatch) -> RequestReceipt:
-        raise NotImplementedError(f"{self.name} is synchronous: use find_and_verify()")
-
-    def collect(self) -> list[CollectedLead]:
         raise NotImplementedError(f"{self.name} is synchronous: use find_and_verify()")
 
 

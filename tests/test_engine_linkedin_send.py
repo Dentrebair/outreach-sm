@@ -25,9 +25,8 @@ from tests.helpers import FakeTransport, make_rt
 from tests.test_engine_email_lookup import SARA_ONLY, FakeReachHunt
 from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
 from tests.test_engine_linkedin_texts import MESSAGE, NOTE, planned, run_texts  # noqa: F401
-from tests.test_engine_outreach import DOMAIN, FakeVerifier, draft_of, outreach  # noqa: F401
-from tests.test_engine_playbooks import work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import DOMAIN, FakeVerifier, draft_of, outreach  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
 from tests.test_engine_sending import ready_mailboxes
 
 pytestmark = pytest.mark.critical

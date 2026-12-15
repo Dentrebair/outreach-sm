@@ -12,9 +12,7 @@ from PIL import Image
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.images import (ImageBrief, ImageDeps, brief_problems, cid_for, design_numbers, images_of, make_handlers,
                                       queue_image, set_image_link, unapproved_lines)
-from tests.test_engine_outreach import (BODY_L1, DOMAIN, SUBJECT, FakeVerifier, draft_of, drafted, opp_row,  # noqa: F401
-                                        outreach, work)
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import BODY_L1, DOMAIN, SUBJECT, FakeVerifier, draft_of, drafted, opp_row, outreach, work  # noqa: F401
 from tests.test_engine_sending import build
 
 pytestmark = pytest.mark.images_required

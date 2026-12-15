@@ -17,9 +17,9 @@ from dentrebair.engine.linkedin import run_checks
 from dentrebair.engine.linkedin_texts import KIND, check_linkedin, queue_texts
 from tests.test_engine_email_lookup import SARA_ONLY
 from tests.test_engine_linkedin import chosen, rh_with  # noqa: F401
-from tests.test_engine_outreach import DOMAIN, FakeVerifier, ctx, draft_of, outreach  # noqa: F401
-from tests.test_engine_playbooks import work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import DOMAIN, FakeVerifier, draft_of, outreach  # noqa: F401
+from tests.test_engine_outreach import ctx  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
 
 pytestmark = pytest.mark.critical
 

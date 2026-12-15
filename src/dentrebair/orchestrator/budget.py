@@ -73,11 +73,3 @@ class Budget:
                 raise BudgetExceeded("duration_seconds", self.duration_limit_s, elapsed, 0, self.scope)
 
 
-def start_new_round(db: Database, campaign_id: str, prospect_id: str, actor: str, reason: str) -> None:
-    """Operator grants a fresh per-prospect allowance. Campaign-wide USD spend still counts everything."""
-    db.run("INSERT INTO budget_ledger(campaign_id, prospect_id, scope, kind, amount, detail) VALUES (%s,%s,'prospect','round_start',0,%s)",
-           (campaign_id, prospect_id, f"{actor}: {reason}"[:300]))
-
-
-def unlimited(db: Database) -> Budget:
-    return Budget(db=db, campaign_id=None, prospect_id=None, scope="system")

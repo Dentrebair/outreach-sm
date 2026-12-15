@@ -126,7 +126,3 @@ def render(body: str, signature: str, footer: str, *, image_cid: str | None = No
     return doc, "\n\n".join(p for p in text_parts if p)
 
 
-def plain_body(body: str) -> str:
-    """Body text as the recipient reads it (used for word counts and evaluation)."""
-    blocks = [b for b in _blocks(body) if b != [IMAGE_MARKER]]
-    return "\n\n".join("\n".join(_inline_text(ln) for ln in b) for b in blocks)

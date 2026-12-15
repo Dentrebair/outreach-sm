@@ -7,9 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dentrebair.api.app import create_app
-from dentrebair.execution import messages as msg
 from tests.conftest import make_settings
-from tests.helpers import make_rt, seed_sendable
+from tests.helpers import make_rt
 
 
 
@@ -20,7 +19,7 @@ def ui(db, policy):
     return rt, client
 
 
-def token(client, path="/"):
+def token(client, path="/engine"):
     r = client.get(path)
     assert r.status_code == 200, r.text[:500]
     m = re.search(r'name="csrf" value="([^"]+)"', r.text)
@@ -30,100 +29,76 @@ def token(client, path="/"):
 @pytest.mark.critical
 def test_no_login_but_only_local_hosts_are_served(ui):
     rt, client = ui
-    assert client.get("/").status_code == 200
-    assert client.get("/", headers={"host": "127.0.0.1:8000"}).status_code == 200
-    assert client.get("/", headers={"host": "evil.example"}).status_code == 403          # DNS-rebinding style request
+    assert client.get("/engine").status_code == 200
+    assert client.get("/engine", headers={"host": "127.0.0.1:8000"}).status_code == 200
+    assert client.get("/engine", headers={"host": "evil.example"}).status_code == 403    # DNS-rebinding style request
+
+
+def test_home_opens_ranked_opportunities(ui):
+    rt, client = ui
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/engine"
 
 
 @pytest.mark.critical
 def test_post_without_csrf_token_is_rejected(ui):
     rt, client = ui
-    w = seed_sendable(rt, approve=False)
-    client.get("/")
-    r = client.post(f"/messages/{w['message_id']}/action", data={"action": "approve"})
-    assert r.status_code == 403
-    assert msg.active_approval(rt.db, w["message_id"]) is None
+    client.get("/mailboxes")
+    r = client.post("/controls", data={"action": "emergency_stop"})
+    assert r.status_code == 403 and not rt.repo.emergency_stopped()
 
 
 def test_all_pages_render(ui):
     rt, client = ui
-    w = seed_sendable(rt)
-    for path in ["/", "/campaigns/new", f"/campaigns/{w['campaign_id']}", f"/prospects/{w['prospect_id']}", "/contacts", "/outreach",
-                 "/outreach?status=APPROVED", f"/messages/{w['message_id']}", "/mailboxes", "/learning"]:
+    for path in ["/engine", "/engine/upload", "/dashboard", "/followups", "/contacts", "/mailboxes", "/usage"]:
         r = client.get(path)
         assert r.status_code == 200, (path, r.text[:800])
-    assert client.get(f"/campaigns/{w['campaign_id']}/export").headers["content-type"].startswith("application/vnd.openxml")
 
 
-def test_message_page_shows_presend_checks(ui):
+def test_old_pipeline_pages_are_gone(ui):
     rt, client = ui
-    w = seed_sendable(rt)
-    page = client.get(f"/messages/{w['message_id']}").text
-    for name in ("opportunity_qualified", "automation_scope", "contact_verified", "not_suppressed", "evaluation_passed", "approval",
-                 "content_matches_approval", "sending_limits", "mailbox_ready", "controls_permit", "not_duplicate", "jurisdiction_requirements"):
-        assert name in page
+    for path in ["/campaigns/new", "/outreach", "/learning", "/playbooks"]:
+        assert client.get(path).status_code == 404, path
 
 
-def test_approve_and_edit_through_ui(ui):
+def test_emergency_stop_from_the_controls(ui):
     rt, client = ui
-    rt.llm = None          # no evaluator available: the edited draft must stay unapprovable
-    w = seed_sendable(rt, approve=False)
-    csrf = token(client, f"/messages/{w['message_id']}")
-    r = client.post(f"/messages/{w['message_id']}/action", data={"action": "approve", "csrf": csrf}, follow_redirects=False)
-    assert r.status_code == 303 and msg.active_approval(rt.db, w["message_id"])["approved_by"] == "operator"
-    r = client.post(f"/messages/{w['message_id']}/action", data={"action": "edit", "csrf": csrf, "subject": "New subject", "body": "New body " * 20},
-                    follow_redirects=False)
-    assert r.status_code == 303
-    assert msg.active_approval(rt.db, w["message_id"]) is None
-    m = rt.db.one("SELECT * FROM messages WHERE id=%s", (w["message_id"],))
-    assert m["version"] == 2 and not m["evaluation_passed"]
-    assert rt.db.one("SELECT COUNT(*) AS n FROM feedback WHERE category='OPERATOR_EDIT'")["n"] == 1
-    r = client.post(f"/messages/{w['message_id']}/action", data={"action": "approve", "csrf": csrf})
-    assert r.status_code == 409 and msg.active_approval(rt.db, w["message_id"]) is None
+    csrf = token(client, "/mailboxes")
+    r = client.post("/controls", data={"csrf": csrf, "action": "emergency_stop"}, follow_redirects=False)
+    assert r.status_code == 303 and rt.repo.emergency_stopped()
+    assert "Emergency stop is active" in client.get("/engine").text
 
 
-def test_create_campaign_and_controls(ui):
+@pytest.mark.critical
+def test_controls_never_redirect_off_the_site(ui):
     rt, client = ui
-    csrf = token(client, "/campaigns/new")
-    r = client.post("/campaigns", data={"csrf": csrf, "name": "Diwali snacks", "industry": "packaged food", "geography": "IN, Bengaluru",
-                                        "prospect_count": 5, "daily_send_limit": 30}, follow_redirects=False)
-    assert r.status_code == 303
-    c = rt.db.one("SELECT * FROM campaigns WHERE name='Diwali snacks'")
-    assert c["status"] == "DRAFT" and c["params"]["geography"] == ["IN", "Bengaluru"] and c["daily_send_limit"] == 30
-    client.post("/controls", data={"csrf": csrf, "action": "emergency_stop"})
-    assert rt.repo.emergency_stopped()
-    assert "Emergency stop is active" in client.get("/").text
-
-
-def test_campaign_limit_above_ceiling_rejected(ui):
-    rt, client = ui
-    csrf = token(client, "/campaigns/new")
-    with pytest.raises(Exception):
-        client.post("/campaigns", data={"csrf": csrf, "name": "x", "industry": "y", "daily_send_limit": 100})
-    assert rt.db.one("SELECT COUNT(*) AS n FROM campaigns WHERE name='x'")["n"] == 0
+    csrf = token(client, "/mailboxes")
+    for bad in ("https://evil.example/", "//evil.example/", "/\\evil.example"):
+        r = client.post("/controls", data={"csrf": csrf, "action": "emergency_stop", "next": bad}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/") and "evil" not in r.headers["location"], bad
 
 
 @pytest.mark.critical
 def test_refusals_render_as_a_page_with_a_way_back_and_never_for_a_foreign_host(ui):
     rt, client = ui
-    r = client.post("/campaigns", data={"name": "x"}, headers={"referer": "http://testserver/campaigns/new"},
+    r = client.post("/controls", data={"action": "emergency_stop"}, headers={"referer": "http://testserver/mailboxes"},
                     follow_redirects=False)                          # D-081: back to the form, the message at its top
-    assert r.status_code == 303 and r.headers["location"] == "/campaigns/new" and "flash" in r.headers["set-cookie"]
-    page = client.get("/campaigns/new")
+    assert r.status_code == 303 and r.headers["location"] == "/mailboxes" and "flash" in r.headers["set-cookie"]
+    page = client.get("/mailboxes")
     assert '<div class="banner bad" role="alert">CSRF token missing or invalid; reload the page' in page.text
-    assert 'role="alert"' not in client.get("/campaigns/new").text                     # shown once
-    r = client.post("/campaigns", data={"name": "x"})                                  # no page to go back to
+    assert 'role="alert"' not in client.get("/mailboxes").text                         # shown once
+    r = client.post("/controls", data={"action": "emergency_stop"})                    # no page to go back to
     assert r.status_code == 403 and "CSRF token missing or invalid. Reload the page" in r.text   # D-093: no semicolons on screen
     r = client.get("/no-such-page")
     assert r.status_code == 404 and "Page not found" in r.text and "<h1>" in r.text
-    for path in ("/", "/no-such-page"):                       # the UI is never rendered for another host
+    for path in ("/engine", "/no-such-page"):                 # the UI is never rendered for another host
         r = client.get(path, headers={"host": "evil.example"})
         assert r.status_code in (403, 404) and r.headers["content-type"].startswith("text/plain") and "<html" not in r.text
 
 
 def test_shell_has_a_banner_favicon_and_a_theme_switch_hidden_without_scripts(ui):
     rt, client = ui
-    page = client.get("/").text
+    page = client.get("/engine").text
     assert '<header class="sidebar">' in page and "<aside" not in page
     assert '<button type="button" class="secondary theme-toggle" id="theme-toggle" aria-pressed="false" hidden>' in page
     assert '<script src="/static/theme.js"></script>' in page and '<script src="/static/app.js" defer></script>' in page
@@ -138,3 +113,16 @@ def test_system_text_is_shown_as_sentences_without_semicolons():
         "Checking whether they are on LinkedIn. The LinkedIn step runs every 2 minutes"
     assert prose("2 quote not on its page; 1 page could not be opened;") == "2 quote not on its page. 1 page could not be opened"
     assert prose(None) == ""
+
+
+def test_security_headers_and_no_redirect_off_site_from_an_error(ui):
+    """Cleanup (D-118): framing and sniffing are refused on every page; a refused form never sends the browser to
+    another site, even when its Referer says "//other.site"."""
+    _, client = ui
+    r = client.get("/engine")
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["x-content-type-options"] == "nosniff"
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    token = client.cookies.get("csrf")
+    r = client.post("/controls", data={"action": "bogus", "csrf": token}, follow_redirects=False,
+                    headers={"referer": "http://testserver//evil.example/x"})
+    assert "evil.example" not in r.headers.get("location", "")

@@ -1,4 +1,4 @@
-"""D-074: the operator's pain points become evidence once their quote is checked; research works without web search.
+"""D-074: the operator's pain points become evidence once their quote is checked.
 
 Companies, pages, quotes and posts are synthetic fixtures; the model and fetcher are fakes.
 """
@@ -6,14 +6,11 @@ from __future__ import annotations
 
 import pytest
 
-from dentrebair.engine import evidence as ev
 from dentrebair.engine import uploads
 from dentrebair.engine.enums import Basis
-from dentrebair.engine.opportunities import source_basis
+from dentrebair.engine.evidence import source_basis
 from dentrebair.engine.tasks import run_one
-from tests.test_engine_research import FakeSearch, answer, claim, dims, make, opp, ref, research_row, run, sources_by_type  # noqa: F401
-from tests.test_engine_screening import FakeFetcher, make_engine
-from tests.test_engine_screening import answer as screen_answer
+from tests.engine_kit import FakeFetcher, make_engine  # noqa: F401
 from tests.test_engine_uploads import upload
 
 pytestmark = pytest.mark.critical
@@ -48,7 +45,7 @@ def test_a_company_has_several_pain_points_and_a_pain_point_repeated_on_a_contac
 
 def test_screening_checks_each_quote_on_its_page_and_takes_a_linkedin_quote_as_yours(db):
     fetcher = FakeFetcher({NEWS: NEWS_TEXT})
-    rt, _, _ = make_engine(db, answers=screen_answer(7, 6), fetcher=fetcher)
+    rt, _, _ = make_engine(db, fetcher=fetcher)
     res = upload(db, rt.cfg, csv_bytes(
         f"Alpha Fixture,alpha-fixture.example,AE,Dubai,Orders re-keyed by hand,news,{NEWS},"
         "“still re-keys every distributor order by hand”,2026-11-20,,,,,,",
@@ -83,91 +80,6 @@ def test_a_quote_from_your_sheet_is_a_third_partys_word_and_a_linked_page_on_the
                         "alpha-fixture.example") == Basis.COMPANY_STATEMENT
 
 
-def test_research_does_not_search_or_plan_by_default_and_can_cite_your_quote(db, make):
-    def cites_quote(user):
-        q = sources_by_type(user)["operator_quote"][0]
-        return answer([claim("C1", [ref(q, "quotes take us three days")])],
-                      [opp("O1", ["C1"], d=dims(evidence_quality=(7, ["C1"]), commercial_value=(7, ["C1"])))])
-
-    search = FakeSearch()
-    rt, cid, co, llm = make(research=cites_quote, search=search)
-    with db.tx() as c:
-        ev.store(c, co, None, [ev.EvidenceIn(source_type="operator_quote", url=POST, publisher="LinkedIn (quote from your sheet)",
-                                             retrieval_status="operator", excerpt="We lose deals because quotes take us three days",
-                                             is_mock=True)])
-    run(db, rt, cid, co)
-    assert search.behaviour.calls == []
-    assert [c["worker"] for c in llm.calls] == ["engine_research"]                 # no search plan is paid for
-    row = research_row(db, co)
-    assert row["opportunities"] == 1 and any("web search is off" in n for n in row["notes"])
-    basis = db.one("SELECT basis, classification FROM engine_claims WHERE research_id=%s", (row["id"],))
-    assert (basis["basis"], basis["classification"]) == ("third_party", "reported_claim")
-
-
-# ================================================================ D-075: a below-threshold opportunity waits for the operator
-def test_a_below_threshold_opportunity_waits_with_its_score_and_verify_anyway_sends_it_on(db, make):
-    from dentrebair.engine import board
-    from dentrebair.engine.playbooks import mark_exception
-    from dentrebair.engine.runtime import after_routing
-
-    def weak(user):
-        home = sources_by_type(user)["homepage"][0]
-        return answer([claim("C1", [ref(home, "our team prepares each quote manually")])],
-                      [opp("O1", ["C1"], d=dims(evidence_quality=(3, ["C1"]), commercial_value=(3, ["C1"])))])
-
-    rt, cid, co, _ = make(research=weak)
-    run(db, rt, cid, co)
-    assert db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind IN ('verify', 'playbook')", (co,)) is None
-    s = board.statuses(db, cid, co)[0]
-    assert (s.current.name, s.current.status) == ("Opportunity verified", "waiting") and s.finished   # the batch can move on
-    assert "scored 30, below the 40 that goes on by itself" in s.current.detail and "Verify it anyway" in s.current.action
-    oid = s.current.verify_anyway
-    after_routing(db, mark_exception(db, rt.budget, rt.cfg, oid, "their post confirms the backlog (FIXTURE)", actor="test"),
-                  cid, co)
-    nxt = db.one("SELECT kind, status FROM engine_research_tasks WHERE company_id=%s AND kind IN ('verify', 'playbook')", (co,))
-    assert nxt is not None and nxt["status"] == "queued"
-    assert board.statuses(db, cid, co)[0].steps[3].verify_anyway == ""
-
-
-def test_the_company_page_offers_verify_anyway_and_the_button_queues_the_next_step(db, make, policy):
-    from fastapi.testclient import TestClient
-
-    from dentrebair.api.app import create_app
-    from tests.conftest import make_settings
-    from tests.helpers import make_rt
-
-    def weak(user):
-        home = sources_by_type(user)["homepage"][0]
-        return answer([claim("C1", [ref(home, "our team prepares each quote manually")])],
-                      [opp("O1", ["C1"], d=dims(evidence_quality=(3, ["C1"]), commercial_value=(3, ["C1"])))])
-
-    rt, cid, co, _ = make(research=weak)
-    run(db, rt, cid, co)
-    client = TestClient(create_app(make_rt(db, make_settings(), policy)))
-    client.app.state.engine = rt
-    page = client.get(f"/engine/companies/{co}?campaign={cid}")
-    assert page.status_code == 200 and "Verify it anyway" in page.text and "below the 40" in page.text
-    csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    oid = page.text.split("/verify-anyway", 1)[0].rsplit("/engine/opportunities/", 1)[1]
-    r = client.post(f"/engine/opportunities/{oid}/verify-anyway", data={"csrf": csrf, "campaign": cid, "reason": ""},
-                    follow_redirects=False)
-    assert r.status_code == 400                                                 # a reason is required
-    r = client.post(f"/engine/opportunities/{oid}/verify-anyway",
-                    data={"csrf": csrf, "campaign": cid, "reason": "their post confirms the backlog (FIXTURE)"},
-                    follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == f"/engine/companies/{co}?campaign={cid}"
-    assert db.one("SELECT exception_by FROM engine_opportunities WHERE id=%s", (oid,))["exception_by"] == "operator"
-    assert db.one("SELECT 1 AS x FROM engine_research_tasks WHERE company_id=%s AND kind IN ('verify', 'playbook')", (co,))
-
-
-def test_a_failed_playbook_shows_on_the_verification_step_with_try_again():
-    from dentrebair.engine.board import Step, _not_verified
-    step = Step("Opportunity verified")
-    _not_verified(step, {"id": "t-1", "status": "failed", "last_error": "model timed out (FIXTURE)"}, [], 40, None)
-    assert step.status == "stopped" and step.retry_task == "t-1" and step.detail.startswith("first testing a gap")
-
-
-# ================================================================ D-077: the list page
 def test_a_list_tab_shows_a_short_name():
     from dentrebair.api.presentable import list_label
     assert list_label("Upload US_SMB_Leads_Company_Website_Country_Dec2026.xlsx 2026-12-12") == "US SMB Leads Company Websit…"

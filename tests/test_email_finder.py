@@ -4,17 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 
-from dentrebair.execution.reachhunt_sync import sync_enrichment
-from dentrebair.execution.service import ExecutionService
 from dentrebair.integrations.email_finder.reacher import ReacherCheck, ReacherFinder, candidate_addresses, name_parts
 from dentrebair.integrations.enrichment.adapter import EmailStatus, EnrichmentRequest
-from dentrebair.orchestrator.runner import Orchestrator
-from dentrebair.orchestrator.runtime import register_tools
-from dentrebair.orchestrator.state import S
-from dentrebair.orchestrator.tools import ToolRegistry
-from tests.test_reachhunt import world
 
 FIXTURES = Path(__file__).parent / "fixtures" / "reacher"
 
@@ -108,107 +100,8 @@ def test_every_pattern_rejected():
     assert "rejected every common pattern" in res.failure_reason
 
 
-# ---------------------------------------------------------------- in the pipeline: Reacher first, then ReachHunt
-def with_finder(rt, fake):
-    rt.email_finder = ReacherFinder(fake)
-    rt.tools = ToolRegistry()
-    register_tools(rt)
-    return rt
 
 
-def test_found_by_pattern_skips_reachhunt(db, policy):
-    rt, rh, cid, pid = world(db, policy)
-    with_finder(rt, FakeReacher(mailboxes={"ravi.menon@acmefoods.in"}))
-    assert Orchestrator(rt).process_prospect(pid) == S.AWAITING_APPROVAL
-    e = rt.db.one("SELECT * FROM contact_emails")
-    assert (e["email"], e["verification_status"], e["provider"], e["contact_source"]) == (
-        "ravi.menon@acmefoods.in", "VALID", "reacher", "reacher:pattern_guess")
-    assert rt.db.one("SELECT recipient FROM messages")["recipient"] == "ravi.menon@acmefoods.in"
-    assert not any(c[0] == "import" for c in rh.calls)          # nothing sent to ReachHunt, no credits used
-
-
-def test_not_found_by_pattern_goes_to_reachhunt(db, policy):
-    rt, rh, cid, pid = world(db, policy)
-    with_finder(rt, FakeReacher(catch_all=True))
-    assert Orchestrator(rt).process_prospect(pid) == S.AWAITING_ENRICHMENT
-    assert any(c[0] == "import" for c in rh.calls)
-    note = rt.db.one("SELECT email_finder_note FROM contacts WHERE full_name='Ravi Menon'")["email_finder_note"]
-    assert note.startswith("ACCEPT_ALL") and "catch-all" in note
-
-
-def test_imported_unverified_email_is_verified_not_guessed(db, policy):
-    rt, rh, cid, pid = world(db, policy)
-    fake = FakeReacher(mailboxes={"ravi@acmefoods.in"})
-    with_finder(rt, fake)
-    company = rt.repo.get_prospect(pid)["company_id"]
-    contact_id = rt.repo.upsert_contact(company_id=str(company), full_name="Ravi Menon", role="Head of Supply Chain",
-                                        seniority="FUNCTIONAL_DECISION_MAKER", relevance="owns suppliers", linkedin_url=None,
-                                        country="IN", employment_status="UNVERIFIED", employment_evidence=[], source_urls=[], activity={})
-    rt.db.run("UPDATE contacts SET origin='operator_import' WHERE id=%s", (contact_id,))
-    rt.repo.add_contact_email(contact_id=contact_id, email="ravi@acmefoods.in", status="NOT_VERIFIED", verified_at=None, provider="operator",
-                              provider_ref=None, contact_source="import", confidence=None, failure_reason=None, is_mock=False)
-    assert Orchestrator(rt).process_prospect(pid) == S.AWAITING_APPROVAL
-    assert fake.checked == ["ravi@acmefoods.in"]                 # verified the known address; no guessing needed
-    assert rt.db.one("SELECT verification_status FROM contact_emails")["verification_status"] == "VALID"
-
-
-# ---------------------------------------------------------------- ReachHunt find started by the agent
-def queued(db, policy):
-    rt, rh, cid, pid = world(db, policy)
-    assert Orchestrator(rt).process_prospect(pid) == S.AWAITING_ENRICHMENT
-    return rt, rh, pid
-
-
-def test_sync_starts_reachhunt_find_once_and_stores_the_result(db, policy):
-    rt, rh, pid = queued(db, policy)
-    assert sync_enrichment(rt)["find_started"] == 1
-    assert sync_enrichment(rt)["find_started"] == 0              # never started (and paid for) twice
-    assert [c for c in rh.calls if c[0] == "find"] == [("find", "lead-ravi-menon-ops")]
-    rh.finish_search("ravi-menon-ops", "ravi.menon@acmefoods.in")
-    stats = sync_enrichment(rt)
-    assert stats["found"] == 1 and stats["advanced"] == 1
-    assert rt.db.one("SELECT contact_source FROM contact_emails")["contact_source"] == "reachhunt:find_email"
-
-
-def test_search_that_ends_without_email_is_not_found(db, policy):
-    rt, rh, pid = queued(db, policy)
-    sync_enrichment(rt)
-    rh.finish_search("ravi-menon-ops", None)
-    assert sync_enrichment(rt)["not_found"] == 0                 # too early to tell
-    rt.db.run("UPDATE contacts SET reachhunt_find_requested_at = now() - interval '10 minutes'")
-    assert sync_enrichment(rt)["not_found"] == 1
-    assert rt.repo.get_prospect(pid)["state"] == S.NO_ELIGIBLE_CONTACT.value
-
-
-def test_out_of_credits_is_reported_and_retried(db, policy):
-    rt, rh, pid = queued(db, policy)
-    rh.out_of_credits = True
-    stats = sync_enrichment(rt)
-    assert stats["find_started"] == 0 and "credits" in stats["find_error"]
-    assert rt.db.one("SELECT reachhunt_find_requested_at FROM contacts")["reachhunt_find_requested_at"] is None
-    rh.out_of_credits = False
-    assert sync_enrichment(rt)["find_started"] == 1
-
-
-def test_daily_find_cap(db, policy):
-    rt, rh, pid = queued(db, policy)
-    policy._data["contacts"]["reachhunt_max_finds_per_day"] = 0
-    stats = sync_enrichment(rt)
-    assert stats["find_started"] == 0 and stats["find_deferred"] == 1 and not any(c[0] == "find" for c in rh.calls)
-
-
-def test_auto_find_can_be_switched_off(db, policy):
-    rt, rh, pid = queued(db, policy)
-    policy._data["contacts"]["reachhunt_auto_find"] = False
-    assert sync_enrichment(rt)["pending"] == 1 and not any(c[0] == "find" for c in rh.calls)
 
 
 # ---------------------------------------------------------------- live switch (D-083)
-@pytest.mark.critical
-def test_live_sending_needs_only_the_switch_and_a_live_mailbox(db, policy):
-    rt, rh, cid, pid = world(db, policy, live=True)
-    ex = ExecutionService(rt)
-    rt.transport.is_live = False
-    assert ex.live_permitted() == (False, "mail transport is not live")
-    rt.transport.is_live = True
-    assert ex.live_permitted()[0]                                # no safety-test run is asked for

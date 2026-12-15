@@ -12,8 +12,8 @@ from dentrebair.engine import drafts as dr
 from dentrebair.engine import uploads
 from tests.conftest import make_settings
 from tests.helpers import make_rt
-from tests.test_engine_outreach import buyers, draft_of, drafter, person
-from tests.test_engine_screening import FakeFetcher, drain, make_engine
+from tests.engine_kit import buyers, draft_of, drafter, person  # noqa: F401
+from tests.engine_kit import FakeFetcher, drain, make_engine  # noqa: F401
 from tests.test_engine_uploads import screen_now
 
 

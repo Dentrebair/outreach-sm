@@ -8,9 +8,8 @@ import socket
 import sys
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
-from dentrebair.config import ROOT, get_policy, get_settings
+from dentrebair.config import get_policy, get_settings
 
 
 def _rt():
@@ -60,55 +59,21 @@ def cmd_mailboxes(a) -> None:
         _print(sync_mailboxes(rt))
 
 
-def cmd_campaign(a) -> None:
-    from dentrebair.schemas.campaign import CampaignParams
-    rt = _rt()
-    if a.action == "create":
-        data = json.loads(Path(a.params).read_text()) if a.params else {}
-        data.setdefault("industry", a.industry or "general")
-        params = CampaignParams(**data)
-        cid = rt.repo.create_campaign(a.name or data.get("name", "campaign"), params.model_dump(mode="json"), params.sending_mode.value,
-                                      params.daily_send_limit)
-        print(cid)
-    elif a.action in ("start", "pause", "stop"):
-        rt.repo.set_campaign_status(a.id, {"start": "RUNNING", "pause": "PAUSED", "stop": "STOPPED"}[a.action], a.actor)
-        print("ok")
-    else:
-        for c in rt.repo.list_campaigns():
-            print(f"{c['id']}  {c['status']:<9} {c['mode']:<18} {c['name']}")
-
-
-def cmd_import(a) -> None:
-    from dentrebair.persistence.excel import import_workbook
-    _print(import_workbook(_rt(), a.campaign, a.file, actor=a.actor))
-
-
-def cmd_export(a) -> None:
-    from dentrebair.persistence.excel import export_workbook
-    print(export_workbook(_rt(), a.campaign, Path(a.out) if a.out else None))
-
-
-def cmd_run(a) -> None:
-    from dentrebair.orchestrator.runner import Orchestrator
-    _print(Orchestrator(_rt()).run_campaign(a.campaign, discover_companies=not a.no_discovery, max_prospects=a.max))
-
-
-def cmd_send_due(a) -> None:
-    from dentrebair.execution.service import ExecutionService
-    reports = ExecutionService(_rt()).send_due(a.campaign)
-    _print([{"message": r.message_id, "status": r.status, "detail": r.detail[:200]} for r in reports])
+def _sender(rt):
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.sending import EngineSender
+    return EngineSender(rt, EngineConfig.load(rt.policy))
 
 
 def cmd_poll(a) -> None:
     from dentrebair.execution.monitor import MailboxMonitor
-    from dentrebair.execution.service import ExecutionService
     rt = _rt()
-    _print({"reconciled": ExecutionService(rt).reconcile_pending(), "inbox": MailboxMonitor(rt).poll()})
+    _print({"reconciled": _sender(rt).reconcile_pending(), "inbox": MailboxMonitor(rt).poll()})
 
 
 def cmd_worker(a) -> None:
-    """Long-running loop: run active campaigns, send what is due, reconcile, poll mailboxes."""
-    w = Worker(_rt(), discover=not a.no_discovery, where="worker")
+    """Long-running loop: the pipeline's tasks, LinkedIn steps, follow-ups, reconciling and mailbox polling."""
+    w = Worker(_rt(), where="worker")
     print(f"worker started (interval {a.interval}s); Ctrl+C to stop")
     while True:
         try:
@@ -124,16 +89,13 @@ def cmd_worker(a) -> None:
 
 
 class Worker:
-    """One pass of the worker: old campaigns, due sends, the new pipeline's tasks and hourly LinkedIn step, mailbox
-    polling. D-070: run by `dentrebair worker` or, on Railway, by a thread inside `dentrebair serve --with-worker`. Each
+    """One pass of the worker: the pipeline's tasks, the LinkedIn steps and follow-ups, reconciling and mailbox polling. D-070: run by `dentrebair worker` or, on Railway, by a thread inside `dentrebair serve --with-worker`. Each
     pass records a heartbeat (`system_controls.worker_heartbeat`) so the pages can say when work was last taken."""
 
-    def __init__(self, rt, *, discover: bool = True, where: str = "worker") -> None:
+    def __init__(self, rt, *, where: str = "worker") -> None:
         from dentrebair.execution.monitor import MailboxMonitor
-        from dentrebair.execution.service import ExecutionService
-        from dentrebair.orchestrator.runner import Orchestrator
-        self.rt, self.discover, self.where = rt, discover, where
-        self.orch, self.ex, self.mon = Orchestrator(rt), ExecutionService(rt), MailboxMonitor(rt)
+        self.rt, self.where = rt, where
+        self.sender, self.mon = _sender(rt), MailboxMonitor(rt)
         self.engine = EngineLoop(rt.db)
         self.last_health = 0.0
 
@@ -148,17 +110,9 @@ class Worker:
                 for al in rt.usage.check_all():
                     out.append(f"USAGE ALERT: {al['service']} has used {al['percent']}% of its budget "
                                f"({float(al['used']):,.2f} of {float(al['budget']):,.2f} {al['unit']})")
-            stopped = rt.repo.emergency_stopped()
-            if not stopped:
-                for c in rt.db.all("SELECT id FROM campaigns WHERE status='RUNNING' AND name NOT LIKE 'bench:%%'"):
-                    out.append(f"campaign {c['id']} {self.orch.run_campaign(str(c['id']), discover_companies=self.discover)}")
-                for r in self.ex.send_due():
-                    out.append(f"send {r.message_id} {r.status} {r.detail[:120]}")
-                out += self.engine.tick()        # D-065: the new pipeline's tasks, and the hourly LinkedIn step
-            out.append(f"poll {self.mon.poll()} {self.ex.reconcile_pending()}")
-            if rt.enrichment.asynchronous:
-                from dentrebair.execution.reachhunt_sync import sync_all
-                out.append(f"reachhunt {sync_all(rt)}")
+            if not rt.repo.emergency_stopped():
+                out += self.engine.tick()        # D-065: the pipeline's tasks and the LinkedIn step
+            out.append(f"poll {self.mon.poll()} {self.sender.reconcile_pending()}")
         except KeyboardInterrupt:
             raise
         except Exception as exc:   # keep the loop alive; the error is in the trace and printed here
@@ -263,28 +217,6 @@ class EngineLoop:
         return out
 
 
-def cmd_bench(a) -> None:
-    from dentrebair.agents.evaluation.benchmark import load_cases, run_benchmark
-    rt = _rt()
-    tiers = a.tiers.split(",")
-    variants = {m: {"model_overrides": {t: [m] for t in tiers}} for m in a.models.split(",")} if a.models else {"current": {}}
-    summary = run_benchmark(rt, load_cases(a.cases), variants, datasets=tuple(a.datasets.split(",")))
-    for name, v in summary["variants"].items():
-        print(f"{name:<45} pass {v['pass_rate']:.0%}  errors {v['error_rate']:.0%}  latency {v['mean_latency_ms']} ms  cost ${v['total_cost_usd']:.4f}")
-    print(f"details: evals/results/benchmark-{summary['run_id']}.json")
-
-
-def cmd_learn(a) -> None:
-    from dentrebair.agents.learning.loop import evaluate_proposal, failure_summary, propose_from_feedback
-    rt = _rt()
-    if a.action == "summary":
-        _print(failure_summary(rt))
-    elif a.action == "propose":
-        print(propose_from_feedback(rt) or "no attributed feedback yet")
-    elif a.action == "evaluate":
-        _print(evaluate_proposal(rt, a.id))
-
-
 def cmd_check(a) -> None:
     """One real call to a provider, printing response field names so mappings can be verified (no secrets printed)."""
     s = get_settings()
@@ -330,25 +262,6 @@ def cmd_check(a) -> None:
         _print(out)
 
 
-def cmd_reachhunt(a) -> None:
-    rt = _rt()
-    if not rt.enrichment.asynchronous:
-        sys.exit("Set ENRICHMENT_PROVIDER=reachhunt and REACHHUNT_API_KEY first")
-    from dentrebair.execution.reachhunt_sync import dm_candidates, sync_all
-    if a.action == "sync":
-        _print(sync_all(rt, a.actor))
-    elif a.action == "status":
-        counts = rt.db.all("SELECT enrichment_status, COUNT(*) AS n FROM contacts GROUP BY 1 ORDER BY 1")
-        waiting = rt.db.one("SELECT COUNT(*) AS n FROM prospects WHERE state='AWAITING_ENRICHMENT'")["n"]
-        _print({"contacts_by_enrichment_status": {r["enrichment_status"]: r["n"] for r in counts},
-                "prospects_awaiting_enrichment": waiting, "approved_not_yet_in_dm_list": len(dm_candidates(rt)),
-                "lists": {k: rt.enrichment.lists.peek(k) or "not created yet (created on first use)" for k in ("enrich", "dm")}})
-    elif a.action == "check":
-        accts = rt.enrichment.client.accounts()
-        _print({"accounts": [{k: x.get(k) for k in ("platform", "status", "throttledUntil")} for x in accts],
-                "linkedin_account_used_for_imports": bool(rt.enrichment.account_id())})
-
-
 def cmd_serve(a) -> None:
     """Local by default. Listening beyond this machine (Railway: --host 0.0.0.0, PORT from the environment) needs the
     password login (D-065): OPERATOR_PASSWORD_HASH must be set."""
@@ -383,13 +296,6 @@ def cmd_stop(a) -> None:
     print(f"emergency stop {a.state}")
 
 
-def cmd_metrics(a) -> None:
-    from dentrebair.telemetry.metrics import compute
-    for m in compute(_rt().db, a.campaign):
-        val = "-" if m["value"] is None else m["value"]
-        print(f"{m['stage']:<16} {m['name']:<38} {val!s:<10} ({m['source']}: {m['numerator']} / {m['denominator']})")
-
-
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="dentrebair", description="Business opportunity intelligence agent")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -402,58 +308,16 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--actor", **actor)
     s.set_defaults(fn=cmd_mailboxes)
 
-    s = sub.add_parser("campaign", help="create/list/start/pause/stop campaigns")
-    s.add_argument("action", choices=["list", "create", "start", "pause", "stop"])
-    s.add_argument("--id")
-    s.add_argument("--name")
-    s.add_argument("--industry")
-    s.add_argument("--params", help="JSON file with CampaignParams")
-    s.add_argument("--actor", **actor)
-    s.set_defaults(fn=cmd_campaign)
-
-    s = sub.add_parser("import-excel", aliases=["import"], help="import companies and contacts from .xlsx or .csv")
-    s.add_argument("campaign")
-    s.add_argument("file")
-    s.add_argument("--actor", **actor)
-    s.set_defaults(fn=cmd_import)
-    s = sub.add_parser("export-excel")
-    s.add_argument("campaign")
-    s.add_argument("--out")
-    s.set_defaults(fn=cmd_export)
-
-    s = sub.add_parser("run", help="one pass of a RUNNING campaign (stages 1-5)")
-    s.add_argument("campaign")
-    s.add_argument("--no-discovery", action="store_true")
-    s.add_argument("--max", type=int)
-    s.set_defaults(fn=cmd_run)
-    s = sub.add_parser("send-due", help="send approved messages (all checks apply)")
-    s.add_argument("--campaign")
-    s.set_defaults(fn=cmd_send_due)
     sub.add_parser("poll", help="reconcile uncertain sends and read replies/bounces").set_defaults(fn=cmd_poll)
-    s = sub.add_parser("worker", help="run campaigns, sending and mailbox monitoring in a loop")
+    s = sub.add_parser("worker", help="run the pipeline, LinkedIn steps, follow-ups and mailbox monitoring in a loop")
     s.add_argument("--interval", type=int, default=120)
     s.add_argument("--once", action="store_true")
-    s.add_argument("--no-discovery", action="store_true")
     s.set_defaults(fn=cmd_worker)
 
-    s = sub.add_parser("bench", help="benchmark models/prompts on labelled cases (no live web or sending)")
-    s.add_argument("--cases", default=str(ROOT / "evals" / "cases"))
-    s.add_argument("--models", help="comma-separated OpenRouter model ids; one variant per model")
-    s.add_argument("--tiers", default="light,reasoning", help="tiers the --models replace")
-    s.add_argument("--datasets", default="dev")
-    s.set_defaults(fn=cmd_bench)
-    s = sub.add_parser("learn")
-    s.add_argument("action", choices=["summary", "propose", "evaluate"])
-    s.add_argument("--id")
-    s.set_defaults(fn=cmd_learn)
     s = sub.add_parser("check", help="verify a provider integration with one real call")
     s.add_argument("provider", choices=["search", "openrouter", "hostinger"])
     s.add_argument("--query")
     s.set_defaults(fn=cmd_check)
-    s = sub.add_parser("reachhunt", help="sync found emails / DM audience with ReachHunt, show status, or check the key")
-    s.add_argument("action", choices=["sync", "status", "check"])
-    s.add_argument("--actor", **actor)
-    s.set_defaults(fn=cmd_reachhunt)
     s = sub.add_parser("serve", help="start the operator UI")
     s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 on Railway (needs OPERATOR_PASSWORD_HASH)")
     s.add_argument("--port", type=int, default=0, help="default: $PORT, else 8000")
@@ -466,9 +330,6 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("state", choices=["on", "off"])
     s.add_argument("--actor", **actor)
     s.set_defaults(fn=cmd_stop)
-    s = sub.add_parser("metrics")
-    s.add_argument("--campaign")
-    s.set_defaults(fn=cmd_metrics)
 
     from dentrebair.engine.cli import add_parser as add_engine_parser
     add_engine_parser(sub)

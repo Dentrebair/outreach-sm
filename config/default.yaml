@@ -42,23 +42,7 @@ models:
 
 workers:
   # worker -> tier, max output tokens
-  discovery_query_planner:   {tier: light, max_tokens: 1500}
-  discovery_candidate_extractor: {tier: light, max_tokens: 4000}
-  discovery_identity_verifier: {tier: light, max_tokens: 1500}
-  research_planner:          {tier: light, max_tokens: 1500}
-  evidence_extractor:        {tier: light, max_tokens: 4000}
-  investigator:              {tier: reasoning, max_tokens: 6000}
-  process_reconstructor:     {tier: reasoning, max_tokens: 8000}
-  solution_designer:         {tier: reasoning, max_tokens: 8000}
-  contact_identifier:        {tier: light, max_tokens: 3000}
-  playbook_selector:         {tier: light, max_tokens: 800}
-  playbook_builder:          {tier: reasoning, max_tokens: 5000}
-  outreach_drafter:          {tier: reasoning, max_tokens: 1500}
-  outreach_evaluator:        {tier: evaluator, max_tokens: 2500}
-  infographic_brief:         {tier: reasoning, max_tokens: 2000}
-  infographic_evaluator:     {tier: evaluator, max_tokens: 2000}
   reply_classifier:          {tier: light, max_tokens: 600}
-  failure_analyst:           {tier: reasoning, max_tokens: 3000}
 
 budgets:
   per_prospect:
@@ -261,60 +245,8 @@ engine:
   task_attempts: 3             # runs per task before dead letter
   lease_seconds: 600
   parallel_tasks: 4            # D-079: tasks the worker runs at the same time (each company's work is still one task at a time)
-  screening:                   # D-043; thresholds configurable (CR-001 §3)
-    weights: {commercial_viability: 20, operational_complexity: 20, momentum: 15}
-    required: [commercial_viability, operational_complexity]
-    proceed_score: 60
-    min_coverage: 0.70
-    momentum_window_days: 90
-    monitor_review_days: 90
-    google_reviews_min_count: 10   # D-041: pull lowest-rated Google reviews only with 10+ reviews and a 1 or 2 star
-    model_tier: light
-    max_tokens: 1800
-    homepage_chars: 6000
-    indeed_limit: 10
-  research:                    # Phase 2: research and opportunities (FR-04, FR-05, CR-001 §7, D-047)
-    weights: {evidence_quality: 20, commercial_value: 20, awareness_intent: 15, technical_feasibility: 15, urgency: 10,
-              trust_potential: 10, delivery_economics: 5, reusable_potential: 5}
-    required: [evidence_quality, commercial_value]
-    enrichment_threshold: 40     # CR-001 §7: score at which an opportunity goes on to enrichment and verification by itself (D-076: was 70)
-    max_queries: 2               # used only if the research search ceiling is raised again (D-074 set it to 0)
-    results_per_query: 5
-    model_tier: light
-    plan_max_tokens: 4000        # Haiku 5.5 spends part of this on hidden reasoning (measured 2026-12-08: 3,395 of 6,000)
-    max_tokens: 16000
-    max_sources: {google_review: 10, trustpilot_review: 10, maps_review: 5, job_posting: 5, owner_update: 5, search_result: 10}
-    merge_similarity: 0.5        # token overlap of process and constraint for merging opportunities (FR-05)
-  playbooks:                   # Phase 3: optional playbook (CR-001 §9, D-041, D-048, D-049)
-    routing: {problem_awareness: PB-01, recent_change: PB-02, deadline: PB-06, root_cause: PB-03,
-              proof_of_capability: PB-04, revenue_impact: PB-05, economic_justification: PB-07,
-              economic_bottleneck: PB-08, existing_expenditure: PB-09, underutilized_resources: PB-10,
-              purchasing_window: PB-11}   # D-054; other gap kinds: none
-    searching: [PB-01, PB-02, PB-06, PB-11]   # the others are zero-search analysis templates (AT-25, D-054)
-    order: [PB-01, PB-02, PB-06, PB-11, PB-03, PB-04, PB-05, PB-07, PB-08, PB-09, PB-10]   # last tie-break
-    max_activations: 1           # per company per campaign in the pilot (AT-26)
-    max_searches: 2              # per searching activation; also capped by the playbook stage ceiling
-    results_per_query: 5
-    estimated_usd: {search: 0.05, template: 0.02}   # for the budget filter only; actual cost is what is charged
-    fresh_days: 30               # a completed run of the same playbook on the same opportunity is reused (AT-30)
-    auto_exception: true         # D-048 (c): try the best below-threshold opportunity with a critical public gap
-    model_tier: light
-    max_tokens: 12000
-  verification:                # Phase 4: independent verification of the selected opportunity (CR-001 §11, D-032, D-050)
-    model_tier: verifier
-    max_tokens: 8000
-    max_searches: 1            # contradiction-focused; also capped by the verification stage ceiling
-    results_per_query: 5
-    reassessment:              # D-056: a weakened opportunity can be replaced by a stronger existing one
-      enabled: true
-      score_window: 5          # the alternative may score up to 5 points lower if its company evidence is at least as strong
-      max_replacements: 1      # one replacement verification per company, inside the verification budget
-  solutions:                   # Phase 4: solution engineering and code-computed economics (FR-09, CR-001 §12, D-050)
-    model_tier: light
-    max_tokens: 12000
-    # Dentrebair's own delivery price is not published, so implementation cost stays unknown and payback is not
-    # computed unless the operator sets these (USD; low, base, high). See D-050.
-    implementation_cost_usd: null
+  screening:                   # D-088: the sheet check
+    homepage_chars: 6000         # kept from a linked page that names the company but has no quote
   buyers:                      # Phase 5: buyer discovery (FR-10, CR-001 §13, D-038, D-052)
     model_tier: light
     max_tokens: 6000
@@ -392,9 +324,8 @@ engine:
       review_tier: evaluator   # a different model family reads the image (both accept image input)
       review_max_tokens: 3000
       automation_solutions: [existing_software, conventional_automation, ai]
-    ranking:                   # plan §9.5: after the 30-day tier, 0.7 best opportunity + 0.2 qualification + 0.1 buyer access
+    ranking:                   # after the 30-day tier: best opportunity 0.7 + buyer access 0.1, over the parts known
       opportunity: 0.7
-      qualification: 0.2
       buyer_access: 0.1
       recent_days: 30
   paste:                       # D-069: companies pasted as free text on Add companies, read into upload rows

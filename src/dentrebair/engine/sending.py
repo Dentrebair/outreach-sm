@@ -1,11 +1,10 @@
 """Sending approved engine drafts (Phase 5b: FR-11, FR-13, D-002, D-027, D-053).
 
-One email at a time, started by the operator; nothing here runs on a schedule, sends in batches or follows up.
-The legacy send path is reused, not copied: the shared `outbox` ledger and mailbox counters (so the per-mailbox and
-global daily limits cover both pipelines), the Hostinger transport behind the `execution` tool principal, rendering,
-the unsubscribe footer, suppression, jurisdiction rules and the emergency stop.
+One email at a time, started by the operator. It uses the shared `outbox` ledger and mailbox counters (the
+per-mailbox and global daily limits), the Hostinger transport behind the `execution` tool principal, rendering, the
+unsubscribe footer, suppression, jurisdiction rules and the emergency stop.
 
-Protocol, as in the legacy service (execution/service.py):
+Protocol:
   1. `preview` shows the complete email as it will leave: sender mailbox, recipient, subject, body, signature and
      footer. Its `send_hash` covers all of that; the send must carry the same hash, so the operator's click is bound
      to the exact email (the D-052 approval binds recipient, subject and body).
@@ -34,15 +33,28 @@ from dentrebair.engine.states import audit, transition_opportunity
 from dentrebair.execution.brand import signature_logo
 from dentrebair.execution.mailboxes import sending_day
 from dentrebair.execution.render import LOGO_MARKER, place_marker, render
-from dentrebair.execution.service import Check, ExecutionService
 from dentrebair.execution.suppression import is_suppressed
 from dentrebair.orchestrator.tools import ToolTimeout
 from dentrebair.persistence.db import J
 from dentrebair.policies.jurisdiction import JurisdictionRule, rule_for
-from dentrebair.policies.outreach_rules import build_footer
 from dentrebair.telemetry.tracing import span
 
 IN_FLIGHT = ("RESERVED", "SENDING", "ACCEPTED", "UNCERTAIN")
+
+
+def build_footer(sender_company: str, postal_address: str, mailbox_address: str) -> str:
+    """The opt-out footer every outreach email carries."""
+    addr = f"\n{postal_address}" if postal_address else ""
+    return (f"--\n{sender_company}{addr}\n"
+            f"You're receiving this one-off note because of publicly available information about your business.\n"
+            f"Prefer not to hear from us? Reply \"unsubscribe\" and we won't contact you again.")
+
+
+@dataclass
+class Check:
+    name: str
+    passed: bool
+    detail: str
 COUNTED = IN_FLIGHT + ("DRY_RUN_RECORDED", "BOUNCED")
 
 
@@ -84,8 +96,7 @@ class EngineSender:
 
     def __init__(self, rt, cfg: EngineConfig, verifier=None):
         self.rt, self.db, self.cfg, self.verifier = rt, rt.db, cfg, verifier
-        self.legacy = ExecutionService(rt)
-        self.tools = self.legacy.tools
+        self.tools = rt.tools.for_principal("execution")
 
     # ------------------------------------------------------------------ mode and content
     def is_dry_run(self) -> bool:
@@ -260,7 +271,7 @@ class EngineSender:
         if rt.repo.emergency_stopped():
             problems.append("emergency stop is on")
         if not dry:
-            ok_live, why = self.legacy.live_permitted()
+            ok_live, why = self.live_permitted()
             if not ok_live:
                 problems.append(why)
         out.append(Check("controls_permit", not problems, "; ".join(problems) or ("dry run" if dry else "live sending permitted")))
@@ -453,8 +464,42 @@ class EngineSender:
                 c.execute("UPDATE engine_draft_approvals SET status='consumed' WHERE draft_id=%s AND part='email' AND status='active'", (draft_id,))
                 result = "UNCERTAIN"
             audit(c, actor, f"engine:send_{result.lower()}", "engine_draft", draft_id, {"outbox_id": outbox_id, "detail": detail[:300]})
-        self.legacy._update_failure_health(outbox_id)
+        self._update_failure_health(outbox_id)
         return SendReport(result, draft_id, checks, outbox_id, detail)
+
+    def live_permitted(self) -> tuple[bool, str]:
+        """Live sending needs the env switch and a live transport (D-083: no safety-test run is required)."""
+        if not self.rt.settings.live_sending_enabled:
+            return False, "LIVE_SENDING_ENABLED=false"
+        if not self.rt.transport.is_live:
+            return False, "mail transport is not live"
+        return True, "live sending permitted"
+
+    def _update_failure_health(self, outbox_id: str) -> None:
+        """A mailbox whose last few live sends all failed is paused."""
+        ob = self.db.one("SELECT mailbox_id, dry_run FROM outbox WHERE id=%s", (outbox_id,))
+        if ob is None or ob["dry_run"]:
+            return
+        n = int(self.rt.policy.get("sending.consecutive_failures_pause", 3))
+        recent = self.db.all("SELECT status FROM outbox WHERE mailbox_id=%s AND dry_run=false "
+                             "ORDER BY last_attempt_at DESC NULLS LAST LIMIT %s", (ob["mailbox_id"], n))
+        if len(recent) == n and all(r["status"] == "FAILED" for r in recent):
+            from dentrebair.execution.mailboxes import set_mailbox_status
+            set_mailbox_status(self.db, str(ob["mailbox_id"]), "PAUSED", f"{n} consecutive send failures", "system")
+
+    def reconcile_pending(self) -> dict[str, str]:
+        """Every live send whose outcome is unknown, or accepted in the last 3 days without its Sent-folder copy, is
+        looked up. Sends recorded by hand (D-114) are not: the app never sent them."""
+        rows = self.db.all("SELECT id FROM outbox WHERE dry_run=false AND engine_draft_id IS NOT NULL AND NOT manual "
+                           "AND (status IN ('UNCERTAIN','SENDING') OR "
+                           "(status='ACCEPTED' AND provider_sent_uid IS NULL AND accepted_at > now() - interval '3 days'))")
+        out = {}
+        for r in rows:
+            try:
+                out[str(r["id"])] = self.reconcile(str(r["id"]))
+            except Exception as exc:  # noqa: BLE001  one unreadable mailbox must not stop the others
+                out[str(r["id"])] = f"error: {exc}"
+        return out
 
     # ------------------------------------------------------------------ reconciliation
     def reconcile(self, outbox_id: str, actor: str = "reconciler") -> str:

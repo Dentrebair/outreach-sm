@@ -85,3 +85,30 @@ def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None =
             "interested": sum(1 for p in ppl if p["reply"] in ("MEETING", "POSITIVE")),
             "meetings": sum(1 for p in ppl if p["reply"] == "MEETING"),
             "bounces": sum(1 for p in emailed if p["reply"] == "BOUNCE"), "opt_outs": sum(1 for p in ppl if p["reply"] == "OPT_OUT")}
+
+
+def unsent(db: Database) -> list[dict]:
+    """D-117: every draft whose email has not gone, whatever LinkedIn did: newest list first, then the list's order.
+    `sendable` when it has an address and passes its checks; otherwise `why` says what is missing."""
+    rows = db.all(
+        "SELECT d.id AS draft_id, d.opportunity_id, d.recipient, d.subject, d.status, d.problems, d.content_hash, "
+        "  co.name AS company, ct.full_name, ct.role, l.state AS li_state, cc.moved_at, k.name AS list_name "
+        "FROM engine_drafts d JOIN engine_companies co ON co.id=d.company_id "
+        "JOIN engine_research_campaigns k ON k.id=d.campaign_id "
+        "LEFT JOIN engine_campaign_companies cc ON cc.campaign_id=d.campaign_id AND cc.company_id=d.company_id "
+        "LEFT JOIN engine_contacts ct ON ct.id=d.contact_id "
+        "LEFT JOIN engine_linkedin_outreach l ON l.opportunity_id=d.opportunity_id AND l.contact_id=d.contact_id "
+        "LEFT JOIN engine_company_notes n ON n.campaign_id=d.campaign_id AND n.company_id=d.company_id "
+        "WHERE d.status IN ('ready','approved','blocked') AND d.email_rejected_reason IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.engine_draft_id=d.id AND o.engine_followup_step IS NULL "
+        "  AND NOT o.dry_run AND o.status IN ('RESERVED','SENDING','ACCEPTED','UNCERTAIN','SENT')) "
+        "ORDER BY k.created_at DESC, n.position NULLS LAST, co.name")
+    out = []
+    for r in rows:
+        why = None
+        if not r["recipient"]:
+            why = "No address yet"
+        elif r["status"] == "blocked":
+            why = "Fails a check: " + "; ".join(r["problems"] or [])[:120]
+        out.append({**r, "sendable": why is None, "why": why})
+    return out

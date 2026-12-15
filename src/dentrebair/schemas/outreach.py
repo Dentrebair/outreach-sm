@@ -3,76 +3,9 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from dentrebair.schemas.common import Strict
-
-
-class Seniority(StrEnum):
-    FOUNDER_CEO = "FOUNDER_CEO"
-    FUNCTIONAL_DECISION_MAKER = "FUNCTIONAL_DECISION_MAKER"
-    ONE_LEVEL_BELOW = "ONE_LEVEL_BELOW"
-    OPERATIONAL_CHAMPION = "OPERATIONAL_CHAMPION"
-
-
-class IdentifiedContact(Strict):
-    full_name: str
-    role: str
-    seniority: Seniority
-    relevance_to_challenge: str
-    linkedin_url: str | None = Field(default=None, description="Only a URL present in the provided results")
-    source_urls: list[str] = Field(description="Result URLs that name this person with this role")
-    role_excerpt: str = Field(description="Verbatim text naming the person and role")
-    recent_relevant_posts: list[str] = Field(default_factory=list, description="Post URLs present in the results")
-
-
-class ContactList(Strict):
-    contacts: list[IdentifiedContact] = Field(max_length=8)
-
-
-class DraftClaim(Strict):
-    text: str
-    evidence_refs: list[str] = Field(default_factory=list)
-    solution_ref: str | None = Field(default=None, description="Automation component or outcome name it relies on")
-
-
-class EmailDraft(Strict):
-    subject: str
-    body: str = Field(description="Body only: no signature, no opt-out footer")
-    claims: list[DraftClaim]
-    cited_urls: list[str] = Field(default_factory=list)
-
-
-class DimensionScore(Strict):
-    score: int = Field(ge=1, le=5)
-    note: str
-
-
-class OutreachEvaluation(Strict):
-    factual_accuracy: DimensionScore
-    evidence_relevance: DimensionScore
-    problem_solution_alignment: DimensionScore
-    existing_automation_awareness: DimensionScore
-    personalisation: DimensionScore
-    outcome_clarity: DimensionScore
-    tone_and_clarity: DimensionScore
-    factual_errors: list[str] = Field(default_factory=list)
-    unsupported_claims: list[str] = Field(default_factory=list)
-    revision_instructions: list[str] = Field(default_factory=list)
-
-
-class RuleViolation(BaseModel):
-    rule: str
-    detail: str
-
-
-class EvaluationVerdict(BaseModel):
-    passed: bool
-    deterministic_violations: list[RuleViolation]
-    llm_evaluation: dict | None
-    failed_dimensions: list[str]
-    word_count: int
-    evaluator_model: str | None = None
 
 
 class ReplyClass(StrEnum):

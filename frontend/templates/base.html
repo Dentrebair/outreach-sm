@@ -12,23 +12,19 @@
 {% set path = request.url.path %}
 <div class="shell">
 <header class="sidebar">
-  <a class="wordmark" href="/" aria-label="Dentrebair, campaigns"><img class="logo-on-light" src="/static/dentrebair-logo.png" alt="" width="180" height="47"><img class="logo-on-dark" src="/static/dentrebair-logo-light.png" alt="" width="180" height="47"></a>
+  <a class="wordmark" href="/engine" aria-label="Dentrebair, ranked opportunities"><img class="logo-on-light" src="/static/dentrebair-logo.png" alt="" width="180" height="47"><img class="logo-on-dark" src="/static/dentrebair-logo-light.png" alt="" width="180" height="47"></a>
   <nav class="nav" aria-label="Main">
     <div class="nav-group">
-      <a href="/"{% if path == '/' or path.startswith('/campaigns') or path.startswith('/prospects') %} aria-current="page"{% endif %}>Campaigns</a>
       <a href="/engine"{% if path.startswith('/engine') %} aria-current="page"{% endif %}>Ranked opportunities</a>
       <a href="/dashboard"{% if path.startswith('/dashboard') %} aria-current="page"{% endif %}>Dashboard</a>
-      <a href="/outreach?status=APPROVAL_REQUIRED"{% if path.startswith('/outreach') or path.startswith('/messages') %} aria-current="page"{% endif %}>Approvals</a>
       <a href="/followups"{% if path.startswith('/followups') %} aria-current="page"{% endif %}>Follow-ups{% if followups_ready %} <span class="count" aria-label="{{ followups_ready }} ready to send">{{ followups_ready }}</span>{% endif %}</a>
       <a href="/contacts"{% if path.startswith('/contacts') %} aria-current="page"{% endif %}>Contacts</a>
-      <a href="/playbooks"{% if path.startswith('/playbooks') %} aria-current="page"{% endif %}>Playbooks</a>
       <a href="/mailboxes"{% if path.startswith('/mailboxes') %} aria-current="page"{% endif %}>Mailboxes &amp; controls</a>
       <a href="/usage"{% if path.startswith('/usage') %} aria-current="page"{% endif %}>Usage{% if usage_alerts %} <span class="count" aria-label="{{ usage_alerts|length }} open alerts">{{ usage_alerts|length }}</span>{% endif %}</a>
     </div>
-    <div class="nav-group nav-quiet">
-      <a href="/learning"{% if path.startswith('/learning') %} aria-current="page"{% endif %}>Learning &amp; evaluation</a>
-      {% if phoenix %}<a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces (this Mac)</a>{% endif %}
-    </div>
+    {% if phoenix %}<div class="nav-group nav-quiet">
+      <a href="{{ phoenix }}" target="_blank" rel="noopener">Phoenix traces (this Mac)</a>
+    </div>{% endif %}
   </nav>
   <div class="sending"><div class="sending-now" role="status">
     <p class="sending-state{{ ' is-live' if live }}">{{ "Live sending on" if live else "Live sending off (dry run)" }}</p>

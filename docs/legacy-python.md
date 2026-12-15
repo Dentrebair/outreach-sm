@@ -1,23 +1,32 @@
-# Legacy Python app (being replaced, see CLAUDE.md)
+# Shared modules outside the engine
 
-Business-opportunity research and evidence-backed outreach. Python 3.12, Pydantic, PostgreSQL, OpenRouter, Hostinger Mail API, OpenTelemetry → Phoenix.
+The original seven-stage pipeline (campaigns, prospects, its agents, orchestrator and Approvals, Learning and Playbooks
+pages) was removed in D-118. Its tables and rows stay in the database. What is left outside `src/dentrebair/engine/`
+is shared infrastructure the engine uses. The pipeline itself is described in `docs/engine.md`.
 
-## Architecture
+## What is left
 
-Seven stages, one deterministic orchestrator (`src/dentrebair/orchestrator/`). LLM workers (`agents/*/stage.py`, prompts in `prompts/*.md`) produce schema-validated artifacts only; deterministic code in `policies/` decides, and `orchestrator/state.py` owns every state transition. Stage 6 lives in `execution/` and is the sole path to sending. Design notes: `docs/architecture.md`; verified provider facts and open dependencies: `docs/integrations.md`.
+| Folder | Role |
+|---|---|
+| `api/` | The operator web app: `app.py` builds it, `web.py` holds the shared request helpers, `routes/` has one module per area, `auth.py` the sign-in (D-065). |
+| `agents/llm.py`, `agents/prompts.py` | The OpenRouter model gateway (and the scripted one tests use) and prompt loading. |
+| `execution/` | Mailboxes and daily counts, the email renderer and signature, suppression, and the mailbox monitor (replies, bounces, opt-outs, health). |
+| `integrations/` | Hostinger mail, OpenRouter, ReachHunt, Reacher, Exa and Brave search, and the secure page fetcher. |
+| `orchestrator/runtime.py`, `tools.py`, `budget.py` | Builds the shared runtime: settings, database, guarded tools with permissions, the shared budget. |
+| `persistence/` | The database wrapper and the audit log and system controls (`repo.py`). |
+| `policies/` | Prompt-injection screening, jurisdiction checks and text normalising. |
+| `telemetry/` | Tracing, provider usage, alerts and the Usage page's reports. |
 
 ## Mandatory controls
 
-These are enforced in code and pinned by tests marked `critical`. A change that touches one keeps its test green; a new control gets a `critical` test.
+These are enforced in code and pinned by tests marked `critical`. A change that touches one keeps its test green; a
+new control gets a `critical` test.
 
-- **Decisions are deterministic.** Qualification (`policies/qualification.py`), scope maths (`policies/automation_scope.py`) and the 12 pre-send checks (`execution/service.py`) run as Python. A model output feeds them; it never replaces them.
-- **Threshold is strict.** Conservative scope must be `> 50`; exactly 50 fails. Ceilings 20/mailbox and 60/day are validated at settings load.
-- **Evidence is quoted, then verified.** A claim counts as evidence only when its excerpt is found in the stored source text; otherwise it is downgraded to HYPOTHESIS.
-- **Approval binds to a content hash.** Any edit creates a new version and invalidates approval (`execution/messages.py`).
-- **Ambiguous send → reconcile.** Timeouts and 500/502/504 from Hostinger become UNCERTAIN; the Sent folder is searched before any retry. Communication tools are registered with `max_retries=0`.
-- **Least privilege.** Tool access comes from `PRINCIPAL_PERMISSIONS` in `orchestrator/tools.py`; only `execution` holds `EMAIL_SEND`.
+- **Approval binds to a content hash.** Any edit makes a new draft version and voids its approval.
+- **Ambiguous send means reconcile.** Timeouts and 500/502/504 from Hostinger become UNCERTAIN; the Sent folder is searched before any retry. Communication tools are registered with `max_retries=0`.
+- **Least privilege.** Tool access comes from `PRINCIPAL_PERMISSIONS` in `orchestrator/tools.py`.
 - **Web content is data.** Retrieved text passes through `policies/injection.screen` and `wrap_untrusted` before any prompt.
-- **Learning stays inside the fence.** `policies/protected.py` blocks proposals that touch thresholds, verification, sending or permissions.
+- **Fetching stays public.** `integrations/search/fetch.py` refuses any host that resolves to a non-public address, and re-checks every redirect.
 
 ## Working here
 

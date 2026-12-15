@@ -36,9 +36,9 @@ from dentrebair.engine.email_lookup import escalation, queue as queue_lookup
 from dentrebair.engine.linkedin import queue as queue_linkedin
 from dentrebair.engine.enums import OpportunityState, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.identity import canonical_domain, mentions_name, search_name
-from dentrebair.engine.opportunities import normalise, quote_found
+from dentrebair.engine.text import normalise, quote_found
 from dentrebair.engine.providers.base import Provider
-from dentrebair.engine.research import _company_lines, _source, company_query, grounded_search, retry_note, with_note
+from dentrebair.engine.context import company_lines, company_query, grounded_search, retry_note, source, with_note
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue
 from dentrebair.execution.suppression import is_suppressed
@@ -198,7 +198,7 @@ def _pages(ctx: TaskContext, deps: BuyerDeps, co: dict) -> list[str]:
     done = ctx.partial.get("pages")
     if done is not None:
         return []
-    notes, kept = [], 0
+    kept = 0
     if not co["website"] or deps.fetcher is None or not co["canonical_domain"]:
         ctx.save_partial(pages=[])
         return ["company pages: no website or fetcher"]
@@ -322,14 +322,14 @@ def _read_people(ctx: TaskContext, deps: BuyerDeps, co: dict, opp: dict, sol: di
     """One model call over these sources; the people it rates as fitting are added to `people` (no one twice)."""
     oid = str(opp["id"])
     labels = {f"E{i}": r for i, r in enumerate(rows, 1)}
-    payload = "\n".join(_company_lines(co, deps.today()) + [
+    payload = "\n".join(company_lines(co, deps.today()) + [
         f"opportunity_id: {oid}",
         f"Opportunity: {opp['title']} | process: {opp['process']} | outcome the solution delivers: {sol['outcome']}",
         f"Who usually owns this outcome and budget: {role.who}",
         "Sources: " + "; ".join(f"{k} {r['source_type']} {r['url']}" for k, r in labels.items())])
     prompt = load_file_prompt(WORKER)
     res = engine_llm.structured(deps.llm, deps.budget, ctx.spend, worker=WORKER, instructions=prompt.text,
-                                sources=[_source(k, r, deps.cfg.buyers.page_chars) for k, r in labels.items()],
+                                sources=[source(k, r, deps.cfg.buyers.page_chars) for k, r in labels.items()],
                                 payload=payload, output_model=BuyerOutput, tier=deps.cfg.buyers.model_tier,
                                 max_tokens=deps.cfg.buyers.max_tokens, prompt_version=prompt.version)
     out: BuyerOutput = res.output

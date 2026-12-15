@@ -127,20 +127,6 @@ def test_exa_reported_cost_reaches_the_response():
     assert res.cost_usd == pytest.approx(0.0123)
 
 
-def test_reachhunt_credits_recorded_once_per_found_email(db, policy):
-    from dentrebair.execution.reachhunt_sync import sync_enrichment
-    from dentrebair.orchestrator.runner import Orchestrator
-    from tests.test_reachhunt import world
-    rt, rh, cid, pid = world(db, policy)
-    Orchestrator(rt).process_prospect(pid)
-    sync_enrichment(rt)
-    rh.finish_search("ravi-menon-ops", "ravi.menon@acmefoods.in")
-    sync_enrichment(rt)
-    sync_enrichment(rt)                                      # re-reading the list must not charge again
-    rows = db.all("SELECT operation, credits, contact_id FROM service_usage WHERE service='reachhunt' AND operation='email_found'")
-    assert len(rows) == 1 and float(rows[0]["credits"]) == 20000 and rows[0]["contact_id"] is not None
-
-
 # ---------------------------------------------------------------- dashboard
 def test_usage_dashboard_renders_and_alerts_show_on_every_page(db, policy):
     rt = make_rt(db, make_settings(), policy)
@@ -160,18 +146,3 @@ def test_usage_dashboard_renders_and_alerts_show_on_every_page(db, policy):
     assert client.post("/usage/reset", data={"csrf": token, "service": "nope"}).status_code == 400
 
 
-def test_per_email_shows_ai_tokens_and_cost(db, settings, policy):
-    from dentrebair.orchestrator.runner import Orchestrator
-    from dentrebair.telemetry.usage_report import per_email
-    from tests.test_pipeline import gateway, setup
-    rt, cid, pid = setup(db, settings, policy, gateway())
-    Orchestrator(rt).process_prospect(pid)
-    with correlation(campaign_id=cid, prospect_id=pid):
-        rt.usage.record("openrouter", "outreach_drafter", cost_usd=0.012, units=5400, detail="anthropic/claude-sonnet-5.5")
-        rt.usage.record("openrouter", "research_planner", cost_usd=0.004, units=2100)
-        rt.usage.record("exa", "web.search", cost_usd=0.007)
-    row = per_email(rt)[0]
-    assert (float(row["ai_tokens"]), row["ai_calls"], float(row["ai_usd"])) == (7500, 2, pytest.approx(0.016))
-    assert float(row["total_usd"]) == pytest.approx(0.023)
-    page = TestClient(create_app(rt)).get("/usage").text
-    assert "7,500" in page and "2 calls" in page

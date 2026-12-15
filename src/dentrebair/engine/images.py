@@ -29,7 +29,7 @@ from typing import Any, Callable
 from pydantic import Field
 
 from dentrebair.agents.llm import LLMGateway
-from dentrebair.agents.outreach.infographic import compress
+from dentrebair.engine.image_files import compress
 from dentrebair.agents.prompts import load_file_prompt
 from dentrebair.engine import llm as engine_llm
 from dentrebair.engine.base import StrictModel
@@ -37,7 +37,7 @@ from dentrebair.engine.budget import BudgetRefused, EngineBudget
 from dentrebair.engine.capabilities import CapabilityRegistry, load_capabilities
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.drafts import DraftError, _draft, _frozen, _new_version, _recheck, _value_line, gather
-from dentrebair.engine.economics import numbers_in
+from dentrebair.engine.text import numbers_in
 from dentrebair.engine.enums import BudgetLevel, DraftStatus, SolutionOption, Stage, TaskStatus, TerminationReason
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue

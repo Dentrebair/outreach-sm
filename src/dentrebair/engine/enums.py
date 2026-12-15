@@ -89,29 +89,6 @@ BUDGET_TERMINATION = {
 }
 
 
-class Lens(StrEnum):
-    """The eight operational lenses (FR-04, CR-001 §5)."""
-
-    MONEY = "money"
-    INFORMATION = "information"
-    WORK = "work"
-    DECISIONS = "decisions"
-    CUSTOMERS = "customers"
-    EXCEPTIONS = "exceptions"
-    CAPACITY = "capacity"
-    COMPLIANCE = "compliance"
-
-
-class Classification(StrEnum):
-    """Claim types (D-041): an unknown is an empty field and a contradiction is a claim-evidence relation."""
-
-    VERIFIED_FACT = "verified_fact"
-    REPORTED_CLAIM = "reported_claim"
-    INFERENCE = "inference"
-    HYPOTHESIS = "hypothesis"
-    ESTIMATE = "estimate"
-
-
 class Basis(StrEnum):
     """What kind of source a claim rests on; set by code from the cited evidence, never by the model."""
 
@@ -121,19 +98,6 @@ class Basis(StrEnum):
     THIRD_PARTY = "third_party"
     INDUSTRY_ASSUMPTION = "industry_assumption"
     MIXED = "mixed"
-
-
-class OpportunityCategory(StrEnum):
-    PROBLEM_RESOLUTION = "problem_resolution"
-    REVENUE_RECOVERY = "revenue_recovery"
-    COST_OPTIMIZATION = "cost_optimization"
-    CAPACITY_EXPANSION = "capacity_expansion"
-    CAPABILITY_UNLOCK = "capability_unlock"
-    RISK_REDUCTION = "risk_reduction"
-    REQUIREMENT_FULFILMENT = "requirement_fulfilment"
-    CUSTOMER_EXPERIENCE = "customer_experience"
-    DECISION_ACCELERATION = "decision_acceleration"
-    INVESTMENT_OPTIMIZATION = "investment_optimization"
 
 
 class OpportunityState(StrEnum):
@@ -146,71 +110,6 @@ class OpportunityState(StrEnum):
     REJECTED = "rejected"
 
 
-class GapSeverity(StrEnum):
-    CRITICAL = "critical"
-    MATERIAL = "material"
-    OPTIONAL = "optional"
-    PRIVATE = "private"
-
-
-class GapKind(StrEnum):
-    """What a missing piece of intelligence is about (D-048). Code routes it to a playbook through the routing table."""
-
-    PROBLEM_AWARENESS = "problem_awareness"
-    RECENT_CHANGE = "recent_change"
-    DEADLINE = "deadline"
-    ROOT_CAUSE = "root_cause"
-    PROOF_OF_CAPABILITY = "proof_of_capability"
-    REVENUE_IMPACT = "revenue_impact"
-    ECONOMIC_JUSTIFICATION = "economic_justification"
-    CURRENT_PROCESS = "current_process"
-    COMPANY_EVIDENCE = "company_evidence"
-    EXISTING_SOLUTIONS = "existing_solutions"
-    FEASIBILITY = "feasibility"
-    BUYER_ROLE = "buyer_role"
-    ECONOMIC_BOTTLENECK = "economic_bottleneck"            # D-054: EM-02
-    EXISTING_EXPENDITURE = "existing_expenditure"          # EM-03
-    UNDERUTILIZED_RESOURCES = "underutilized_resources"    # EM-04
-    PURCHASING_WINDOW = "purchasing_window"                # UM-01
-
-
-class PlaybookId(StrEnum):
-    PB01 = "PB-01"
-    PB02 = "PB-02"
-    PB03 = "PB-03"
-    PB04 = "PB-04"
-    PB05 = "PB-05"
-    PB06 = "PB-06"
-    PB07 = "PB-07"
-    PB08 = "PB-08"          # D-054: EM-02 Economic flow mapping
-    PB09 = "PB-09"          # EM-03 Substitute the substitute
-    PB10 = "PB-10"          # EM-04 Stranded assets
-    PB11 = "PB-11"          # UM-01 Contract renewal
-
-
-class OutcomeCategory(StrEnum):
-    """Commercial outcomes (PRD amendment v2 §4, D-054). An opportunity has one to three."""
-
-    REVENUE_IMPROVEMENT = "revenue_improvement"
-    COST_OPTIMIZATION = "cost_optimization"
-    CAPACITY_EXPANSION = "capacity_expansion"
-    CAPABILITY_EXPANSION = "capability_expansion"
-    RISK_REDUCTION = "risk_reduction"
-    ASSET_UTILIZATION = "asset_utilization"
-
-
-class Intervention(StrEnum):
-    """Value-first interventions (amendment v2 §5E). Always proposed; a case study must exist in the registry."""
-
-    SOLUTION_MAPPING = "cross_industry_solution_mapping"
-    PROCESS_ASSESSMENT = "process_assessment"
-    SAMPLE_WORKFLOW = "sample_workflow"
-    ECONOMIC_COMPARISON = "economic_comparison"
-    REVERSIBLE_PILOT = "reversible_pilot"
-    CASE_STUDY = "case_study"
-    SCOPED_OFFER = "scoped_offer"
-
-
 class Verdict(StrEnum):
     """Verification verdicts (CR-001 §11, D-041: "requires additional validation" folded into the others)."""
 
@@ -220,7 +119,6 @@ class Verdict(StrEnum):
     CONTRADICTED = "contradicted"
 
 
-VERDICT_RANK = {Verdict.CONTRADICTED: 0, Verdict.INSUFFICIENT_EVIDENCE: 1, Verdict.VALIDATION_FIRST: 2, Verdict.SUPPORTED: 3}
 
 
 class ClaimCheck(StrEnum):

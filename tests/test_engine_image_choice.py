@@ -6,8 +6,7 @@ import pytest
 
 from dentrebair.engine import drafts as dr
 from tests.test_engine_images import BRIEF, FakeImages, run_image, with_images
-from tests.test_engine_outreach import draft_of, drafted, outreach, work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import draft_of, drafted, outreach, work  # noqa: F401
 from tests.test_engine_sending import build
 
 pytestmark = pytest.mark.critical

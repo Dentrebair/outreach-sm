@@ -21,9 +21,8 @@ from dentrebair.engine.linkedin_texts import KIND, queue_texts
 from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
 from tests.test_engine_linkedin_send import build, go, iso, li, written  # noqa: F401
 from tests.test_engine_linkedin_texts import MESSAGE, NOTE, give_recipient, planned, run_texts, texts  # noqa: F401
-from tests.test_engine_outreach import DOMAIN, draft_of, outreach  # noqa: F401
-from tests.test_engine_playbooks import work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import DOMAIN, draft_of, outreach  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
 
 pytestmark = pytest.mark.critical
 
@@ -244,3 +243,38 @@ def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, writ
     assert db.one("SELECT status FROM engine_email_lookups WHERE opportunity_id=%s", (w.x.oid,))["status"] == "adding"
     points = client.get(f"/engine/opportunities/{w.x.oid}").text.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
     assert "Searching ReachHunt, step" in points and 'aria-label="Check again"' in points and "being added" not in points
+
+
+# ================================================================ D-117: emails not sent yet, sent from the dashboard
+def test_the_dashboard_lists_emails_not_sent_and_sends_the_ticked_ones(db, policy, written):
+    from dentrebair.engine import dashboard as dash
+    w = build(db, policy, written, live=False, approve=False)
+    client, html, csrf = page(w)
+    [u] = dash.unsent(db)
+    assert (str(u["draft_id"]), u["sendable"], u["why"]) == (str(w.x.did), False, "No address yet")
+    board = client.get("/dashboard").text
+    assert "Not emailed yet" in board and "No address yet" in board and 'name="drafts"' not in board   # nothing to tick
+
+    dr.set_recipient(db, w.x.rt.cfg, w.x.did, email=f"sara.haddad@{DOMAIN}", actor="test")
+    client.post("/controls", data={"csrf": csrf, "action": "email_wait", "hours": "0"})          # Send now
+    board = client.get("/dashboard").text
+    assert f'name="drafts" value="{w.x.did}"' in board and "Send selected" in board
+    seen = board.split(f'name="seen_{w.x.did}" value="', 1)[1].split('"', 1)[0]
+    r = client.post("/dashboard/send-emails", data={"csrf": csrf, "drafts": [str(w.x.did)], f"seen_{w.x.did}": seen},
+                    follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/dashboard#not-emailed"
+    assert "1 recorded as a dry run" in client.get("/dashboard").text
+    assert [o["status"] for o in db.all("SELECT status FROM outbox WHERE engine_draft_id=%s", (w.x.did,))] == ["DRY_RUN_RECORDED"]
+
+
+def test_a_changed_email_is_not_sent_from_the_dashboard_and_says_why(db, policy, written):
+    w = build(db, policy, written, live=False, approve=False)
+    client, html, csrf = page(w)
+    dr.set_recipient(db, w.x.rt.cfg, w.x.did, email=f"sara.haddad@{DOMAIN}", actor="test")
+    client.post("/controls", data={"csrf": csrf, "action": "email_wait", "hours": "0"})
+    r = client.post("/dashboard/send-emails", data={"csrf": csrf, "drafts": [str(w.x.did)], f"seen_{w.x.did}": "stale"},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    page_after = client.get("/dashboard").text
+    assert "1 not sent:" in page_after and "changed since you opened it" in page_after and not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))
+    assert client.post("/dashboard/send-emails", data={"csrf": csrf}, follow_redirects=False).status_code in (303, 422)

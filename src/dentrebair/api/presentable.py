@@ -35,25 +35,6 @@ def day(value) -> str:
     return f"{d.day} {d.strftime('%b')}{year}"
 
 
-def pb_title(text: str | None) -> str:
-    """The playbook's name from the first line of an instruction ('Playbook 5 - Revenue leakage-based outreach')."""
-    first = (text or "").strip().split("\n", 1)[0]
-    first = re.split(r"\s+Objective:", first, maxsplit=1)[0]
-    first = re.sub(r"^\s*playbook\s*\d+\s*[-–—:]\s*", "", first, flags=re.I)
-    first = first[:90].strip(" -—")
-    return first[:1].upper() + first[1:] if first else "Untitled playbook"
-
-
-def pb_objective(text: str | None) -> str:
-    m = re.search(r"Objective:\s*(.+?)(?:(?<=[.!?])\s|\n|$)", text or "", re.S)
-    return m.group(1).strip() if m else ""
-
-
-def scenarios(text: str | None) -> list[str]:
-    """'- ' lines of a 'when to use' text as a list."""
-    return [re.sub(r"^\s*[-*•]\s*", "", ln).strip() for ln in (text or "").splitlines() if ln.strip()]
-
-
 def words(value) -> str:
     """'HUMAN_VALIDATED' -> 'Human validated', '1 discovery' -> 'Discovery'."""
     v = re.sub(r"^\d+\s+", "", str(value or "")).replace("_", " ").strip()

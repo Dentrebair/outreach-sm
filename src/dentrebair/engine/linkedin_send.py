@@ -112,7 +112,7 @@ def live_permitted(sender: Any) -> tuple[bool, str]:
         return False, "the emergency stop is on"
     if sender.is_dry_run():
         return False, "live sending is off (LIVE_SENDING_ENABLED), so nothing goes to LinkedIn or the mailbox"
-    ok, why = sender.legacy.live_permitted()
+    ok, why = sender.live_permitted()
     return ok, why or ""
 
 

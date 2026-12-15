@@ -7,11 +7,9 @@ verifier is a fake and nothing external is called. Nothing here sends.
 from __future__ import annotations
 
 import csv
-import datetime as dt
 import io
 import re
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,135 +17,22 @@ from fastapi.testclient import TestClient
 from dentrebair.config import ROOT
 from dentrebair.engine import drafts as dr
 from dentrebair.engine import sales
-from dentrebair.engine.buyers import BuyerDeps, Person, PersonOut, check_person, choose_buyer
-from dentrebair.engine.buyers import make_handlers as buyer_handlers
-from dentrebair.engine.config import CostRange
-from dentrebair.engine.drafts import CheckContext, check_text, queue_draft
+from dentrebair.engine.buyers import Person, PersonOut, check_person, choose_buyer
+from dentrebair.engine.drafts import CheckContext, check_text
 from dentrebair.engine.enums import DraftStatus, Readiness
 from dentrebair.execution.suppression import suppress
-from dentrebair.integrations.enrichment.adapter import EmailStatus, EnrichmentResult
-from tests.test_engine_playbooks import ELIGIBLE, QUOTE, opportunity, research_with, work  # noqa: F401
-from tests.test_engine_research import TODAY, FakeFetcher, make  # noqa: F401
-from tests.test_engine_research import run as run_research
-from tests.test_engine_verification import e_label, solution, verifier
+from tests.engine_kit import (BODY_L1, DOMAIN, OMAR, SARA, SARA_QUOTE, SUBJECT, FakeVerifier, buyers, done, draft_of,  # noqa: F401
+                              SITE, TEAM, TEAM_URL, TODAY, drafted, drafter, emails_of, opp_row, outreach, people_of,  # noqa: F401
+                              person, work)
 
-pytestmark = pytest.mark.critical
-
-SITE = "https://synthetic-freight-1.example"
-DOMAIN = "synthetic-freight-1.example"
-TEAM_URL = f"{SITE}/team"
-TEAM = ("Our team (FIXTURE). Omar Khalil, Founder and CEO, started Synthetic Freight. Sara Haddad, Operations Manager, "
-        f"runs quoting and customer service; write to sara.haddad@{DOMAIN} for quotes. Ali Noor, Accountant, handles invoices.")
-SARA_QUOTE = "Sara Haddad, Operations Manager, runs quoting and customer service"
-OMAR_QUOTE = "Omar Khalil, Founder and CEO, started Synthetic Freight"
-BODY_L1 = ("Hello, your site says your team prepares each quote manually. Would capturing quote requests in one form and "
-           "pricing them from a rate table help you reply the same day? Glad to sketch how it could work for you.")
-SUBJECT = "Quote requests at Synthetic Freight"
 REAL_PROOF = [{"kind": "case_study", "key": "stenstrom-consulting-knowledge-base", "description": "x", "relevance": "manual work"}]
 PROPOSED = [{"kind": "sample_workflow", "key": None, "description": "a sample quote workflow", "relevance": "quotes"}]
 
-
-# ---------------------------------------------------------------- scripted model answers
-def person(name, role, needle, quote, *, email=None, fit="owner_of_outcome"):
-    return dict(name=name, role=role, needle=needle, quote=quote, email=email, fit=fit)
-
-
-SARA = person("Sara Haddad", "Operations Manager", "Sara Haddad", SARA_QUOTE, email=f"sara.haddad@{DOMAIN}")
-OMAR = person("Omar Khalil", "Founder and CEO", "Omar Khalil", OMAR_QUOTE)
-
-
-def buyers(*people, echo=None, nothing=None):
-    def fn(user):
-        oid = re.search(r"^opportunity_id: (\S+)$", user, re.M).group(1)
-        return {"opportunity_id": echo or oid, "nothing_found": nothing,
-                "people": [{"name": p["name"], "role": p["role"], "source": e_label(user, p["needle"]), "quote": p["quote"],
-                            "email": p["email"], "fit": p["fit"], "relevance": "synthetic"} for p in people]}
-    return fn
-
-
-def drafter(*, body=BODY_L1, subject=SUBJECT, claims=("K1",), proof=False, echo=None):
-    def fn(user):
-        oid = re.search(r"^opportunity_id: (\S+)$", user, re.M).group(1)
-        return {"opportunity_id": echo or oid, "subject": subject, "body": body, "claims": list(claims), "proof": proof,
-                "arguments": {"desire": "same-day quotes", "urgency": "none evidenced", "trust": "none"}}
-    return fn
-
-
-class FakeVerifier:
-    """Stands in for Reacher. `verify` answers for a published address; `find` for a pattern lookup."""
-    name = "fake_reacher"
-
-    def __init__(self, verify="VALID", found=None, find_status="ACCEPT_ALL"):
-        self.verify_status, self.found, self.find_status = verify, found, find_status
-        self.calls: list[tuple] = []
-
-    def _r(self, email, status):
-        return EnrichmentResult(email=email, status=EmailStatus(status), provider=self.name, is_mock=True,
-                                failure_reason=None if status == "VALID" else f"{status.lower()} (FIXTURE)",
-                                checked_at=dt.datetime.now(dt.timezone.utc))
-
-    def verify(self, email):
-        self.calls.append(("verify", email))
-        return self._r(email, self.verify_status)
-
-    def find(self, req):
-        self.calls.append(("find", req.full_name, req.company_domain))
-        return self._r(self.found, "VALID") if self.found else self._r(None, self.find_status)
-
-
-# ---------------------------------------------------------------- pipeline fixture
-@pytest.fixture
-def outreach(db, make):
-    """Research -> verify -> solution -> buyer -> draft, every model scripted. Returns the runtime and ids."""
-    def _go(*, sol=None, verify=None, people=None, draft=None, pages=None, email=None, scores=ELIGIBLE, until=None,
-            implementation_cost=None, reachhunt=False, linkedin=False):
-        fetcher = FakeFetcher({TEAM_URL: TEAM} if pages is None else pages)
-        rt, cid, co, llm = make(research=research_with((scores, [])), fetcher=fetcher)
-        llm.responses.update({"engine_verification": verify or verifier(), "engine_solution": sol or solution(),
-                              "engine_buyers": people or buyers(OMAR, SARA), "engine_draft": draft or drafter()})
-        if implementation_cost:
-            rt.cfg.solutions.implementation_cost_usd = implementation_cost
-        if email is not None or reachhunt or linkedin:
-            rt.handlers.update(buyer_handlers(BuyerDeps(
-                llm=llm, budget=rt.budget, cfg=rt.cfg, search=[], fetcher=fetcher, email=email, today=lambda: TODAY,
-                reachhunt=reachhunt, linkedin=linkedin, on_found=lambda c, k, o: queue_draft(db, c, k, o))))
-        run_research(db, rt, cid, co)
-        tasks = {}
-        while (t := work(db, rt)) is not None:
-            tasks[t["kind"]] = t
-            if t["kind"] == until:
-                break
-        oid = str(opportunity(db, co, "Opportunity 1")["id"])
-        return SimpleNamespace(rt=rt, cid=cid, co=co, llm=llm, oid=oid, tasks=tasks, fetcher=fetcher)
-    return _go
-
-
-def opp_row(db, oid):
-    return db.one("SELECT * FROM engine_opportunities WHERE id=%s", (oid,))
-
-
-def draft_of(db, oid):
-    return db.one("SELECT * FROM engine_drafts WHERE opportunity_id=%s", (oid,))
-
-
-def people_of(db, oid):
-    return db.all("SELECT ct.*, oc.fit, oc.is_buyer FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
-                  "WHERE oc.opportunity_id=%s ORDER BY ct.full_name", (oid,))
-
-
-def emails_of(db, oid):
-    return db.all("SELECT em.* FROM engine_contact_emails em JOIN engine_opportunity_contacts oc ON oc.contact_id=em.contact_id "
-                  "WHERE oc.opportunity_id=%s AND oc.is_buyer ORDER BY em.created_at", (oid,))
-
-
-def done(x, *kinds):
-    for k in kinds:
-        assert x.tasks[k]["status"] == "completed", (k, x.tasks[k]["status"], x.tasks[k]["last_error"])
-
+pytestmark = pytest.mark.critical
 
 # ================================================================ schema
 def test_sql_check_lists_match_enums(db):
-    from tests.test_engine_screening import check_values
+    from tests.engine_kit import check_values
     for name in ("engine_opportunities_readiness_check", "engine_drafts_readiness_check"):
         d = db.one("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname=%s", (name,))["d"]
         assert set(re.findall(r"'(L\d)'", d)) == {r.value for r in Readiness}
@@ -161,21 +46,21 @@ def test_sql_check_lists_match_enums(db):
 # ================================================================ the whole stage
 def test_buyer_and_draft_follow_the_solution_and_wait_for_review(db, outreach):
     x = outreach()
-    done(x, "verify", "solution", "buyer", "draft")
-    assert x.fetcher.calls[:2] == [f"{SITE}/team", f"{SITE}/our-team"]
+    done(x, "screen", "buyer", "draft")
+    assert x.fetcher.calls[:3] == [SITE, f"{SITE}/team", f"{SITE}/our-team"]   # the pain point's link, then team pages
     page = db.one("SELECT * FROM engine_evidence WHERE company_id=%s AND source_type='company_page'", (x.co,))
     assert page["url"] == TEAM_URL and page["is_mock"] is True
     ppl = people_of(db, x.oid)
     assert [(p["full_name"], p["anchor"], p["is_buyer"]) for p in ppl] == [("Omar Khalil", "company_site", False),
                                                                            ("Sara Haddad", "company_site", True)]
     o = opp_row(db, x.oid)
-    assert o["state"] == "ready_for_review" and o["readiness"] == "L1"     # no trust item: L2 not reached
+    assert o["state"] == "ready_for_review" and o["readiness"] == "L2"     # the sheet offers a walkthrough: L2
     assert o["contact_pending"] is True                                    # published address, no verifier: not verified
     d = draft_of(db, x.oid)
-    assert (d["status"], d["version"], d["recipient"], d["readiness"]) == ("ready", 1, None, "L1")
+    assert (d["status"], d["version"], d["recipient"], d["readiness"]) == ("ready", 1, None, "L2")
     assert [c["label"] for c in d["claims"]] == ["K1"] and d["claims"][0]["sources"][0]["url"] == SITE
     assert d["content_hash"] == dr.content_hash(None, d["subject"], d["body"])
-    assert any("L2: a trust-building mechanism" in n for n in o["readiness_notes"])
+    assert any("L3:" in n for n in o["readiness_notes"])
     assert [c["worker"] for c in x.llm.calls][-2:] == ["engine_buyers", "engine_draft"]
 
 
@@ -250,22 +135,6 @@ def test_weak_urgency_from_the_verifier_is_absent_not_evidenced():
     i = ready_inputs(urgency=8)
     i["usable"] = {}                                                   # the urgency claim is not usable in outreach
     assert sales.assess(i["opp"], i["verification"], i["solution"], i["usable"])["urgency"]["status"] == "unknown"
-
-
-def test_l2_draft_with_proposed_trust_in_the_pipeline(db, outreach):
-    body = ("Hello Sara, your site says your team prepares each quote manually. A form that prices requests from your rate "
-            "table could cut that work. We could build a sample quote workflow from three of your own requests.")
-    x = outreach(sol=solution(trust=PROPOSED), draft=drafter(body=body))
-    done(x, "draft")
-    o = opp_row(db, x.oid)
-    assert (o["readiness"], o["urgency"]["status"], o["trust"]["status"]) == ("L2", "unknown", "proposed_only")
-    assert any("L3: genuine timing" in n for n in o["readiness_notes"])
-    assert draft_of(db, x.oid)["readiness"] == "L2"
-
-
-def test_no_draft_without_a_usable_claim(db, outreach):
-    x = outreach(verify=verifier(checks={"K1": "unsupported"}))
-    assert "buyer" not in x.tasks and draft_of(db, x.oid) is None                   # insufficient: monitor, no solution
 
 
 # ================================================================ buyer discovery (AT-40, AT-41, AT-42, AT-62)
@@ -419,15 +288,6 @@ def test_at43_model_may_not_claim_proof_it_does_not_have(db, outreach):
 
 
 # ================================================================ review (AT-41, AT-44) and export
-@pytest.fixture
-def drafted(db, outreach):
-    x = outreach(email=FakeVerifier(found=f"s.haddad@{DOMAIN}"),
-                 people=buyers(person("Sara Haddad", "Operations Manager", "Sara Haddad", SARA_QUOTE)))
-    done(x, "draft")
-    x.did = str(draft_of(db, x.oid)["id"])
-    return x
-
-
 def test_at44_edit_after_approval_makes_a_new_version_and_voids_the_approval(db, drafted):
     x = drafted
     first = dr.approve(db, x.rt.cfg, x.did, actor="operator")
@@ -544,7 +404,7 @@ def test_suppression_is_rechecked_at_approval_and_export(db, drafted):
     text, excluded = dr.export(db, x.rt.cfg, x.cid, actor="operator")
     rows = list(csv.DictReader(io.StringIO(text)))
     assert excluded == [] and rows[0]["recipient"] == f"s.haddad@{DOMAIN}" and rows[0]["recipient_status"] == "verified"
-    assert rows[0]["claims"].startswith("Synthetic claim about the company (") and SITE in rows[0]["claims"]
+    assert rows[0]["claims"].startswith("Quotes are prepared by hand (") and SITE in rows[0]["claims"]
     suppress(db, reason="unsubscribed (FIXTURE)", source="test", email=f"s.haddad@{DOMAIN}")
     text, excluded = dr.export(db, x.rt.cfg, x.cid, actor="operator")
     assert list(csv.DictReader(io.StringIO(text))) == [] and "suppression" in excluded[0]["reason"]
@@ -599,7 +459,7 @@ def test_normalised_score_uses_only_known_parts():
 
 
 def test_only_verified_opportunities_are_ranked(db, outreach):
-    x = outreach(until="solution")
+    x = outreach(until="screen")
     assert sales.rank(db, x.cid, x.rt.cfg, TODAY)[0]["buyer_access"] is None
     db.run("UPDATE engine_opportunities SET verdict=NULL WHERE id=%s", (x.oid,))
     assert sales.rank(db, x.cid, x.rt.cfg, TODAY) == []
@@ -607,12 +467,14 @@ def test_only_verified_opportunities_are_ranked(db, outreach):
 
 def test_ranking_tier_and_score(db, drafted):
     x = drafted
-    o, screen = opp_row(db, x.oid), Decimal("65.0")
+    o = opp_row(db, x.oid)
+    db.run("UPDATE engine_evidence SET published_at=%s WHERE company_id=%s", (TODAY, x.co))
+    assert sales.rank(db, x.cid, x.rt.cfg, TODAY)[0]["tier"] == 1               # dated inside 30 days ranks first
+    db.run("UPDATE engine_evidence SET published_at=NULL WHERE company_id=%s", (x.co,))
     r = sales.rank(db, x.cid, x.rt.cfg, TODAY)
-    assert len(r) == 1 and r[0]["tier"] == 1                           # a job posting dated inside 30 days
-    expected = ((Decimal("0.7") * o["score"] + Decimal("0.2") * screen + Decimal("0.1") * 100)).quantize(Decimal("0.1"))
+    assert len(r) == 1 and r[0]["tier"] == 2                           # no evidence dated inside 30 days
+    expected = ((Decimal("0.7") * o["score"] + Decimal("0.1") * 100) / Decimal("0.8")).quantize(Decimal("0.1"))
     assert (r[0]["score"], r[0]["coverage"], r[0]["buyer_access"]) == (expected, Decimal("1.000"), Decimal(100))
-    assert sales.rank(db, x.cid, x.rt.cfg, TODAY + dt.timedelta(days=60))[0]["tier"] == 2
 
 
 def test_metrics_null_on_zero_denominators(db, drafted):
@@ -642,7 +504,7 @@ def csrf_of(client, path):
 def test_web_pages_render_and_bad_ids_are_404(web):
     client, x = web
     r = client.get(f"/engine?campaign={x.cid}")
-    assert r.status_code == 200 and "Opportunity 1" in r.text and "Sara Haddad" in r.text
+    assert r.status_code == 200 and "Synthetic Freight 1 LLC" in r.text and "Sara Haddad" in r.text
     r = client.get(f"/engine/opportunities/{x.oid}")
     assert r.status_code == 200 and 'class="icon-btn send"' in r.text and f"s.haddad@{DOMAIN}" in r.text
     assert "Verified by the mail server" in r.text

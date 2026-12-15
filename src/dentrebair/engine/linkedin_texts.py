@@ -29,7 +29,7 @@ from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.drafts import (CheckContext, DraftError, _draft, _frozen, _new_version, _recheck, brief_lines, check_context, linkedin_locked,
                                       content_problems, gather, paragraphs, words)
 from dentrebair.engine.enums import DraftStatus, Readiness, Stage, TaskStatus, TerminationReason
-from dentrebair.engine.research import retry_note
+from dentrebair.engine.context import retry_note
 from dentrebair.engine.states import audit
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue, repeat_key
 from dentrebair.persistence.db import Database, J

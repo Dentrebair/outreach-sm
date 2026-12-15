@@ -87,29 +87,6 @@ def assess(opp: dict, verification: dict, solution: dict, usable: dict[str, Usab
     return {"desire": desire, "urgency": urgency, "trust": trust}
 
 
-def provisional(opp: dict, evidenced: set[str]) -> dict[str, Any]:
-    """D-054: Desire, Urgency and Trust for an opportunity that has not been verified, from its research record only.
-    `evidenced`: IDs of its company-evidenced, uncontradicted claims. Always labelled provisional and never used in
-    outreach; urgency is at best "indicated" (unverified), trust at best a proposed intervention."""
-    value, u, t = _dim(opp, "commercial_value"), _dim(opp, "urgency"), _dim(opp, "trust_potential")
-    mappings = opp.get("mappings") or []
-    urgency_modules = [m["module"] for m in mappings if m["kind"] == "urgency" and m["basis"] == "evidence"
-                       and set(m["claims"]) & evidenced]
-    backed = [c for c in u.get("claims") or [] if c in evidenced]
-    if (u.get("score") is not None and backed) or urgency_modules:
-        urgency = {"status": "indicated", "modules": urgency_modules,
-                   "note": u.get("rationale") or "an urgency module cites company evidence; not verified"}
-    else:
-        urgency = {"status": "unknown", "modules": [], "note": "no evidenced reason to act now in the research"}
-    iv = opp.get("intervention")
-    return {"provisional": True,
-            "desire": {"outcomes": opp.get("outcomes") or [], "value_hypothesis": opp.get("value_hypothesis"),
-                       "commercial_value_score": value.get("score"),
-                       "modules": [m["module"] for m in mappings if m["kind"] == "economic"]},
-            "urgency": urgency,
-            "trust": {"status": "proposed" if iv else "none", "intervention": iv, "trust_potential_score": t.get("score")}}
-
-
 # ---------------------------------------------------------------- readiness gates
 @dataclass
 class Gate:
@@ -203,16 +180,10 @@ def rank(db: Database, campaign_id: str, cfg: EngineConfig, today: dt.date) -> l
             continue
         solved = {r["opportunity_id"] for r in db.all("SELECT opportunity_id FROM engine_solutions WHERE opportunity_id = ANY(%s)",
                                                       ([o["id"] for o in verified],))}
-        picked = db.one("SELECT selected_opportunity_id AS id FROM engine_opportunity_selections WHERE company_id=%s "
-                        "AND campaign_id=%s AND step='reassessment' ORDER BY created_at DESC LIMIT 1", (co["id"], campaign_id))
-        # D-056: reassessment's latest pick leads, then the opportunity that reached solution engineering, whatever its score
-        best = max(verified, key=lambda o: (picked is not None and o["id"] == picked["id"], o["id"] in solved,
-                                            o["score"] is not None, o["score"] or 0))
-        screen = db.one("SELECT score FROM engine_company_assessments WHERE company_id=%s AND campaign_id=%s "
-                        "ORDER BY version DESC LIMIT 1", (co["id"], campaign_id))
+        # the opportunity with a solution leads, whatever its score; then the highest score
+        best = max(verified, key=lambda o: (o["id"] in solved, o["score"] is not None, o["score"] or 0))
         access = buyer_access(db, str(best["id"]))
         score, coverage = _normalised({"opportunity": (w.opportunity, best["score"]),
-                                       "qualification": (w.qualification, screen["score"] if screen else None),
                                        "buyer_access": (w.buyer_access, access)})
         recent = db.one("SELECT 1 AS x FROM engine_evidence WHERE company_id=%s AND published_at >= %s AND superseded_at IS NULL "
                         "LIMIT 1", (co["id"], since)) is not None
@@ -221,7 +192,7 @@ def rank(db: Database, campaign_id: str, cfg: EngineConfig, today: dt.date) -> l
                     "coverage": coverage, "opportunity_id": str(best["id"]), "opportunity": best["title"],
                     "opportunity_score": best["score"], "verdict": best["verdict"], "readiness": best["readiness"],
                     "contact_pending": best["contact_pending"], "state": best["state"],
-                    "screening_score": screen["score"] if screen else None, "buyer_access": access, "other_opportunities": others})
+                    "buyer_access": access, "other_opportunities": others})
     out.sort(key=lambda r: (r["tier"], r["score"] is None, -(r["score"] or 0), -r["other_opportunities"], r["company"]))
     for i, r in enumerate(out, 1):
         r["rank"] = i

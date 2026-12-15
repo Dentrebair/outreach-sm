@@ -15,9 +15,8 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -416,7 +415,7 @@ def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: di
     if mailbox is None or mailbox["status"] != "ACTIVE" or not mailbox["authorised"]:
         raise FollowupError("the mailbox the first email went from is not active")
     if not dry:
-        ok, why = sender.legacy.live_permitted()
+        ok, why = sender.live_permitted()
         if not ok:
             raise FollowupError(why)
     subject = draft["subject"] if draft["subject"].lower().startswith("re:") else f"Re: {draft['subject']}"

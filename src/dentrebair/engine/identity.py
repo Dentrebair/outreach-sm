@@ -6,7 +6,6 @@ The canonical domain is the website's host without `www.`, not the registrable d
 from __future__ import annotations
 
 import re
-import socket
 import unicodedata
 from urllib.parse import urlparse
 
@@ -55,17 +54,6 @@ def name_key(name: str) -> str:
     return " ".join(t for t in kept if t)
 
 
-def names_match(a: str, b: str) -> bool:
-    """Same business name after normalisation, or one contained in the other as whole words (at least 4 letters)."""
-    ka, kb = name_key(a), name_key(b)
-    if not ka or not kb:
-        return False
-    if ka == kb:
-        return True
-    short, long_ = sorted((ka, kb), key=len)
-    return len(short.replace(" ", "")) >= 4 and f" {short} " in f" {long_} "
-
-
 def mentions_name(text: str, name: str) -> bool:
     """The text names the business (all words of its normalised name, in order, as whole words)."""
     key = name_key(name)
@@ -86,29 +74,9 @@ def phone_key(phone: str | None) -> str | None:
     return digits[-9:] if len(digits) >= 7 else None
 
 
-def domain_resolves(domain: str) -> bool:
-    """A CSV row's domain must resolve before the company is created (identity record, AT-11)."""
-    try:
-        socket.getaddrinfo(domain, 443)
-        return True
-    except (socket.gaierror, UnicodeError):
-        return False
-
-
 def find_existing(conn: psycopg.Connection, *, place_id: str | None, domain: str | None) -> dict | None:
     """Exact duplicate: same Maps place ID or same canonical domain."""
     return conn.execute("SELECT id, name FROM engine_companies WHERE (place_id IS NOT NULL AND place_id=%s) "
                         "OR (canonical_domain IS NOT NULL AND canonical_domain=%s) LIMIT 1", (place_id, domain)).fetchone()
 
 
-def find_ambiguous(conn: psycopg.Connection, *, name: str, city: str | None, country: str | None, phone: str | None) -> dict | None:
-    """A different record that may be the same business: same phone, or a matching name in the same city."""
-    pk = phone_key(phone)
-    rows = conn.execute("SELECT id, name, city, country, phone FROM engine_companies WHERE country IS NOT DISTINCT FROM %s",
-                        (country,)).fetchall()
-    for r in rows:
-        if pk and phone_key(r["phone"]) == pk:
-            return {**r, "why": "same phone number"}
-        if names_match(name, r["name"]) and (city or "").lower() == (r["city"] or "").lower():
-            return {**r, "why": "similar name in the same city"}
-    return None

@@ -1,0 +1,275 @@
+"""Ranked opportunities: the company list, uploads and pastes, batches, Run, Delete and Move (D-088 to D-116)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, Response
+
+from dentrebair.engine import board, uploads
+from dentrebair.engine.uploads import batches, is_upload_campaign
+from dentrebair.api.web import Web, _404
+
+PER_PAGE = 20                                   # D-096: companies per page on the list page
+
+
+def register(app: FastAPI, w: Web) -> None:
+    # the shared helpers (api/web.py) under their usual names, so route bodies read as before the split
+    (runtime, read_upload, operator, csrf, render, back, engine_cfg, engine_rt, limits_today, uid) = (
+        w.runtime, w.read_upload, w.operator, w.csrf, w.render, w.back, w.engine_cfg, w.engine_rt,
+        w.limits_today, w.uid)
+
+    @app.get("/engine", response_class=HTMLResponse)
+    def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
+                    page: int = 1, stage: str = "", moved: int = 0, kept: int = 0, user: str = Depends(operator)):
+        from dentrebair.engine.sales import metrics, rank
+        campaign = uid(campaign)
+        db = runtime().db
+        campaigns = db.all("SELECT k.id, k.name, k.status, k.config, k.created_at FROM engine_research_campaigns k "
+                           "WHERE NOT (k.config ? 'pending') AND NOT (k.config ? 'merged_into') "   # D-069 not started, D-115 joined another
+                           "AND NOT (EXISTS (SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id) AND NOT EXISTS "
+                           "(SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=k.id AND cc.moved_at IS NULL)) "
+                           "ORDER BY k.created_at DESC LIMIT 50")      # D-114: a list moved to Contacts in full is done
+        cid = campaign or (str(campaigns[0]["id"]) if campaigns else None)
+        if cid and not any(str(c["id"]) == cid for c in campaigns):
+            _404()
+        rows = rank(db, cid, engine_cfg(), datetime.now(timezone.utc).date()) if cid else []
+        drafts = {str(d["opportunity_id"]): d for d in db.all(
+            "SELECT d.opportunity_id, d.id, d.status, d.recipient FROM engine_drafts d WHERE d.campaign_id=%s", (cid,))} if cid else {}
+        buyers = {str(b["opportunity_id"]): b for b in db.all(
+            "SELECT oc.opportunity_id, ct.full_name, ct.role FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+            "JOIN engine_opportunities o ON o.id=oc.opportunity_id WHERE oc.is_buyer AND o.campaign_id=%s", (cid,))} if cid else {}
+        camp = next((c for c in campaigns if str(c["id"]) == cid), None)
+        upload = None
+        if is_upload_campaign(camp):
+            upload = db.one("SELECT * FROM engine_uploads WHERE campaign_id=%s ORDER BY created_at DESC LIMIT 1", (cid,))
+        return render(request, "engine.html", campaigns=campaigns, cid=cid, rows=rows, drafts=drafts, buyers=buyers,
+                      m=metrics(db, cid) if cid else None, camp=camp,
+                      board=board.statuses(db, cid) if is_upload_campaign(camp) else None, upload=upload,
+                      just_uploaded=bool(uploaded), worker=board.worker_status(db), ran=ran, deleted=deleted, list_deleted=list_deleted,
+                      page=page, per_page=PER_PAGE, limits=limits_today(), moved=moved, kept=kept,
+                      sf=stage if stage in ("waiting", "working", "queued", "sent", "stopped") else "",
+                      batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
+
+    @app.get("/engine/campaigns/{campaign_id}/progress")
+    def engine_progress(campaign_id: str, ids: str = "", user: str = Depends(operator)):
+        """D-096: how far each company is, for the rings on the list page (polled every 5 seconds while any shows)."""
+        wanted = [uid(i) for i in ids.split(",") if i.strip()][:PER_PAGE]
+        found = board.statuses(runtime().db, uid(campaign_id), company_ids=wanted) if wanted else []
+        return {str(s.company["id"]): {"active": s.active, "percent": s.percent, "done": s.done_steps,
+                                       "total": len(s.steps), "step": s.current.name} for s in found}
+
+    def upload_page(request: Request, *, mode: str = "paste", status: int = 200, **ctx):
+        cfg = engine_cfg()
+        base = {"default_usd": cfg.budgets.upload_company_usd, "error": None, "rejected": [], "text": "", "pending": None,
+                "columns": uploads.COLUMN_NOTES, "max_contacts": uploads.MAX_CONTACTS, "max_chars": cfg.paste.max_chars}
+        resp = render(request, "engine_upload.html", mode="file" if mode == "file" else "paste", **{**base, **ctx})
+        resp.status_code = status
+        return resp
+
+    @app.get("/engine/upload", response_class=HTMLResponse)
+    def engine_upload_form(request: Request, mode: str = "paste", user: str = Depends(operator)):
+        return upload_page(request, mode=mode)
+
+    @app.post("/engine/paste", dependencies=[Depends(csrf)], response_class=HTMLResponse)
+    def engine_paste(request: Request, text: str = Form(""), campaign: str = Form(""), user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        ert = engine_rt()
+        try:
+            cid = paste.read(runtime().db, ert.cfg, ert.budget, ert.llm, text=text, actor=user,
+                             campaign_id=uid(campaign) if campaign else None)
+        except paste.PasteError as exc:
+            return upload_page(request, status=400, error=str(exc), text=text, pending=exc.campaign_id or campaign or None)
+        return back(f"/engine/paste/{cid}")
+
+    @app.get("/engine/paste/{cid}", response_class=HTMLResponse)
+    def engine_paste_preview(request: Request, cid: str, user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        p = paste.preview(runtime().db, uid(cid))
+        if p is None:
+            return back(f"/engine?campaign={uid(cid)}")
+        return render(request, "engine_paste.html", p=p, cid=uid(cid), default_usd=engine_cfg().budgets.upload_company_usd,
+                      error=None)
+
+    @app.post("/engine/paste/{cid}/start", dependencies=[Depends(csrf)], response_class=HTMLResponse)
+    def engine_paste_start(request: Request, cid: str, name: str = Form(""), company_usd: Decimal = Form(...),
+                           user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        cid, db = uid(cid), runtime().db
+        p = paste.preview(db, cid) or _404()
+        if not Decimal("0.10") <= company_usd <= Decimal("2.00"):
+            raise HTTPException(400, "the budget per company must be between $0.10 and $2.00")
+        try:
+            uploads.import_upload(db, engine_cfg(), filename=paste.FILENAME, data=p.campaign["config"]["paste"]["csv"].encode(),
+                                  campaign_name=name, company_usd=company_usd, actor=user,
+                                  campaign_id=cid)
+        except (uploads.UploadError, KeyError) as exc:
+            resp = render(request, "engine_paste.html", p=p, cid=cid, default_usd=company_usd,
+                          error=str(exc) if isinstance(exc, uploads.UploadError) else "nothing was read from the text yet")
+            resp.status_code = 400
+            return resp
+        into = db.one("SELECT config->>'merged_into' AS m FROM engine_research_campaigns WHERE id=%s", (cid,))["m"]
+        return back(f"/engine?campaign={into or cid}&uploaded=1")
+
+    @app.post("/engine/paste/{cid}/discard", dependencies=[Depends(csrf)])
+    def engine_paste_discard(cid: str, user: str = Depends(operator)):
+        from dentrebair.engine import paste
+        paste.discard(runtime().db, uid(cid), user)
+        return back("/engine/upload")
+
+    @app.post("/engine/upload", dependencies=[Depends(csrf)], response_class=HTMLResponse)
+    async def engine_upload(request: Request, file: UploadFile = File(...), name: str = Form(""),
+                            company_usd: Decimal = Form(...), user: str = Depends(operator)):
+        data = await read_upload(file)
+        cfg = engine_cfg()
+        if not Decimal("0.10") <= company_usd <= Decimal("2.00"):
+            raise HTTPException(400, "the budget per company must be between $0.10 and $2.00")
+        try:
+            res = uploads.import_upload(runtime().db, cfg, filename=file.filename or "upload.xlsx", data=data, campaign_name=name,
+                                        company_usd=company_usd, actor=user)
+        except uploads.UploadError as exc:
+            return upload_page(request, mode="file", status=400, default_usd=company_usd, error=str(exc), rejected=exc.rejected)
+        return back(f"/engine?campaign={res.campaign_id}&uploaded=1")
+
+    @app.get("/engine/upload-template.xlsx")
+    def engine_upload_template(user: str = Depends(operator)):
+        return Response(uploads.template_xlsx(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="dentrebair-companies-template.xlsx"'})
+
+    @app.get("/engine/companies/{company_id}", response_class=HTMLResponse)
+    def engine_company(request: Request, company_id: str, campaign: str, user: str = Depends(operator)):
+        db = runtime().db
+        cid, company_id = uid(campaign), uid(company_id)
+        camp = db.one("SELECT * FROM engine_research_campaigns WHERE id=%s", (cid,)) or _404()
+        found = board.statuses(db, cid, company_id)
+        if not found:
+            _404()
+        s = found[0]
+        others = db.all("SELECT ct.full_name, ct.role, ct.anchor, ct.profile_url, oc.contact_id, oc.fit, oc.closeness, oc.relevance, oc.is_buyer "
+                        "FROM engine_opportunity_contacts oc JOIN engine_contacts ct ON ct.id=oc.contact_id "
+                        "WHERE oc.opportunity_id=%s ORDER BY oc.is_buyer DESC, oc.closeness DESC NULLS LAST",
+                        (s.opportunity["id"],)) if s.opportunity else []
+        from dentrebair.engine.linkedin import misses
+        from dentrebair.engine.uploads import STATUS_WORDS
+        names = {str(c["id"]): c["full_name"] for c in s.contacts} | {str(p["contact_id"]): p["full_name"] for p in others}
+        missed = misses(db, list(names))
+        return render(request, "engine_company.html", s=s, camp=camp, cid=cid, people=others, worker=board.worker_status(db),
+                      pain_words=STATUS_WORDS, misses=missed, miss_list=[(names[k], v) for k, v in missed.items()])
+
+    @app.post("/engine/campaigns/{campaign_id}/next-batch", dependencies=[Depends(csrf)])
+    def engine_next_batch(campaign_id: str, user: str = Depends(operator)):
+        """D-071: the operator starts the list's next batch once the current one has its drafts ready."""
+        from dentrebair.engine import uploads
+        cid = uid(campaign_id)
+        if not uploads.release_next(runtime().db, engine_cfg(), cid, actor=user):
+            raise HTTPException(409, "the next companies can start once every company started so far has its drafts "
+                                     "ready or was left out, and only while the list is running")
+        return back(f"/engine?campaign={cid}")
+
+    @app.post("/engine/campaigns/{campaign_id}/delete", dependencies=[Depends(csrf)])
+    def engine_delete_list(campaign_id: str, user: str = Depends(operator)):
+        """D-073, D-090: remove an uploaded list, whatever stage its companies reached, so it can be uploaded again."""
+        from dentrebair.engine import uploads
+        try:
+            done = uploads.delete_list(runtime().db, uid(campaign_id), user)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine?deleted={done['companies']}&list_deleted=1")
+
+    @app.post("/engine/campaigns/{campaign_id}/companies/delete", dependencies=[Depends(csrf)])
+    def engine_delete_companies(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),
+                                user: str = Depends(operator)):
+        """D-090: delete the ticked companies, or one row's; deleting them all deletes the list too."""
+        from dentrebair.engine import uploads
+        cid = uid(campaign_id)
+        ids = [uid(only)] if only else [uid(c) for c in companies]
+        if not ids:
+            raise HTTPException(400, "tick at least one company, or use the delete button on its row")
+        try:
+            done = uploads.delete_companies(runtime().db, cid, ids, user)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc))
+        return back(f"/engine?deleted={done['companies']}&list_deleted=1" if done["list_deleted"] else
+                    f"/engine?campaign={cid}&deleted={done['companies']}")
+
+    @app.post("/engine/campaigns/{campaign_id}/companies/move", dependencies=[Depends(csrf)])
+    def engine_move_companies(campaign_id: str, companies: list[str] = Form(default=[]), user: str = Depends(operator)):
+        """D-114: move the ticked finished companies to Contacts. Their follow-ups, replies and LinkedIn steps go on."""
+        db, cid = runtime().db, uid(campaign_id)
+        ids = [uid(c) for c in companies]
+        if not ids:
+            raise HTTPException(400, "tick the finished companies first (Select done ticks them all)")
+        done = [str(s.company["id"]) for s in board.statuses(db, cid, company_ids=ids) if s.movable]
+        if done:
+            from dentrebair.engine.states import audit as audit_row
+            with db.tx() as c:
+                c.execute("UPDATE engine_campaign_companies SET moved_at=now(), moved_by=%s WHERE campaign_id=%s "
+                          "AND company_id = ANY(%s::uuid[]) AND moved_at IS NULL", (user, cid, done))
+                audit_row(c, user, "engine:companies_moved", "engine_campaign", cid, {"companies": len(done)})
+        left = db.one("SELECT count(*) AS n FROM engine_campaign_companies WHERE campaign_id=%s AND moved_at IS NULL", (cid,))["n"]
+        kept = len(ids) - len(done)
+        return back(f"/contacts?moved={len(done)}&kept={kept}" if not left else f"/engine?campaign={cid}&moved={len(done)}&kept={kept}")
+
+    @app.post("/engine/campaigns/{campaign_id}/run", dependencies=[Depends(csrf)])
+    def engine_run(campaign_id: str, companies: list[str] = Form(default=[]), only: str = Form(""),
+                   user: str = Depends(operator)):
+        """D-078/D-081: Run on the list page, for the ticked companies or one row's button: a failed step is tried again,
+        a company waiting for its batch starts, and the worker in this process runs at once."""
+        from dentrebair.engine.tasks import retry
+        from dentrebair.engine.uploads import release_companies
+        db, cid = runtime().db, uid(campaign_id)
+        ids = [uid(only)] if only else [uid(c) for c in companies]
+        if not ids:
+            raise HTTPException(400, "tick at least one company, or use the Run button on its row")
+        start = []
+        for s in board.statuses(db, cid, company_ids=ids):
+            if s.runnable == "retry":
+                for st in s.steps:
+                    if st.retry_task:
+                        retry(db, st.retry_task, user)
+            elif s.runnable == "start":
+                start.append(str(s.company["id"]))
+        release_companies(db, cid, start, user)
+        from dentrebair.cli import wake_worker
+        wake_worker()
+        return back(f"/engine?campaign={cid}&ran={len(ids)}")
+
+    @app.post("/engine/campaigns/{campaign_id}/retry", dependencies=[Depends(csrf)])
+    def engine_retry(campaign_id: str, company: str = Form(""), user: str = Depends(operator)):
+        """Try again: a new task for each failed step of the list, or of one company (`company`)."""
+        from dentrebair.engine.tasks import retry
+        db, cid = runtime().db, uid(campaign_id)
+        found = board.statuses(db, cid, company_ids=[uid(company)] if company else None)
+        for s in found:
+            for st in s.steps:
+                if st.retry_task:
+                    retry(db, st.retry_task, user)
+        return back(f"/engine/companies/{uid(company)}?campaign={cid}" if company else f"/engine?campaign={cid}")
+
+    @app.post("/engine/companies/{company_id}/identity", dependencies=[Depends(csrf)])
+    def engine_company_identity(company_id: str, campaign: str = Form(...), decision: str = Form(...),
+                                user: str = Depends(operator)):
+        """D-070: the operator settles a 'may be the same business' flag: a different business is screened; the same
+        one is left out (rejected as a duplicate)."""
+        from dentrebair.engine import uploads
+        from dentrebair.engine.screening import screen_if_ready
+        from dentrebair.engine.states import audit
+        db, company_id, cid = runtime().db, uid(company_id), uid(campaign)
+        if decision not in ("different", "same"):
+            raise HTTPException(400, "unknown decision")
+        with db.tx() as c:
+            co = c.execute("SELECT identity_status FROM engine_companies WHERE id=%s FOR UPDATE", (company_id,)).fetchone() or _404()
+            if co["identity_status"] == "confirmed":
+                raise HTTPException(409, "this company has already been settled")
+            if decision == "different":
+                c.execute("UPDATE engine_companies SET identity_status='confirmed', identity_note=COALESCE(identity_note || '; ', '') "
+                          "|| 'operator: a different business', updated_at=now() WHERE id=%s", (company_id,))
+            else:
+                c.execute("UPDATE engine_companies SET identity_status='confirmed', state='rejected', termination_reason='duplicate', "
+                          "identity_note=COALESCE(identity_note || '; ', '') || 'operator: the same business', updated_at=now() "
+                          "WHERE id=%s", (company_id,))
+            audit(c, user, "engine:identity_settled", "engine_company", company_id, {"decision": decision, "campaign_id": cid})
+        if decision == "different" and uploads.released(db, cid, company_id):     # D-071: else its batch screens it
+            screen_if_ready(db, cid, company_id)
+        return back(f"/engine/companies/{company_id}?campaign={cid}")

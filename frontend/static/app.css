@@ -692,3 +692,8 @@ details.how > ul { margin-top: var(--space-xs); }
 .stage-filter a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .search { display: flex; gap: var(--space-xs); align-items: center; }
 .search input { min-width: 16rem; }
+
+/* D-117: emails not sent yet, on the dashboard */
+.dash-unsent { margin-top: var(--space-xl); }
+.dash-unsent h2 { margin-bottom: var(--space-md); }
+.dash-unsent .warn-text { color: var(--color-error); }

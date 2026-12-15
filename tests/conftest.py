@@ -99,16 +99,3 @@ def web_search_on(monkeypatch):
     monkeypatch.setattr(EngineConfig, "load", classmethod(load))
 
 
-@pytest.fixture
-def threshold_70(monkeypatch):
-    """D-076 lowered the enrichment threshold to 40; tests built on fixtures scoring between 40 and 70 keep 70."""
-    from decimal import Decimal
-
-    from dentrebair.engine.config import EngineConfig
-    real = EngineConfig.load.__func__
-
-    def load(cls, policy=None):
-        cfg = real(cls, policy)
-        cfg.research.enrichment_threshold = Decimal(70)
-        return cfg
-    monkeypatch.setattr(EngineConfig, "load", classmethod(load))

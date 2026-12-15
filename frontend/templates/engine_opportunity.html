@@ -20,8 +20,7 @@
 </dl>
 
 <nav class="toc" aria-label="On this page">{% if draft %}{% if on_linkedin %}<a href="#li-head">LinkedIn DM</a>{% endif %}<a href="#email-head">Email</a><a href="#image-head">Image</a>{% endif %}
-<a href="#case-head">Sales case</a>{% if sol %}<a href="#solution-head">Solution</a>{% endif %}<a href="#buyer-head">Buyer</a><a href="#claims-head">Claims and evidence</a>
-<a href="#intel-head">Intelligence mapping</a>{% if selections %}<a href="#sel-head">Why this opportunity</a>{% endif %}{% if others %}<a href="#others-head">Other opportunities</a>{% endif %}</nav>
+<a href="#case-head">Sales case</a>{% if sol %}<a href="#solution-head">Solution</a>{% endif %}<a href="#buyer-head">Buyer</a><a href="#claims-head">Claims and evidence</a></nav>
 
 {% if draft %}
 {% from "_ui.html" import icon %}
@@ -313,12 +312,7 @@
     {% if draft %}<p class="used"><span class="muted">In the email:</span> {{ draft.arguments.trust }}</p>{% endif %}</article>
 </div>
 {% if opp.readiness_notes %}<p class="note">For the next level: {{ opp.readiness_notes|join(', ') }}.</p>{% endif %}
-{% elif dut %}<p class="note">Provisional: from research only. This opportunity has not been verified, so none of this can be used in outreach.</p>
-<div class="case">
-  <article class="card"><h3>Desire</h3><p class="lead">{% for x in dut.desire.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}Outcome not classified{% endfor %}</p><p>Commercial value {{ dut.desire.commercial_value_score if dut.desire.commercial_value_score is not none else 'unknown' }}/10</p></article>
-  <article class="card"><h3>Urgency</h3><p class="lead">{{ 'Indicated, not verified' if dut.urgency.status == 'indicated' else 'Unknown' }}</p><p>{{ dut.urgency.note }}</p></article>
-  <article class="card"><h3>Trust</h3><p class="lead">{% if dut.trust.intervention %}Proposed: {{ state(dut.trust.intervention.type) }}{% else %}None proposed{% endif %}</p>{% if dut.trust.intervention %}<p>{{ dut.trust.intervention.note }}</p>{% endif %}</article>
-</div>{% else %}<p class="muted">Not assessed yet.</p>{% endif %}
+{% else %}<p class="muted">Not assessed yet.</p>{% endif %}
 </section>
 
 {% if sol %}<details class="fold" id="solution-head"><summary><h2>Solution</h2><span class="gist">{{ state(sol.recommended) }}{% if sol.economics.level %}, economic level {{ sol.economics.level }}{% endif %}</span></summary>
@@ -343,44 +337,6 @@
 <td>{{ state(cl.verification) if cl.verification else 'Not checked' }}</td>
 <td>{% for s in sources[cl.id|string] %}<span class="sub"><a href="{{ s.url }}" rel="noopener" target="_blank">{{ state(s.source_type) }}</a> {{ s.relation }}: “{{ s.quote }}”</span>{% endfor %}</td></tr>{% endfor %}
 </tbody></table></div></details>
-
-<details class="fold" id="intel-head"><summary><h2>Intelligence mapping</h2><span class="gist">{% for x in opp.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}Outcomes not classified{% endfor %}, {{ mapped|length }} module{{ 's' if mapped|length != 1 }} mapped, {{ executed|length }} run</span></summary>
-<dl class="meta">
-<dt>Outcomes</dt><dd>{% for x in opp.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}<span class="muted">Not classified (researched before this field existed)</span>{% endfor %}</dd>
-<dt>Found by</dt><dd>{% for d in discovery %}<span class="line">{{ d.playbook }} {{ d.name }}</span>{% if d.reason %}<span class="sub">{{ (d.reason)|prose }}</span>{% endif %}{% else %}<span class="muted">Not recorded</span>{% endfor %}</dd>
-<dt>Value-first step</dt><dd>{% if opp.intervention %}Proposed: {{ state(opp.intervention.type) }}<span class="sub">{{ opp.intervention.note }}</span>{% else %}<span class="muted">None proposed</span>{% endif %}</dd>
-</dl>
-<p class="note">Mapped modules show where this opportunity could be investigated. Mapping runs nothing: at most one playbook runs per company, and only for an open, critical or material public gap.</p>
-<div class="table-scroll"><table><thead><tr><th>Mapped module</th><th>Basis</th><th>Ran?</th></tr></thead><tbody>
-{% for m in mapped %}<tr><td>{{ m.module }} {{ m.name }}{% if m.playbook %} <span class="muted">({{ m.playbook }})</span>{% endif %}<span class="sub">{{ (m.reason or m.investigation)|prose }}</span></td>
-<td>{% if m.basis == 'evidence' %}Company evidence{% for c in m.claim_texts %}<span class="sub">{{ c }}</span>{% endfor %}{% else %}Industry priority, not a company fact{% endif %}</td>
-<td>{{ m.status }}</td></tr>
-{% else %}<tr><td colspan="3" class="empty">No modules mapped{{ ' (researched before mapping existed)' if not opp.outcomes }}.</td></tr>{% endfor %}</tbody></table></div>
-<h3>Executed</h3>
-{% if executed %}<ul>{% for r in executed %}<li>{{ r.label }} {{ r.name }}, version {{ r.playbook_version }}: {{ state(r.outcome or r.status)|lower }} <span class="muted">(${{ '%.4f' % r.cost_usd|float }}, {{ (r.created_at|when) }})</span>
-{% if r.unresolved_reason %}<span class="sub">Gap still open: {{ state(r.unresolved_reason)|lower }}{% if r.unresolved_note %}. {{ r.unresolved_note }}{% endif %}</span>{% endif %}
-{% if r.score_before is not none %}<span class="sub">Score {{ r.score_before }} before, {{ r.score_after }} after</span>{% endif %}</li>{% endfor %}</ul>
-{% else %}<p class="muted">No playbook has run on this opportunity.</p>{% endif %}
-</details>
-
-{% if selections %}<details class="fold" id="sel-head"><summary><h2>Why this opportunity</h2><span class="gist">{{ selections|length }} decision{{ 's' if selections|length != 1 }}, last: {{ state(selections[-1].step)|lower }}, {{ 'this one' if selections[-1].selected_opportunity_id|string == opp.id|string else 'another' }}</span></summary>
-<p class="note">Every time code picked one of {{ opp.company }}'s opportunities, with its reason for this one.</p>
-<div class="table-scroll"><table><thead><tr><th>Step</th><th>Picked</th><th>This opportunity</th></tr></thead><tbody>
-{% for s in selections %}<tr><td class="nowrap">{{ state(s.step) }}<span class="sub">{{ (s.created_at|when) }}</span></td>
-<td>{{ 'This one' if s.selected_opportunity_id|string == opp.id|string else 'Another' if s.selected_opportunity_id else 'None' }}<span class="sub">{{ s.rationale|plain }}</span></td>
-<td>{% if s.this %}{{ (s.this.reason|plain)|prose }}<span class="sub">Score {{ s.this.score }}, {{ s.this.evidence.usable }} usable claims</span>{% else %}<span class="muted">Not listed</span>{% endif %}</td></tr>{% endfor %}
-</tbody></table></div></details>{% endif %}
-
-{% if others %}<details class="fold" id="others-head"><summary><h2>Other opportunities at {{ opp.company }}</h2><span class="gist">{{ others|length }} kept for later</span></summary>
-<p class="note">Kept for later engagement. Each is scored on its own. Scores are never added up.</p>
-<div class="table-scroll"><table><thead><tr><th>Opportunity</th><th class="num">Score</th><th>Desire</th><th>Urgency</th><th>Trust</th></tr></thead><tbody>
-{% for o in others %}<tr><td><a href="/engine/opportunities/{{ o.id }}">{{ o.title }}</a><span class="sub">{{ state(o.state) }}{% if o.verdict %}, {{ state(o.verdict)|lower }}{% endif %}</span></td>
-<td class="num">{{ o.score if o.score is not none else 'Unknown' }}</td>
-{% if o.dut %}<td>{% for x in o.dut.desire.outcomes %}{{ state(x) }}{{ ', ' if not loop.last }}{% else %}<span class="muted">Not classified</span>{% endfor %}<span class="sub">Provisional</span></td>
-<td>{{ 'Indicated, not verified' if o.dut.urgency.status == 'indicated' else 'Unknown' }}</td>
-<td>{{ 'Proposed: ' ~ state(o.dut.trust.intervention.type) if o.dut.trust.intervention else 'None proposed' }}</td>
-{% else %}<td>{{ o.desire.outcome }}</td><td>{{ state(o.urgency.status) }}</td><td>{{ state(o.trust.status) }}</td>{% endif %}</tr>{% endfor %}
-</tbody></table></div></details>{% endif %}
 
 {% if versions %}<details class="fold"><summary><h2>Versions</h2><span class="gist">{{ versions|length }} version{{ 's' if versions|length != 1 }}</span></summary>
 <div class="table-scroll"><table><thead><tr><th class="num">Version</th><th>Edited by</th><th>Recipient</th><th>Hash</th><th>When</th></tr></thead><tbody>{% for v in versions %}<tr><td class="num">{{ v.version }}</td><td>{{ v.edited_by }}</td><td>{{ v.recipient or '' }}</td><td class="mono muted">{{ v.content_hash[:16] }}</td><td class="nowrap muted">{{ (v.created_at|when) }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}

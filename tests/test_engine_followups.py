@@ -12,10 +12,10 @@ from fastapi.testclient import TestClient
 from dentrebair.api.app import create_app
 from dentrebair.engine import followups as fu
 from dentrebair.execution.monitor import MailboxMonitor
-from dentrebair.execution.service import ExecutionService
-from tests.test_engine_outreach import drafted, opp_row, outreach  # noqa: F401
-from tests.test_engine_playbooks import work
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import drafted, opp_row, outreach  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
+from dentrebair.engine.config import EngineConfig
+from dentrebair.engine.sending import EngineSender
 from tests.test_engine_sending import RECIPIENT, SUBJECT, build, inbound, outbox, send
 
 NOW = dt.datetime.now(dt.timezone.utc)
@@ -35,7 +35,7 @@ def wrote(body=TEXT, echo=None):
 def w(db, policy, drafted):
     w = build(db, policy, drafted)
     assert send(w).status == "SENT"
-    ExecutionService(w.rt).reconcile_pending()            # learns the first email's place in the Sent folder
+    EngineSender(w.rt, EngineConfig.load(w.rt.policy)).reconcile_pending()            # learns the first email's place in the Sent folder
     w.x.llm.responses["engine_followup"] = wrote()
     return w
 

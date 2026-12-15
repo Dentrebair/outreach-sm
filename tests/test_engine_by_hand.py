@@ -18,8 +18,7 @@ from tests.test_engine_followups import rows, turn_on, write_all
 from tests.test_engine_linkedin import chosen  # noqa: F401
 from tests.test_engine_linkedin_send import go, li, w as li_w, written  # noqa: F401
 from tests.test_engine_linkedin_texts import planned  # noqa: F401
-from tests.test_engine_outreach import drafted, outreach  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import drafted, outreach  # noqa: F401
 from tests.test_engine_sending import RECIPIENT, build, inbound, outbox, send
 
 NOW = dt.datetime.now(dt.timezone.utc)

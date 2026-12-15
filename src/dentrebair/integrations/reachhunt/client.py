@@ -246,17 +246,6 @@ class ReachHuntLists:
     def __init__(self, client: ReachHuntClient, configured: dict[str, str | None], load: Callable[[], dict], save: Callable[[dict], None]):
         self.client, self.configured, self._load, self._save = client, configured, load, save
 
-    def peek(self, kind: str) -> str | None:
-        """Like get(), but never creates a list."""
-        if self.configured.get(kind):
-            return str(self.configured[kind])
-        remembered = (self._load() or {}).get(kind)
-        if remembered:
-            return remembered
-        name = ENRICH_LIST_NAME if kind == "enrich" else DM_LIST_NAME
-        found = next((ll for ll in self.client.lead_lists() if ll.get("name") == name), None)
-        return str(found["id"]) if found else None
-
     def get(self, kind: str) -> str:
         if self.configured.get(kind):
             return str(self.configured[kind])
@@ -300,25 +289,9 @@ class ReachHuntEnrichment(EnrichmentProvider):
             self.client.import_usernames(list_id, new, self.account_id())
         return RequestReceipt(queued=new, already_queued=[h for h in wanted if h in present], skipped=skipped)
 
-    def collect(self) -> list[CollectedLead]:
-        return [self._collected(ld) for ld in self.client.leads(self.lists.get("enrich"))]
-
     def lead(self, lead_id: str) -> CollectedLead:
         data = self.client.lead(lead_id)
         return self._collected(data.get("lead", data) if isinstance(data, dict) else {})
-
-    def start_email_find(self, lead_ids: list[str]) -> int:
-        """Start ReachHunt's email find for each lead. Stops at the first credits refusal and reports it."""
-        started = 0
-        for lead_id in lead_ids:
-            try:
-                self.client.find_email_async(lead_id)
-                started += 1
-            except ReachHuntError as exc:
-                if "credit" in str(exc).lower():
-                    raise ReachHuntError(exc.status, f"out of ReachHunt credits after starting {started} email find(s): {exc}")
-                # invalid: lead not found / not a LinkedIn lead; the sync marks it NOT_FOUND when it reads the lead
-        return started
 
     def _collected(self, ld: dict) -> CollectedLead:
         checked_at = ld.get("emailCheckedAt")
@@ -337,13 +310,3 @@ class ReachHuntEnrichment(EnrichmentProvider):
                              enriching=bool(ld.get("enrichingEmail")))
 
     # ---- DM audience (used by the execution service only)
-    def add_to_dm_list(self, platform_ids: list[str]) -> None:
-        if platform_ids:
-            self.client.add_leads(self.lists.get("dm"), platform_ids, self.account_id())
-
-    def remove_everywhere(self, lead_ids: list[str]) -> int:
-        n = 0
-        for kind in ("enrich", "dm"):
-            if lead_ids:
-                n += self.client.remove_leads(self.lists.get(kind), lead_ids)
-        return n

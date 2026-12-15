@@ -18,9 +18,8 @@ from dentrebair.engine.linkedin_texts import queue_texts
 from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
 from tests.test_engine_linkedin_send import MONDAY_10_DUBAI, SARA_EMAIL, build, go, invited, li, written  # noqa: F401
 from tests.test_engine_linkedin_texts import NOTE, give_recipient, planned, run_texts, texts  # noqa: F401
-from tests.test_engine_outreach import draft_of, outreach  # noqa: F401
-from tests.test_engine_playbooks import work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import draft_of, outreach  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
 
 pytestmark = pytest.mark.critical
 

@@ -5,23 +5,20 @@ from delivery-status notifications arriving in INBOX (RFC 3464 parsing).
 """
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 
-from dentrebair.agents.base import run_worker
 from dentrebair.agents.llm import WorkerFailed
+from dentrebair.agents.prompts import load_file_prompt
 from dentrebair.execution.mailboxes import set_mailbox_status
 from dentrebair.execution.suppression import is_opt_out, suppress
-from dentrebair.integrations.hostinger.transport import looks_like_bounce, parse_bounce
-from dentrebair.orchestrator.runtime import inbound_from_dict
-from dentrebair.orchestrator.state import S, transition
+from dentrebair.integrations.hostinger.transport import InboundMessage, looks_like_bounce, parse_bounce
 from dentrebair.persistence.db import J
-from dentrebair.policies.injection import screen, wrap_untrusted
+from dentrebair.policies.injection import UNTRUSTED_NOTICE, screen, wrap_untrusted
 from dentrebair.schemas.outreach import ReplyClassification
 from dentrebair.telemetry.tracing import span
 
-
-def _id(value) -> str | None:
-    return str(value) if value else None
+CLASSIFIER = "reply_classifier"
 
 
 class MailboxMonitor:
@@ -56,7 +53,7 @@ class MailboxMonitor:
                 res = self.tools.invoke("mail.list_new", {"mailbox_ref": mb["provider_ref"], "folder": "INBOX", "after_uid": after, "since": since})
             max_uid = after
             for d in res.messages:
-                msg = inbound_from_dict(d)
+                msg = InboundMessage(**d)
                 max_uid = max(max_uid, msg.uid)
                 kind = self._process(mb, msg)
                 stats[kind] = stats.get(kind, 0) + 1
@@ -79,25 +76,22 @@ class MailboxMonitor:
             source = self.tools.invoke("mail.get_source", {"mailbox_ref": mb["provider_ref"], "folder": msg.folder, "uid": msg.uid}).text
             recipients, hard = parse_bounce(source)
             for rcpt in recipients:
-                ob = self.db.one("SELECT o.id, m.contact_id FROM outbox o LEFT JOIN messages m ON m.id=o.message_id "
+                ob = self.db.one("SELECT o.id FROM outbox o "
                                  "WHERE lower(o.recipient)=%s AND o.mailbox_id=%s AND o.status='ACCEPTED' AND o.dry_run=false "
                                  "ORDER BY o.accepted_at DESC LIMIT 1", (rcpt, mb["id"]))
                 if not ob:
                     continue
                 if hard:
                     self.db.run("UPDATE outbox SET status='BOUNCED', updated_at=now() WHERE id=%s", (ob["id"],))
-                    suppress(self.db, reason="HARD_BOUNCE", source="mailbox_monitor", email=rcpt, contact_id=_id(ob["contact_id"]))
-                self._event(mb, msg, "BOUNCE", ob["id"], ob["contact_id"], "HARD" if hard else "SOFT", {"recipient": rcpt})
+                    suppress(self.db, reason="HARD_BOUNCE", source="mailbox_monitor", email=rcpt)
+                self._event(mb, msg, "BOUNCE", ob["id"], None, "HARD" if hard else "SOFT", {"recipient": rcpt})
             return "bounces"
 
         ob = None
-        # Legacy messages and engine drafts (D-053) share the outbox; an engine row has no legacy message or contact.
         if msg.in_reply_to:
-            ob = self.db.one("SELECT o.id, o.message_id, o.engine_draft_id, m.contact_id FROM outbox o LEFT JOIN messages m "
-                             "ON m.id=o.message_id WHERE o.provider_message_id=%s AND o.dry_run=false", (msg.in_reply_to,))
+            ob = self.db.one("SELECT o.id FROM outbox o WHERE o.provider_message_id=%s AND o.dry_run=false", (msg.in_reply_to,))
         if ob is None and msg.from_address:
-            ob = self.db.one("SELECT o.id, o.message_id, o.engine_draft_id, m.contact_id FROM outbox o LEFT JOIN messages m "
-                             "ON m.id=o.message_id WHERE lower(o.recipient)=%s AND o.mailbox_id=%s AND o.status IN ('ACCEPTED','UNCERTAIN') "
+            ob = self.db.one("SELECT o.id FROM outbox o WHERE lower(o.recipient)=%s AND o.mailbox_id=%s AND o.status IN ('ACCEPTED','UNCERTAIN') "
                              "AND o.dry_run=false ORDER BY o.accepted_at DESC NULLS LAST LIMIT 1", (msg.from_address.lower(), mb["id"]))
         if ob is None:
             self._event(mb, msg, "UNMATCHED")
@@ -105,38 +99,36 @@ class MailboxMonitor:
 
         text = self.tools.invoke("mail.get_text", {"mailbox_ref": mb["provider_ref"], "folder": msg.folder, "uid": msg.uid}).text
         if is_opt_out(text):
-            suppress(self.db, reason="OPT_OUT", source="reply", email=msg.from_address, contact_id=_id(ob["contact_id"]))
-            self._event(mb, msg, "OPT_OUT", ob["id"], ob["contact_id"], "OPT_OUT")
-            if ob["message_id"]:
-                self._feedback(ob, "REPLY_OPT_OUT", None)
+            suppress(self.db, reason="OPT_OUT", source="reply", email=msg.from_address)
+            self._event(mb, msg, "OPT_OUT", ob["id"], None, "OPT_OUT")
             return "opt_outs"
 
         label, summary, meeting = "UNCLASSIFIED", None, False
-        if self.rt.llm is not None:
-            try:
-                screened = screen(text[:4000]).text
-                res = run_worker(self.rt, "reply_classifier", wrap_untrusted("R1", "mailbox reply", screened), ReplyClassification, None)
-                label, summary, meeting = res.output.label.value, res.output.summary, res.output.meeting_requested
-                if res.output.label.value == "OPT_OUT":
-                    suppress(self.db, reason="OPT_OUT", source="reply_classifier", email=msg.from_address, contact_id=_id(ob["contact_id"]))
-            except WorkerFailed:
-                pass
-        is_new = self._event(mb, msg, "REPLY", ob["id"], ob["contact_id"], label, {"summary": summary, "meeting_requested": meeting})
-        if is_new and not ob["message_id"]:     # an engine email: the reply waits on the opportunity page for the operator
-            return "replies"
-        if is_new:
-            self.db.run("UPDATE threads SET status='REPLIED' WHERE id=(SELECT thread_id FROM messages WHERE id=%s)", (ob["message_id"],))
-            self._feedback(ob, f"REPLY_{label}", summary)
-            p = self.db.one("SELECT o.prospect_id, p.state FROM messages m JOIN opportunities o ON o.id=m.opportunity_id "
-                            "JOIN prospects p ON p.id=o.prospect_id WHERE m.id=%s", (ob["message_id"],))
-            if p and p["state"] == S.CONTACTED.value:
-                transition(self.db, str(p["prospect_id"]), S.REPLIED, reason=f"reply classified {label}", actor="mailbox_monitor")
+        result = self._classify(text)
+        if result is not None:
+            label, summary, meeting = result.label.value, result.summary, result.meeting_requested
+            if label == "OPT_OUT":
+                suppress(self.db, reason="OPT_OUT", source="reply_classifier", email=msg.from_address)
+        self._event(mb, msg, "REPLY", ob["id"], None, label, {"summary": summary, "meeting_requested": meeting})
         return "replies"
 
-    def _feedback(self, ob: dict, category: str, comment: str | None) -> None:
-        # Replies are outcome signals, not human validation of the research.
-        self.rt.repo.add_feedback(target_type="message", target_id=str(ob["message_id"]), category=category, label=None,
-                                  comment=comment, actor="mailbox_monitor", human_validated=False, attributed_stage="outcome")
+    def _classify(self, text: str) -> ReplyClassification | None:
+        """Label a reply with the AI. None when no model is configured or it gives no valid answer."""
+        if self.rt.llm is None:
+            return None
+        prompt = load_file_prompt(CLASSIFIER)
+        cfg = self.rt.worker_cfg(CLASSIFIER)
+        schema = json.dumps(ReplyClassification.model_json_schema(), separators=(",", ":"))
+        system = (f"{prompt.text}\n\n## Data handling\n{UNTRUSTED_NOTICE}\n\n"
+                  f"## Output\nReturn a single JSON object that validates against this JSON Schema. No prose.\n{schema}")
+        try:
+            res = self.rt.llm.structured(
+                worker=CLASSIFIER, system=system, user=wrap_untrusted("R1", "mailbox reply", screen(text[:4000]).text),
+                output_model=ReplyClassification, tier=cfg.get("tier", "light"), max_tokens=int(cfg.get("max_tokens", 600)),
+                prompt_version=prompt.label, budget=None, semantic=None, temperature=float(cfg.get("temperature", 0.2)), images=None)
+        except WorkerFailed:
+            return None
+        return res.output
 
     def _bounce_health(self, mb: dict) -> None:
         window = int(self.rt.policy.get("sending.bounce_window_sends", 40))

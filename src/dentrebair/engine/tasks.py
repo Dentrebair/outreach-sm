@@ -218,16 +218,6 @@ def retry(db: Database, task_id: str, actor: str) -> str | None:
     return new_id
 
 
-def cancel(db: Database, task_id: str, actor: str) -> bool:
-    with db.tx() as c:
-        row = c.execute("UPDATE engine_research_tasks SET status='cancelled', termination_reason='cancelled_by_operator', "
-                        "lease_owner=NULL, lease_expires_at=NULL, finished_at=now(), updated_at=now() "
-                        "WHERE id=%s AND status IN ('queued','running') RETURNING id", (task_id,)).fetchone()
-        if row:
-            audit(c, actor, "engine:task_end", "engine_task", task_id, {"status": "cancelled", "reason": "cancelled_by_operator"})
-        return row is not None
-
-
 def start_campaign(db: Database, campaign_id: str, actor: str) -> None:
     with db.tx() as c:
         c.execute("UPDATE engine_research_campaigns SET status=%s, pause_reason=NULL, updated_at=now() WHERE id=%s",

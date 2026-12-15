@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from dentrebair.config import ROOT
 from dentrebair import cli
 from dentrebair.api.app import create_app
 from dentrebair.engine import board
@@ -61,11 +62,9 @@ def test_worker_status_from_the_heartbeat_or_a_running_task(db):
 
 def test_each_worker_pass_records_a_heartbeat(db):
     w = object.__new__(cli.Worker)                    # the parts a pass calls, faked; the heartbeat write is real
-    rt = SimpleNamespace(db=db, usage=None, enrichment=SimpleNamespace(asynchronous=False),
-                         repo=SimpleNamespace(emergency_stopped=lambda: False))
-    w.rt, w.discover, w.where, w.last_health = rt, False, "web", 1e18
-    w.orch = SimpleNamespace(run_campaign=lambda *a, **k: None)
-    w.ex = SimpleNamespace(send_due=lambda: [], reconcile_pending=lambda: 0)
+    rt = SimpleNamespace(db=db, usage=None, repo=SimpleNamespace(emergency_stopped=lambda: False))
+    w.rt, w.where, w.last_health = rt, "web", 1e18
+    w.sender = SimpleNamespace(reconcile_pending=lambda: 0)
     w.mon = SimpleNamespace(poll=lambda: 0)
     w.engine = SimpleNamespace(tick=lambda: ["engine task t1 completed"])
     w.tick()
@@ -140,7 +139,7 @@ def test_serve_can_run_the_worker_in_the_same_process(monkeypatch):
     monkeypatch.setattr(cli, "cmd_serve", lambda a: seen.update(vars(a)))
     cli.main(["serve", "--host", "0.0.0.0", "--with-worker"])
     assert seen["with_worker"] is True and seen["interval"] == 120
-    assert (cli.ROOT / "Dockerfile").read_text().count('"--with-worker"') == 1
+    assert (ROOT / "Dockerfile").read_text().count('"--with-worker"') == 1
 
 
 def test_a_failed_step_can_be_tried_again_for_one_company_or_the_whole_list(db, policy):
@@ -221,8 +220,8 @@ def test_detail_pages_have_a_back_button_and_a_linkedin_icon_by_the_name(db, pol
 
 def test_the_list_comes_in_pages_and_a_waiting_company_shows_its_place(db, policy, monkeypatch):
     """D-096: 25 companies a page, with Previous and Next; a company waiting for its batch reads "Queued, no. N"."""
-    from dentrebair.api import app as web
-    monkeypatch.setattr(web, "PER_PAGE", 2)
+    from dentrebair.api.routes import lists
+    monkeypatch.setattr(lists, "PER_PAGE", 2)
     rows = [f"Fixture {n:02d},fixture-{n:02d}.example,AE,Dubai,Quotes take days,,,Lina Fixture,Head of Sales,,," for n in range(1, 16)]
     cid = upload(db, EngineConfig.load(), csv_bytes(*rows)).campaign_id
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))

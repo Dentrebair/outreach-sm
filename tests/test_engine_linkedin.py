@@ -13,9 +13,8 @@ import pytest
 
 from dentrebair.engine.linkedin import check_for, queue_existing, run_checks
 from tests.test_engine_email_lookup import MEMBER, SARA_ONLY, FakeClient, FakeReachHunt
-from tests.test_engine_outreach import DOMAIN, FakeVerifier, done, draft_of, outreach  # noqa: F401
-from tests.test_engine_playbooks import work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
+from tests.engine_kit import DOMAIN, FakeVerifier, done, draft_of, outreach  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
 
 pytestmark = pytest.mark.critical
 

@@ -21,8 +21,8 @@ from dentrebair.engine.budget import BudgetRefused, CampaignNotRunning, EngineBu
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.enums import (BudgetLevel, CompanyReason, CompanyState, Stage, TaskStatus, TerminationReason)
 from dentrebair.engine.gateway import ProviderGateway
-from dentrebair.engine.providers.base import Jobs, JobsRequest, Places, PlacesSearch, Priced, SearchPage, SearchRequest
-from dentrebair.engine.providers.mocks import MockBehaviour, MockJobs, MockPlaces, MockSearch, _Mock
+from dentrebair.engine.providers.base import Priced, SearchPage, SearchRequest
+from dentrebair.engine.providers.mocks import MockBehaviour, MockSearch, _Mock
 from dentrebair.engine.repo import add_company, create_campaign
 from dentrebair.engine.states import InvalidTransition, transition_company
 from dentrebair.engine.tasks import TaskContext, TaskSpec, claim, enqueue, recover_stale, run_one, start_campaign
@@ -77,13 +77,14 @@ def open_reservations(db) -> int:
                   "(SELECT 1 FROM budget_ledger x WHERE x.reservation_id=r.reservation_id AND x.entry='release')")["n"]
 
 
-class PricedJobs(MockJobs):
-    """A mock jobs provider at a round price, to make budget arithmetic obvious."""
+class PricedSearch(MockSearch):
+    """A paid lookup at a round price, to make budget arithmetic obvious (not counted against search ceilings)."""
     unit_cost = Decimal("0.10")
+    counts_as_search = False
 
 
-def jobs_req(i=0):
-    return JobsRequest(company_name=f"Synthetic Co {i}", country="IN")
+def search_req(i=0):
+    return SearchRequest(query=f"synthetic co {i}", max_results=1)
 
 
 # ---------------------------------------------------------------- schema and states
@@ -102,7 +103,7 @@ def test_sql_check_lists_match_enums():
 
 def test_strict_models_reject_coercion_and_unknown_fields():
     with pytest.raises(ValidationError):
-        JobsRequest(company_name="Acme", country="IN", approved=True)              # unknown field
+        SearchRequest(query="acme", max_results=1, approved=True)                # unknown field
     with pytest.raises(ValidationError):
         SearchRequest(query="x y", max_results="3")                              # no str -> int coercion
     page = SearchPage.parse_json({"query": "q", "hits": [{"url": "u", "title": "t", "snippet": "s", "published_at": "2026-11-20"}],
@@ -135,19 +136,19 @@ def test_company_needs_identity_record(eng):
 
 # ---------------------------------------------------------------- AT-49 company budget
 def test_at49_company_budget_exhausted_stops_paid_research_and_keeps_partial(eng):
-    provider = PricedJobs()
+    provider = PricedSearch()
     tid = task(eng, stage=Stage.SCREENING)
 
     def handler(ctx: TaskContext):
         for i in range(5):
-            ctx.call("screen", "by_company", jobs_req(i), Jobs, [provider])
-            ctx.save_partial(jobs_checked=i + 1)
+            ctx.call("screen", "search", search_req(i), SearchPage, [provider])
+            ctx.save_partial(searched=i + 1)
         return {}
 
     assert run(eng, {"probe": handler}) == (tid, TaskStatus.STOPPED_BUDGET)      # status returned
     t = row(eng["db"], tid)
     assert t["termination_reason"] == "company_budget_exhausted"
-    assert t["result"] == {"jobs_checked": 2}                                   # partial results kept
+    assert t["result"] == {"searched": 2}                                   # partial results kept
     assert len(provider.behaviour.calls) == 2                                    # third call never reached the provider
     assert eng["budget"].spent(eng["campaign"], company_id=eng["company"]) == Decimal("0.20")
     assert t["cost_usd"] == Decimal("0.20") and open_reservations(eng["db"]) == 0
@@ -157,13 +158,13 @@ def test_at49_company_budget_exhausted_stops_paid_research_and_keeps_partial(eng
 # ---------------------------------------------------------------- AT-50 campaign budget
 def test_at50_campaign_budget_exhausted_pauses_campaign(eng):
     set_campaign(eng["db"], eng["campaign"], budget_usd=Decimal("0.15"))
-    provider = PricedJobs()
+    provider = PricedSearch()
     tid = task(eng, stage=Stage.SCREENING)
     task(eng, stage=Stage.SCREENING, key="t2")
 
     def handler(ctx):
         for i in range(3):
-            ctx.call("screen", "by_company", jobs_req(i), Jobs, [provider])
+            ctx.call("screen", "search", search_req(i), SearchPage, [provider])
         return {}
 
     assert run(eng, {"probe": handler}) == (tid, TaskStatus.STOPPED_BUDGET)
@@ -177,26 +178,6 @@ def test_at50_campaign_budget_exhausted_pauses_campaign(eng):
 
 
 # ---------------------------------------------------------------- AT-71 sourcing budget
-def test_at71_sourcing_budget_exhausted_leaves_research_budget_alone(eng):
-    places = MockPlaces()
-    src = task(eng, stage=Stage.SOURCING, company=False, kind="source", key="src")
-
-    def source(ctx):
-        for i in range(10):                                                      # 20 places x $0.008 = $0.16 per search
-            ctx.call("sourcing", "search", PlacesSearch(term=f"courier {i}", city="Bengaluru", country="IN", max_places=20),
-                     Places, [places])
-        return {}
-
-    assert run(eng, {"source": source}) == (src, TaskStatus.STOPPED_BUDGET)
-    assert row(eng["db"], src)["termination_reason"] == "sourcing_budget_exhausted"
-    assert eng["budget"].spent(eng["campaign"], stage=Stage.SOURCING) == Decimal("0.48")   # 3 searches fit in $0.50
-    assert eng["db"].one("SELECT status FROM engine_research_campaigns WHERE id=%s", (eng["campaign"],))["status"] == "running"
-
-    research = task(eng, stage=Stage.RESEARCH, key="res")
-    search = MockSearch()
-    assert run(eng, {"probe": lambda ctx: {"ok": ctx.call("research", "search", SearchRequest(query="acme delays", max_results=3),
-                                                          SearchPage, [search]).ok}}) == (research, TaskStatus.COMPLETED)
-    assert row(eng["db"], research)["result"] == {"ok": True}
 
 
 # ---------------------------------------------------------------- AT-51 global limits win over stage ceilings
@@ -254,9 +235,9 @@ class MockVerifier(_Mock):
     name = "mock_verifier"
     unit_cost = Decimal("0.001")
 
-    def verify(self, request: JobsRequest) -> Priced[Jobs]:
+    def verify(self, request: SearchRequest) -> Priced[SearchPage]:
         self.behaviour.enter(self.name, "verify", request)
-        return Priced(Jobs(jobs=[], is_mock=True), self.unit_cost)
+        return Priced(SearchPage(query=request.query, hits=[], is_mock=True), self.unit_cost)
 
 
 def test_at52_retries_and_contact_verification_count_toward_budgets(eng):
@@ -267,8 +248,8 @@ def test_at52_retries_and_contact_verification_count_toward_budgets(eng):
     assert eng["budget"].spent(eng["campaign"], company_id=eng["company"]) == Decimal("0.034")      # failed attempt charged
     assert eng["budget"].spent(eng["campaign"], company_id=eng["company"], kind="searches") == 2
 
-    verify = eng["gateway"].call(Spend(eng["campaign"], Stage.BUYER, eng["company"]), "buyer", "verify", jobs_req(),
-                                 Jobs, [MockVerifier()])
+    verify = eng["gateway"].call(Spend(eng["campaign"], Stage.BUYER, eng["company"]), "buyer", "verify", search_req(),
+                                 SearchPage, [MockVerifier()])
     assert verify.ok
     assert eng["budget"].spent(eng["campaign"], company_id=eng["company"], stage=Stage.BUYER) == Decimal("0.001")
 

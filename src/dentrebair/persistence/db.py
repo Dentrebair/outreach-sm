@@ -85,6 +85,3 @@ def get_db() -> Database:
     return _db
 
 
-def set_db(db: Database | None) -> None:
-    global _db
-    _db = db

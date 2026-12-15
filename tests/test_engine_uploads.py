@@ -18,15 +18,13 @@ from dentrebair.engine import board, uploads
 from dentrebair.engine.config import EngineConfig
 from dentrebair.engine.linkedin import run_checks
 from dentrebair.engine.tasks import run_one
-from dentrebair.persistence.db import J
 from tests.conftest import make_settings
 from tests.helpers import make_rt
 from tests.test_engine_email_lookup import FakeReachHunt
 from tests.test_engine_linkedin import ActivityClient
-from tests.test_engine_outreach import DOMAIN, SARA, FakeVerifier, buyers, draft_of, drafter, outreach, person  # noqa: F401
-from tests.test_engine_playbooks import work  # noqa: F401
-from tests.test_engine_research import make  # noqa: F401
-from tests.test_engine_screening import FakeFetcher, answer, drain, make_engine
+from tests.engine_kit import DOMAIN, SARA, FakeVerifier, buyers, draft_of, drafter, outreach, person  # noqa: F401
+from tests.engine_kit import work  # noqa: F401
+from tests.engine_kit import FakeFetcher, drain, make_engine  # noqa: F401
 
 pytestmark = pytest.mark.critical
 
@@ -382,15 +380,16 @@ def test_every_tab_of_a_workbook_is_read_and_merged_by_company_id(db):
 
 # ================================================================ the buyer step
 def add_upload(db, cid, co, *contacts, challenge=None):
-    """An upload for a company already in a campaign (the pipeline fixture's company)."""
+    """Contacts (and a challenge) added to the pipeline fixture's company, as if its sheet had listed them."""
     with db.tx() as c:
-        uid = str(c.execute("INSERT INTO engine_uploads(campaign_id, filename, rows, report, created_by) "
-                            "VALUES (%s,'list.csv',1,%s,'test') RETURNING id", (cid, J({}))).fetchone()["id"])
-        c.execute("INSERT INTO engine_company_notes(campaign_id, company_id, upload_id, challenge, position, released_at) "
-                  "VALUES (%s,%s,%s,%s,1,now())", (cid, co, uid, challenge))
+        uid = str(c.execute("SELECT upload_id FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",
+                            (cid, co)).fetchone()["upload_id"])
         if challenge:
+            c.execute("UPDATE engine_company_notes SET challenge=%s WHERE campaign_id=%s AND company_id=%s", (challenge, cid, co))
+            seq = c.execute("SELECT COALESCE(MAX(seq),0)+1 AS n FROM engine_pain_points WHERE campaign_id=%s AND company_id=%s",
+                            (cid, co)).fetchone()["n"]
             c.execute("INSERT INTO engine_pain_points(campaign_id, company_id, upload_id, seq, text, status) "
-                      "VALUES (%s,%s,%s,1,%s,'no_link')", (cid, co, uid, challenge))
+                      "VALUES (%s,%s,%s,%s,%s,'no_link')", (cid, co, uid, seq, challenge))
         for pos, ct in enumerate(contacts, start=1):
             uploads._store_contact(c, co, uid, pos, ct, True)
 
@@ -407,7 +406,7 @@ KARIM = uploads.Contact(3, "Karim Fixture", "Office Assistant", None, None, None
 
 
 def test_the_buyer_is_chosen_from_your_contacts_without_searching_the_web(db, outreach):
-    x = outreach(email=FakeVerifier(verify="UNKNOWN"), until="solution")
+    x = outreach(email=FakeVerifier(verify="UNKNOWN"), until="screen")
     add_upload(db, x.cid, x.co, KARIM, LAYLA, challenge="Quotes take days")
     x.llm.responses["engine_buyers"] = buyers(
         person("Karim Fixture", "Office Assistant", "Karim Fixture", "Karim Fixture, Office Assistant", fit="unlikely"),
@@ -436,7 +435,7 @@ KARIM_UNLIKELY = buyers(person("Karim Fixture", "Office Assistant", "Karim Fixtu
 
 
 def test_when_no_contact_owns_the_outcome_the_web_is_searched_and_its_owner_chosen(db, outreach):
-    x = outreach(email=FakeVerifier(), until="solution")
+    x = outreach(email=FakeVerifier(), until="screen")
     add_upload(db, x.cid, x.co, KARIM)
     x.llm.responses["engine_buyers"] = upload_then_web(KARIM_UNLIKELY, buyers(SARA))
     finish(db, x)
@@ -449,7 +448,7 @@ def test_when_no_contact_owns_the_outcome_the_web_is_searched_and_its_owner_chos
 
 
 def test_when_no_contact_owns_the_outcome_and_the_web_has_no_one_the_first_listed_is_chosen(db, outreach):
-    x = outreach(email=FakeVerifier(), until="solution")
+    x = outreach(email=FakeVerifier(), until="screen")
     add_upload(db, x.cid, x.co, KARIM)
     x.llm.responses["engine_buyers"] = upload_then_web(KARIM_UNLIKELY, buyers(nothing="no one named"))
     finish(db, x)
@@ -459,7 +458,7 @@ def test_when_no_contact_owns_the_outcome_and_the_web_has_no_one_the_first_liste
 
 
 def test_a_name_the_model_invents_is_not_taken_from_an_upload(db, outreach):
-    x = outreach(email=FakeVerifier(), until="solution")
+    x = outreach(email=FakeVerifier(), until="screen")
     add_upload(db, x.cid, x.co, LAYLA)
     x.llm.responses["engine_buyers"] = buyers(
         person("Layla Noor", "Head of Operations", "Layla Noor", "Layla Noor, Head of Operations"),
@@ -488,7 +487,7 @@ class UploadClient(ActivityClient):
 @pytest.mark.parametrize("active, label, words", [(("ACoA-LAYLA",), "LinkedIn DM", "active on LinkedIn"),
                                                   ((), "LinkedIn DM, not active", "has not posted on LinkedIn recently")])
 def test_an_uploaded_profile_goes_on_linkedin_active_or_not(db, outreach, active, label, words):
-    x = outreach(email=FakeVerifier(), linkedin=True, until="solution")
+    x = outreach(email=FakeVerifier(), linkedin=True, until="screen")
     add_upload(db, x.cid, x.co, LAYLA)
     x.llm.responses["engine_buyers"] = buyers(person("Layla Noor", "Head of Operations", "Layla Noor", "Layla Noor, Head of Operations"))
     finish(db, x)
@@ -507,7 +506,7 @@ def test_an_uploaded_profile_goes_on_linkedin_active_or_not(db, outreach, active
 
 
 def test_an_uploaded_profile_never_added_falls_back_to_email(db, outreach):
-    x = outreach(email=FakeVerifier(), linkedin=True, until="solution")
+    x = outreach(email=FakeVerifier(), linkedin=True, until="screen")
     add_upload(db, x.cid, x.co, LAYLA)
     x.llm.responses["engine_buyers"] = buyers(person("Layla Noor", "Head of Operations", "Layla Noor", "Layla Noor, Head of Operations"))
     finish(db, x)
@@ -522,7 +521,7 @@ def test_an_uploaded_profile_never_added_falls_back_to_email(db, outreach):
 
 # ================================================================ the board and the company page
 def test_the_board_follows_each_company_through_its_steps(db, outreach):
-    x = outreach(email=FakeVerifier(verify="UNKNOWN"), until="solution")
+    x = outreach(email=FakeVerifier(verify="UNKNOWN"), until="screen")
     add_upload(db, x.cid, x.co, LAYLA, challenge="Quotes take days")
     x.llm.responses["engine_buyers"] = buyers(person("Layla Noor", "Head of Operations", "Layla Noor", "Layla Noor, Head of Operations"))
     finish(db, x)
@@ -536,7 +535,7 @@ def test_the_board_follows_each_company_through_its_steps(db, outreach):
 
 
 def test_a_company_that_reached_its_budget_is_flagged(db, outreach):
-    x = outreach(email=FakeVerifier(), until="solution")
+    x = outreach(email=FakeVerifier(), until="screen")
     s = board.statuses(db, x.cid, x.co)[0]
     assert not s.at_budget and not s.flags
     db.run("INSERT INTO budget_ledger(scope, kind, amount, engine_campaign_id, engine_company_id, stage, entry) "
@@ -697,7 +696,7 @@ def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list
 
 def test_any_list_can_be_deleted_not_only_an_uploaded_one(db, outreach):
     """D-092 (was: only an uploaded list): a research campaign from before the uploads is deleted the same way."""
-    x = outreach(email=FakeVerifier(), until="solution")
+    x = outreach(email=FakeVerifier(), until="screen")
     assert uploads.delete_list(db, x.cid, "test")["list_deleted"] is True
     assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (x.cid,))["n"] == 0
 
@@ -759,5 +758,5 @@ def test_a_pasted_list_joins_the_open_list_and_its_own_is_hidden(db, policy, cfg
 
 
 def test_the_list_page_shows_twenty_companies_a_page():
-    from dentrebair.api import app as web
+    from dentrebair.api.routes import lists as web
     assert web.PER_PAGE == 20

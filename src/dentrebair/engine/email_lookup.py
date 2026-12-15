@@ -33,7 +33,7 @@ from dentrebair.execution.suppression import is_suppressed
 from dentrebair.integrations.email_finder.reacher import NO_CONNECT, name_parts
 from dentrebair.integrations.reachhunt.client import linkedin_handle, map_email_status
 from dentrebair.persistence.db import Database
-from dentrebair.persistence.importer import country_code
+from dentrebair.engine.countries import country_code
 
 ACTOR = "engine:email_lookup"
 OPEN = ("queued", "adding", "finding")

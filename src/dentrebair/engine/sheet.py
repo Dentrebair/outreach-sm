@@ -26,7 +26,7 @@ from decimal import Decimal
 from typing import Any
 
 from dentrebair.engine.enums import CompanyState
-from dentrebair.engine.opportunities import source_basis
+from dentrebair.engine.evidence import source_basis
 from dentrebair.engine.states import audit, transition_company
 from dentrebair.engine.tasks import TaskContext
 from dentrebair.persistence.db import J

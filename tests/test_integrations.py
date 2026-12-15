@@ -305,7 +305,7 @@ def test_gateway_falls_back_when_provider_cannot_compile_schema(policy):
 
 def test_relaxed_schema_drops_grammar_heavy_constraints():
     from dentrebair.agents.llm import relax_schema
-    from dentrebair.schemas.solution import SolutionDesign
+    from dentrebair.schemas.outreach import InfographicBrief as SolutionDesign
     text = json.dumps(relax_schema(SolutionDesign.model_json_schema()))
     assert '"minimum"' not in text and '"maximum"' not in text and '"properties"' in text and '"required"' in text
 

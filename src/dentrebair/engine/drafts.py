@@ -36,9 +36,9 @@ from dentrebair.engine import sales
 from dentrebair.engine.base import StrictModel
 from dentrebair.engine.budget import EngineBudget
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.economics import numbers_in
+from dentrebair.engine.text import numbers_in
 from dentrebair.engine.enums import DraftStatus, OpportunityReason, OpportunityState, Readiness, Stage, TaskStatus, TerminationReason
-from dentrebair.engine.research import _company_lines, retry_note
+from dentrebair.engine.context import company_lines, retry_note
 from dentrebair.engine.states import audit, transition_opportunity
 from dentrebair.engine.tasks import Handler, StopTask, TaskContext, TaskSpec, enqueue, repeat_key
 from dentrebair.execution.suppression import is_suppressed
@@ -301,7 +301,7 @@ def brief_lines(d: DraftInputs, today: dt.date, level: Readiness, *, head: list[
     context = ([("Operator's notes from the sheet (context for the angle and tone; never state them as facts, and "
                  "use no number from them): " + "; ".join(f"{k}: {v}" for k, v in d.context.items()))[:1500]]
                if d.context else [])
-    return _company_lines(d.company, today) + head + offer + context + [
+    return company_lines(d.company, today) + head + offer + context + [
         f"Readiness: {FRAMING[level]}",
         f"Recipient: {b['full_name'] + ', ' + b['role'] if b else 'no named person yet: greet the team neutrally'}",
         f"Opportunity: {d.opp['title']} | current state: {d.opp['current_state']} | desired state: {d.opp['desired_state']}",

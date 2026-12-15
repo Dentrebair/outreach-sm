@@ -35,10 +35,6 @@ class OutreachMode(StrEnum):
         return {"DRY_RUN": 0, "APPROVAL_REQUIRED": 1, "AUTO_SEND": 2}[self.value]
 
 
-def most_restrictive(*modes: OutreachMode) -> OutreachMode:
-    return min(modes, key=lambda m: m.rank)
-
-
 class Settings(BaseSettings):
     # Later files win: .env.local overrides .env; real environment variables override both.
     model_config = SettingsConfigDict(env_file=(ROOT / ".env", ROOT / ".env.local"), env_file_encoding="utf-8", extra="ignore")

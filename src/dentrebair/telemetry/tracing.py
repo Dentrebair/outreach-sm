@@ -53,12 +53,6 @@ def init_tracing(service_name: str, project_name: str, endpoint: str | None, log
     _tracer = provider.get_tracer("dentrebair")
 
 
-def shutdown_tracing() -> None:
-    if _provider is not None:
-        _provider.force_flush()
-        _provider.shutdown()
-
-
 def tracer() -> trace.Tracer:
     return _tracer or trace.get_tracer("dentrebair")
 

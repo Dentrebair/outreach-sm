@@ -22,4 +22,21 @@
   <td class="nowrap">{{ li_label.get(p.li_state, '') }}</td>
   <td class="nowrap">{{ ((p.replied_at or p.last_email_at or p.first_at)|when) if (p.replied_at or p.last_email_at or p.first_at) else '' }}</td>
 </tr>{% else %}<tr><td colspan="7" class="empty">Nobody contacted in this period.</td></tr>{% endfor %}</tbody></table></div>
+<section class="dash-unsent" id="not-emailed" aria-labelledby="not-emailed-h">
+<h2 id="not-emailed-h">Not emailed yet <span class="muted">{{ unsent|length }}</span></h2>
+{% if unsent %}<form method="post" action="/dashboard/send-emails">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="run-bar"><label class="check"><input type="checkbox" data-select-all="drafts"> Select all ready</label>
+<button class="btn btn-primary" type="submit" data-confirm="Send the ticked emails now?">{{ icon('send') }}Send selected</button></div>
+<div class="table-scroll dash-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Company</th><th>Person</th><th>To</th><th>Subject</th><th>LinkedIn</th></tr></thead><tbody>
+{% for u in unsent %}<tr>
+  <td>{% if u.sendable %}<input type="checkbox" name="drafts" value="{{ u.draft_id }}" aria-label="Send to {{ (u.company or '').split('|')[0] }}"><input type="hidden" name="seen_{{ u.draft_id }}" value="{{ u.content_hash }}">{% endif %}</td>
+  <td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a>{% if u.moved_at %}<span class="sub">In Contacts</span>{% endif %}</td>
+  <td>{{ u.full_name or '' }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td>
+  <td>{% if u.recipient %}{{ u.recipient }}{% else %}<span class="muted">No address yet</span>{% endif %}{% if u.why and u.recipient %}<span class="sub warn-text">{{ u.why }}</span>{% endif %}</td>
+  <td>{{ (u.subject or '')|truncate(60) }}</td>
+  <td class="nowrap">{{ li_label.get(u.li_state, 'Not started' if u.li_state == 'planned' else '') }}</td>
+</tr>{% endfor %}</tbody></table></div>
+</form>{% else %}<p class="empty">Every drafted email has gone.</p>{% endif %}
+</section>
 {% endblock %}
