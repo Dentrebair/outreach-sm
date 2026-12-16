@@ -11,3 +11,12 @@ evals/results/*.json
 *.xlsx
 !evals/fixtures/*.xlsx
 .DS_Store
+
+# Design tools' working files: only the architecture diagram itself is kept (.archify/*/ page, JSON and views)
+.hallmark/
+frontend/templates/.hallmark/
+.archify/**/review-*/
+.archify/**/*.browser-check.json
+.archify/**/*.delivery.json
+.archify/**/*.finalize.json
+.archify/**/*.finalize-summary.json
