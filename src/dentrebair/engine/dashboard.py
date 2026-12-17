@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from dentrebair.persistence.db import Database
 
 DONE = ("ACCEPTED", "DRY_RUN_RECORDED")
+SENT = DONE + ("BOUNCED",)          # a bounced email was still sent (D-123: it used to drop out of every count)
 PERIODS = {"7": 7, "30": 30, "all": None}
 LI_CONTACTED = ("invited", "accepted", "messaged", "replied", "emailing", "emailed", "no_address")
 # Best first. A meeting asked for outranks every label; no answer ranks last.
@@ -41,7 +42,7 @@ def people(db: Database, *, dry: bool, since: datetime | None = None) -> list[di
         "LEFT JOIN engine_linkedin_outreach l ON l.opportunity_id=d.opportunity_id AND l.contact_id=d.contact_id "
         "WHERE EXISTS (SELECT 1 FROM outbox o WHERE o.engine_draft_id=d.id AND o.dry_run=%(dry)s AND o.status = ANY(%(done)s)) "
         "   OR (NOT %(dry)s AND l.state = ANY(%(li)s))",
-        {"dry": dry, "done": list(DONE), "li": list(LI_CONTACTED)})
+        {"dry": dry, "done": list(SENT), "li": list(LI_CONTACTED)})
     events = db.all(
         "SELECT o.engine_draft_id AS draft_id, e.kind, e.classification, e.details, COALESCE(e.received_at, e.created_at) AS at "
         "FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE o.engine_draft_id IS NOT NULL AND o.dry_run=%s "
@@ -73,7 +74,7 @@ def people(db: Database, *, dry: bool, since: datetime | None = None) -> list[di
 
 
 def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None) -> dict:
-    cond, args = ("AND COALESCE(accepted_at, created_at) >= %s", (dry, list(DONE), since)) if since else ("", (dry, list(DONE)))
+    cond, args = ("AND COALESCE(accepted_at, created_at) >= %s", (dry, list(SENT), since)) if since else ("", (dry, list(SENT)))
     sent = db.one("SELECT count(*) FILTER (WHERE engine_followup_step IS NULL) AS emails, "
                   "count(*) FILTER (WHERE engine_followup_step IS NOT NULL) AS followups FROM outbox "
                   f"WHERE engine_draft_id IS NOT NULL AND dry_run=%s AND status = ANY(%s) {cond}", args)
@@ -85,6 +86,40 @@ def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None =
             "interested": sum(1 for p in ppl if p["reply"] in ("MEETING", "POSITIVE")),
             "meetings": sum(1 for p in ppl if p["reply"] == "MEETING"),
             "bounces": sum(1 for p in emailed if p["reply"] == "BOUNCE"), "opt_outs": sum(1 for p in ppl if p["reply"] == "OPT_OUT")}
+
+
+def per_mailbox(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None) -> list[dict]:
+    """D-123: for each mailbox sent from, in the period: first emails, follow-ups, people who replied by email,
+    bounces and opt-outs. Replies, bounces and opt-outs count people (each once), against the mailbox the email or
+    follow-up they answered went from; people are those the dashboard lists for the period."""
+    cond, args = ("AND COALESCE(o.accepted_at, o.created_at) >= %s", (dry, list(SENT), since)) if since else ("", (dry, list(SENT)))
+    sent = {str(r["mailbox_id"]): r for r in db.all(
+        "SELECT o.mailbox_id, count(*) FILTER (WHERE o.engine_followup_step IS NULL) AS emails, "
+        "count(*) FILTER (WHERE o.engine_followup_step IS NOT NULL) AS followups, "
+        "count(*) FILTER (WHERE o.manual) AS by_hand FROM outbox o "
+        f"WHERE o.engine_draft_id IS NOT NULL AND o.dry_run=%s AND o.status = ANY(%s) {cond} GROUP BY o.mailbox_id", args)}
+    drafts = [p["draft_id"] for p in ppl if p.get("emailed_at")]
+    answered: dict[str, dict[str, set]] = {}
+    for r in db.all("SELECT o.mailbox_id, o.engine_draft_id AS draft_id, e.kind FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id "
+                    "WHERE o.dry_run=%s AND e.kind IN ('REPLY','OPT_OUT','BOUNCE') AND o.engine_draft_id = ANY(%s::uuid[])",
+                    (dry, drafts)) + db.all(
+                    "SELECT mailbox_id, engine_draft_id AS draft_id, 'BOUNCE' AS kind FROM outbox WHERE status='BOUNCED' "
+                    "AND dry_run=%s AND engine_draft_id = ANY(%s::uuid[])", (dry, drafts)):
+        answered.setdefault(str(r["mailbox_id"]), {}).setdefault(r["kind"], set()).add(str(r["draft_id"]))
+    out = []
+    for m in db.all("SELECT id, address, display_name, status FROM mailboxes ORDER BY address"):
+        mid = str(m["id"])
+        s, a = sent.get(mid) or {}, answered.get(mid, {})
+        emails = int(s.get("emails") or 0)
+        if not emails and not s.get("followups") and m["status"] != "ACTIVE":
+            continue                      # a mailbox not in use and never sent from in the period
+        replies = len(a.get("REPLY", set()))
+        out.append({"address": m["address"], "name": m["display_name"], "status": m["status"], "emails": emails,
+                    "followups": int(s.get("followups") or 0), "by_hand": int(s.get("by_hand") or 0), "replies": replies,
+                    "reply_rate": round(100 * replies / emails) if emails else 0,
+                    "bounces": len(a.get("BOUNCE", set())), "opt_outs": len(a.get("OPT_OUT", set()))})
+    out.sort(key=lambda r: (-r["emails"], r["address"]))
+    return out
 
 
 def unsent(db: Database) -> list[dict]:

@@ -35,6 +35,7 @@ def register(app: FastAPI, w: Web) -> None:
         dry, since = EngineSender(runtime(), engine_cfg()).is_dry_run(), dash.since_for(period)
         ppl = dash.people(db, dry=dry, since=since)
         return render(request, "dashboard.html", people=ppl, unsent=dash.unsent(db), t=dash.totals(db, ppl, dry=dry, since=since), period=period, dry=dry,
+                      boxes=dash.per_mailbox(db, ppl, dry=dry, since=since),
                       li_label={"invited": "Request sent", "accepted": "Accepted", "messaged": "Messaged", "replied": "Replied",
                                 "emailing": "No answer", "emailed": "No answer", "no_address": "No answer", "withdrawn": "Stopped"})
 

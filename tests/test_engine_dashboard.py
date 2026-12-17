@@ -62,3 +62,33 @@ def test_usage_lists_each_engine_email_with_its_company_spend(w):
     assert rows[0]["total_usd"] == spent and rows[0]["sends"] == 1
     page = TestClient(create_app(w.rt)).get("/usage").text
     assert f'href="/engine/opportunities/{w.x.oid}"' in page and "/messages/" not in page and "/prospects/" not in page
+
+
+def test_each_mailbox_shows_its_emails_follow_ups_and_replies(w):
+    """D-123: the By mailbox table: emails, follow-ups and email replies, against the mailbox each went from."""
+    turn_on(w.db, at=dt.datetime.now(dt.timezone.utc))
+    fu.queue_due(w.db, w.s)
+    write_all(w)
+    send_row(w, rows(w.db, w.x.did)[0])
+    msgid = outbox(w.db, w.x.did)[0]["provider_message_id"]
+    w.t.inbox.append(inbound(901, RECIPIENT, in_reply_to=msgid))
+    w.t.texts[901] = "Tell me more."
+    w.rt.llm = ScriptedGateway({"reply_classifier": {"label": "QUESTION", "meeting_requested": False, "summary": "Asks for more (FIXTURE)."}})
+    MailboxMonitor(w.rt).poll()
+    ppl = dash.people(w.db, dry=False)
+    [box] = [b for b in dash.per_mailbox(w.db, ppl, dry=False) if b["emails"]]
+    sent_from = w.db.one("SELECT m.address FROM outbox o JOIN mailboxes m ON m.id=o.mailbox_id WHERE o.engine_draft_id=%s "
+                         "AND o.engine_followup_step IS NULL", (w.x.did,))["address"]
+    assert (box["address"], box["emails"], box["followups"], box["replies"], box["reply_rate"]) == (sent_from, 1, 1, 1, 100)
+    page = TestClient(create_app(w.rt)).get("/dashboard").text
+    assert "By mailbox" in page and sent_from in page and 'data-refresh="120"' in page    # reloads with the 2-minute worker
+
+
+def test_a_bounced_email_still_counts_as_sent_and_as_a_bounce(w):
+    """D-123: a bounced email used to drop out of every count."""
+    w.db.run("UPDATE outbox SET status='BOUNCED' WHERE engine_draft_id=%s", (w.x.did,))
+    ppl = dash.people(w.db, dry=False)
+    t = dash.totals(w.db, ppl, dry=False)
+    assert (t["emails"], t["bounces"]) == (1, 1) and [p["reply"] for p in ppl] == ["BOUNCE"]
+    [box] = [b for b in dash.per_mailbox(w.db, ppl, dry=False) if b["emails"]]
+    assert (box["emails"], box["bounces"], box["replies"]) == (1, 1, 0)

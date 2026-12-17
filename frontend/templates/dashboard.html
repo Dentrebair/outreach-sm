@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Dashboard{% endblock %}
 {% block content %}
-<header class="page-head"><div><h1>Dashboard</h1>
-<p class="page-sub">{% if dry %}Live sending is off: dry runs shown.{% else %}Everyone you contacted, best reply first.{% endif %}</p></div>
+<header class="page-head" data-refresh="120"><div><h1>Dashboard</h1>
+<p class="page-sub">{% if dry %}Live sending is off: dry runs shown.{% else %}Everyone you contacted, best reply first.{% endif %} Updates every 2 minutes.</p></div>
 <nav class="dash-periods" aria-label="Period">{% for k, name in [('7', '7 days'), ('30', '30 days'), ('all', 'All')] %}<a href="/dashboard?period={{ k }}"{% if period == k %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
 </header>
 <div class="tiles">
@@ -12,6 +12,12 @@
   <div class="tile"><span class="tile-label">{{ icon('approve') }}Interested</span><span class="tile-value">{{ t.interested }}<span class="muted"> / {{ t.meetings }} meeting{{ '' if t.meetings == 1 else 's' }}</span></span></div>
   <div class="tile"><span class="tile-label">{{ icon('stop') }}Bounced / opted out</span><span class="tile-value">{{ t.bounces }}<span class="muted"> / {{ t.opt_outs }}</span></span></div>
 </div>
+{% if boxes %}<section aria-labelledby="boxes-head" class="dash-boxes"><h2 id="boxes-head">By mailbox</h2>
+<div class="table-scroll dash-table"><table><thead><tr><th>Mailbox</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">Replies</th><th class="num">Reply rate</th><th class="num">Bounced</th><th class="num">Opted out</th></tr></thead><tbody>
+{% for b in boxes %}<tr><td><span class="box-addr">{{ icon('mail') }}{{ b.address }}</span>{% if b.status != 'ACTIVE' %}<span class="sub">{{ b.status|lower|first_upper }}</span>{% endif %}{% if b.by_hand %}<span class="sub">{{ b.by_hand }} sent by you</span>{% endif %}</td>
+<td class="num">{{ b.emails }}</td><td class="num">{{ b.followups }}</td><td class="num">{{ b.replies }}</td><td class="num">{{ b.reply_rate }}%</td><td class="num">{{ b.bounces }}</td><td class="num">{{ b.opt_outs }}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+<h2 class="dash-people-head">Everyone contacted</h2>
 <div class="table-scroll dash-table"><table><thead><tr><th>Reply</th><th>Company</th><th>Person</th><th>Email</th><th>Follow-ups</th><th>LinkedIn</th><th>Last</th></tr></thead><tbody>
 {% for p in people %}<tr>
   <td>{{ stage(p.tone, p.reply_label, p.summary) }}{% if p.summary %}<span class="sub">{{ p.summary|truncate(90) }}</span>{% endif %}</td>
