@@ -112,14 +112,23 @@ class EngineSender:
         return row
 
     def mailbox_for(self, draft: dict) -> dict:
-        """The person's mailbox if they were written to before; otherwise the next one in rotation (not reserved here)."""
+        """The person's mailbox if they were written to before; otherwise the next one in rotation (not reserved here).
+        D-125: the rotation skips a mailbox that is full for the day (follow-ups can fill one), so a new person goes from
+        one with room. When every mailbox is full, the next in rotation is returned and the send reports the limit."""
         if draft["contact_id"]:
             row = self.db.one("SELECT mb.* FROM engine_contacts ct JOIN mailboxes mb ON mb.id=ct.mailbox_id WHERE ct.id=%s",
                               (draft["contact_id"],))
             if row:
                 return row
-        row = self.db.one("SELECT * FROM mailboxes WHERE status='ACTIVE' AND authorised AND daily_limit > 0 "
-                          "ORDER BY last_assigned_at ASC NULLS FIRST, key LIMIT 1")
+        s = self.rt.settings
+        cap = min(s.daily_limit_per_mailbox, HARD_MAX_PER_MAILBOX)
+        row = self.db.one(
+            "SELECT mb.* FROM mailboxes mb LEFT JOIN mailbox_daily_counters dc "
+            "ON dc.mailbox_id=mb.id AND dc.day=%s AND dc.dry_run=%s "
+            "WHERE mb.status='ACTIVE' AND mb.authorised AND mb.daily_limit > 0 "
+            "ORDER BY (COALESCE(dc.sent_count, 0) >= LEAST(mb.daily_limit, %s)), "
+            "mb.last_assigned_at ASC NULLS FIRST, mb.key LIMIT 1",
+            (sending_day(s.sending_timezone), self.is_dry_run(), cap))
         if row is None:
             raise SendError("no authorised, active mailbox to send from")
         return row

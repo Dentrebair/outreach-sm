@@ -8,6 +8,8 @@ pain points, industry, country, earlier follow-ups).
 Five minutes before a follow-up is due, a `followup_text` task writes it (the model tier is the outreach drafts' one). It
 waits on the Follow-ups page; the operator's Send (or Send all) approves the text on screen and sends it as a reply in
 the first email's thread, from the same mailbox. Emails sent before the sequence was turned on get follow-up 1 at once.
+D-124: Send now (one person) or Send all now asks the AI to write the next follow-up at once instead of on its day; the
+operator's click approves it, and the worker sends it as soon as it is written (`send_flagged`), with the same checks.
 
 Nothing more goes to a person who replied (by email or on LinkedIn), bounced, opted out or is suppressed, or whose
 opportunity is closed. The daily limits, the emergency stop and live sending apply as to any email."""
@@ -470,6 +472,75 @@ def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: di
         audit(c, actor, f"engine:followup_{status.lower()}", "engine_draft", str(draft["id"]),
               {"step": step, "outbox_id": outbox_id, "detail": (detail or "")[:300]})
     return status
+
+
+# ---------------------------------------------------------------- Send now (D-124)
+def upcoming(db: Database, sender, now: datetime | None = None) -> list[dict]:
+    """The next follow-up of everyone it would go to, not written yet: whom, which one and when it is due."""
+    now = now or datetime.now(timezone.utc)
+    conf = settings(db)
+    if not conf["active"]:
+        return []
+    dry = sender.is_dry_run()
+    out = []
+    for d in _sent_drafts(db, dry):
+        p = plan(db, d, conf, dry)
+        if p["next"] is None or p["stopped"] or p["waiting"]:
+            continue
+        if db.one("SELECT 1 AS x FROM engine_followups WHERE draft_id=%s AND step=%s", (d["id"], p["next"])):
+            continue
+        out.append({"draft_id": str(d["id"]), "opportunity_id": str(d["opportunity_id"]), "step": p["next"], "due_at": p["due"],
+                    "full_name": d["full_name"], "role": d["role"], "recipient": d["recipient"], "company_id": d["company_id"]})
+    if out:
+        names = {str(r["id"]): r["name"] for r in db.all("SELECT id, name FROM engine_companies WHERE id = ANY(%s::uuid[])",
+                                                          (list({str(u["company_id"]) for u in out}),))}
+        for u in out:
+            u["company"] = names.get(str(u["company_id"]), "")
+    out.sort(key=lambda u: (u["due_at"], u["company"]))
+    return out
+
+
+def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None) -> dict:
+    """The operator's Send now (one person, `draft_id`) or Send all now: every next follow-up not written yet is written
+    at once from the prompts and goes as soon as it is written; written ones waiting for Send go too. Returns counts."""
+    stats = {"writing": 0, "sending": 0}
+    for u in upcoming(db, sender):
+        if draft_id and u["draft_id"] != draft_id:
+            continue
+        draft = db.one("SELECT * FROM engine_drafts WHERE id=%s", (u["draft_id"],))
+        queue_text(db, draft, u["step"], datetime.now(timezone.utc), actor=actor)
+        db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
+               (actor, u["draft_id"], u["step"]))
+        stats["writing"] += 1
+    n = db.run("UPDATE engine_followups SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
+               "WHERE status IN ('ready','writing') AND NOT send_now AND (%s::uuid IS NULL OR draft_id=%s::uuid)",
+               (actor, draft_id, draft_id)) or 0
+    stats["sending"] = n
+    with db.tx() as c:
+        audit(c, actor, "engine:followup_send_now", "engine_draft", draft_id or "all", stats)
+    return stats
+
+
+def send_flagged(db: Database, sender) -> dict:
+    """Send every follow-up the operator asked to go now, once it is written (the worker runs this every pass). One that
+    fails a check, or is refused, stays on the page with the reason and waits for the operator's Send."""
+    stats = {"sent": 0, "held": 0}
+    for row in db.all("SELECT * FROM engine_followups WHERE send_now AND status='ready' ORDER BY due_at, created_at"):
+        try:
+            said = send(db, sender, str(row["id"]), body=row["body"] or "", seen=body_hash(row["body"] or ""),
+                        actor=row["requested_by"] or "operator")
+        except FollowupError as exc:
+            said = f"not sent: {exc}"
+        if said.startswith("not sent"):
+            stats["held"] += 1
+            if "limit" in said:              # today's limit: it goes on a later run, still flagged
+                db.run("UPDATE engine_followups SET error=%s, updated_at=now() WHERE id=%s", (said, row["id"]))
+                break
+            db.run("UPDATE engine_followups SET send_now=false, error=%s, updated_at=now() WHERE id=%s AND status='ready'",
+                   (said, row["id"]))
+        else:
+            stats["sent"] += 1
+    return stats
 
 
 def skip(db: Database, followup_id: str, *, actor: str) -> None:

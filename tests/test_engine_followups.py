@@ -221,3 +221,43 @@ def test_the_draft_page_shows_where_the_follow_ups_stand(w):
     turn_on(w.db, at=NOW - dt.timedelta(minutes=1))
     page = TestClient(create_app(w.rt)).get(f"/engine/opportunities/{w.x.oid}").text
     assert "Follow-ups" in page and "Follow-up 1" in page and 'href="/followups"' in page
+
+
+# ---------------------------------------------------------------- D-124: Send now, without waiting for the day
+def test_send_now_writes_the_next_follow_up_at_once_and_sends_it(w):
+    sent_at = outbox(w.db, w.x.did)[0]["accepted_at"]
+    turn_on(w.db, at=sent_at - dt.timedelta(hours=1))      # follow-up 1 is due on day 3, not now
+    assert fu.queue_due(w.db, w.s)["queued"] == 0
+    [u] = fu.upcoming(w.db, w.s)
+    assert (u["draft_id"], u["step"]) == (str(w.x.did), 1) and u["due_at"] > dt.datetime.now(dt.timezone.utc)
+    assert fu.send_now(w.db, w.s, actor="operator") == {"writing": 1, "sending": 0}
+    assert fu.upcoming(w.db, w.s) == [] and sent_followups(w.db, w.x.did) == []       # nothing goes before it is written
+    write_all(w)
+    assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+    [ob] = sent_followups(w.db, w.x.did)
+    row = rows(w.db, w.x.did)[0]
+    assert ob["engine_followup_step"] == 1 and (row["status"], row["approved_by"]) == ("sent", "operator")
+    assert fu.send_flagged(w.db, w.s) == {"sent": 0, "held": 0}                       # never twice
+
+
+def test_send_now_holds_a_text_that_fails_a_check_for_the_operator(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    fu.send_now(w.db, w.s, actor="operator", draft_id=str(w.x.did))
+    write_all(w)
+    w.db.run("UPDATE outbox SET status='BOUNCED' WHERE engine_draft_id=%s", (w.x.did,))      # bounced meanwhile
+    assert fu.send_flagged(w.db, w.s) == {"sent": 0, "held": 1}
+    assert sent_followups(w.db, w.x.did) == []
+
+
+def test_the_follow_ups_page_offers_send_now_and_send_all_now(w, monkeypatch):
+    from dentrebair import cli
+    monkeypatch.setattr(cli, "wake_worker", lambda: None)
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    client = TestClient(create_app(w.rt))
+    page = client.get("/followups").text
+    assert "Upcoming" in page and "Send all now (1)" in page and 'aria-label="Send follow-up 1 to' in page
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    r = client.post("/followups/send-now", data={"csrf": csrf, "draft": str(w.x.did)}, follow_redirects=False)
+    assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
+    assert rows(w.db, w.x.did)[0]["send_now"] is True
+    assert "sends when written" in client.get("/followups").text

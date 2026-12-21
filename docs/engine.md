@@ -262,7 +262,8 @@ and the server refuses the send if anything changed since the page was opened. T
 follow-up (D-027).
 
 **Mailbox.** A person keeps the mailbox that first wrote to them (`engine_contacts.mailbox_id`). New people rotate
-across the authorised, active mailboxes, sharing the rotation with the legacy pipeline.
+across the authorised, active mailboxes (least recently used first), skipping any mailbox already at its daily limit
+(D-125); follow-ups always go from the first email's mailbox.
 
 **Checks at send time,** all of which must pass:
 - the approval matches the stored content, and the draft still passes its text, claim and verdict checks;
@@ -506,6 +507,7 @@ company again.
 ## Email follow-ups (D-112)
 
 - Settings: Mailboxes & controls, Email follow-ups. Per follow-up: a day (2 to 7 after the previous email, or Off) and a prompt. One shared prompt, added where ticked. Stored in `system_controls` key `email_followups`.
+- Send now (D-124): the Follow-ups page lists each person's next follow-up not written yet (Upcoming, `followups.upcoming`). Send now on a row, or Send all now, calls `followups.send_now`: the follow-up is written at once (due now, `send_now` set, migration 039) and `followups.send_flagged`, run by `_followups` every worker pass, sends it once written with the same checks as Send. One that fails a check or is refused stays on the page with the reason; the daily limit keeps it flagged for a later run.
 - Writing: the worker step `_followups` calls `followups.queue_due` every run. A follow-up due within five minutes gets a `followup_text` task (`prompts/engine_followup.md`, worker `engine_followup`). Rows live in `engine_followups` (writing, ready, sent, skipped, failed).
 - Sending: the Follow-ups page (`/followups`). Send or Send all due; Regenerate rewrites; Skip drops one. Each send is an outbox row with `engine_followup_step` 1 to 4, a reply in the first email's thread.
 - Stops on: a reply, bounce or opt-out on any email of the draft, suppression, a LinkedIn reply, or the opportunity leaving `sent`.

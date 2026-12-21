@@ -191,6 +191,18 @@ def test_the_person_keeps_their_mailbox_and_new_people_rotate(w):
     assert w.s.mailbox_for(d)["key"] == "deepak"
 
 
+
+def test_the_rotation_skips_a_mailbox_that_is_full_today(w):
+    """D-125: follow-ups can fill one mailbox; a new person then goes from one with room left."""
+    assert w.s.mailbox_for({"contact_id": None})["key"] == "deepak"         # next in rotation while it has room
+    mb = w.db.one("SELECT id FROM mailboxes WHERE key='deepak'")["id"]
+    w.db.run("INSERT INTO mailbox_daily_counters(mailbox_id, day, dry_run, sent_count) VALUES (%s,%s,false,20)",
+             (mb, today()))
+    assert w.s.mailbox_for({"contact_id": None})["key"] == "info"
+    w.db.run("INSERT INTO mailbox_daily_counters(mailbox_id, day, dry_run, sent_count) "
+             "SELECT id, %s, false, 20 FROM mailboxes WHERE key<>'deepak'", (today(),))
+    assert w.s.mailbox_for({"contact_id": None})["key"] == "deepak"         # all full: rotation order, send reports it
+
 # ================================================================ refusals
 def test_suppressed_address_or_domain_is_not_sent(w):
     suppress(w.db, reason="OPERATOR", source="test", domain=DOMAIN)
@@ -209,6 +221,8 @@ def test_jurisdiction_block_and_review(w):
 
 def test_mailbox_global_and_campaign_limits(w):
     mb = w.db.one("SELECT id FROM mailboxes WHERE key='deepak'")["id"]
+    w.db.run("UPDATE engine_contacts SET mailbox_id=%s WHERE id=(SELECT contact_id FROM engine_drafts WHERE id=%s)",
+             (mb, w.x.did))                                                 # written to from deepak before
     w.db.run("INSERT INTO mailbox_daily_counters(mailbox_id, day, dry_run, sent_count) VALUES (%s,%s,false,20)",
              (mb, today()))
     assert "sending_limits" in failed(send(w))

@@ -83,10 +83,13 @@ def register(app: FastAPI, w: Web) -> None:
     @app.get("/followups", response_class=HTMLResponse)
     def followups_page(request: Request, user: str = Depends(operator)):
         """D-112: the follow-ups the AI wrote, waiting for the operator's Send."""
-        from dentrebair.engine.followups import body_hash, ready, settings as fs
+        from dentrebair.engine.followups import body_hash, ready, settings as fs, upcoming
+        from dentrebair.engine.sending import EngineSender
         db = runtime().db
         rows = [dict(r, seen=body_hash(r["body"] or ""), words=len((r["body"] or "").split())) for r in ready(db)]
-        return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"),
+        later = upcoming(db, EngineSender(runtime(), engine_cfg()))
+        return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"), later=later,
+                      all_now=len(later) + sum(1 for r in rows if r["status"] in ("ready", "writing") and not r["send_now"]),
                       due_now=sum(1 for r in rows if r["status"] == "ready" and r["due_at"] <= datetime.now(timezone.utc)))
 
     @app.post("/followups/{fid}/action", dependencies=[Depends(csrf)])
@@ -115,6 +118,19 @@ def register(app: FastAPI, w: Web) -> None:
         except fu.FollowupError as exc:
             raise HTTPException(409, str(exc))
         raise HTTPException(400, "unknown action")
+
+    @app.post("/followups/send-now", dependencies=[Depends(csrf)])
+    def followups_send_now(draft: str = Form(""), user: str = Depends(operator)):
+        """D-124: Send now for one person (`draft`) or Send all now: written at once from the prompts, sent once written."""
+        from dentrebair.engine import followups as fu
+        from dentrebair.engine.sending import EngineSender
+        from dentrebair.cli import wake_worker
+        out = fu.send_now(runtime().db, EngineSender(runtime(), engine_cfg()), actor=user, draft_id=uid(draft) if draft else None)
+        n = out["writing"] + out["sending"]
+        wake_worker()
+        note = (f"{n} follow-up{'' if n == 1 else 's'} going now: the AI writes each and the app sends it, in a minute or two"
+                if n else "nothing to send now")
+        return back(f"/followups?done={quote(note)}")
 
     @app.post("/followups/send-all", dependencies=[Depends(csrf)])
     async def followups_send_all(request: Request, user: str = Depends(operator)):

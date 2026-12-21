@@ -147,12 +147,16 @@ def _outreach(db) -> dict | None:
 
 
 def _followups(db) -> dict:
-    """D-112: queue the writing of every email follow-up due within five minutes (the operator sends them)."""
+    """D-112: queue the writing of every email follow-up due within five minutes (the operator sends them). D-124: then
+    send the ones the operator asked to go now, once written."""
     from dentrebair.engine.config import EngineConfig
-    from dentrebair.engine.followups import queue_due
+    from dentrebair.engine.followups import queue_due, send_flagged
     from dentrebair.engine.sending import EngineSender
     from dentrebair.orchestrator.runtime import build_runtime
-    return queue_due(db, EngineSender(build_runtime(db=db), EngineConfig.load(get_policy())))
+    sender = EngineSender(build_runtime(db=db), EngineConfig.load(get_policy()))
+    out = queue_due(db, sender)
+    out["sent_now"] = send_flagged(db, sender)
+    return out
 
 
 def cmd_linkedin(a) -> None:

@@ -715,3 +715,6 @@ details.how > ul { margin-top: var(--space-xs); }
 .box-addr { display: inline-flex; align-items: center; gap: var(--space-xs); white-space: nowrap; }
 .box-addr .icon { width: 16px; height: 16px; flex: none; color: var(--color-muted); }
 .dash-people-head { margin: var(--space-xl) 0 0; }
+.fu-later { margin-top: var(--space-xl); }
+.fu-later h2 { margin-bottom: var(--space-2xs); }
+.fu-later .sub { display: block; }
