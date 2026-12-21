@@ -475,34 +475,50 @@ def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: di
 
 
 # ---------------------------------------------------------------- Send now (D-124)
-def upcoming(db: Database, sender, now: datetime | None = None) -> list[dict]:
-    """The next follow-up of everyone it would go to, not written yet: whom, which one and when it is due."""
-    now = now or datetime.now(timezone.utc)
+def overview(db: Database, sender) -> tuple[list[dict], list[dict]]:
+    """(upcoming, held). Upcoming: the next follow-up of everyone it would go to, not written yet (whom, which one, when
+    due). Held (D-126): everyone emailed who gets no follow-up from here, with the reason, so the page never goes quiet
+    without saying why. People with a follow-up being written, written or failed are on the page already."""
     conf = settings(db)
     if not conf["active"]:
-        return []
+        return [], []
     dry = sender.is_dry_run()
-    out = []
+    up, held = [], []
     for d in _sent_drafts(db, dry):
         p = plan(db, d, conf, dry)
-        if p["next"] is None or p["stopped"] or p["waiting"]:
+        who = {"draft_id": str(d["id"]), "opportunity_id": str(d["opportunity_id"]), "full_name": d["full_name"],
+               "role": d["role"], "recipient": d["recipient"], "company_id": d["company_id"]}
+        if p["stopped"] or p["waiting"]:
+            held.append({**who, "reason": p["stopped"] or p["waiting"]})
             continue
-        if db.one("SELECT 1 AS x FROM engine_followups WHERE draft_id=%s AND step=%s", (d["id"], p["next"])):
+        if p["next"] is None:
+            k = len(p["sent"])
+            held.append({**who, "reason": "all 4 follow-ups sent" if k >= STEPS else
+                         ("no follow-up is set" if k == 0 else f"the sequence ends after follow-up {k}")})
             continue
-        out.append({"draft_id": str(d["id"]), "opportunity_id": str(d["opportunity_id"]), "step": p["next"], "due_at": p["due"],
-                    "full_name": d["full_name"], "role": d["role"], "recipient": d["recipient"], "company_id": d["company_id"]})
-    if out:
-        names = {str(r["id"]): r["name"] for r in db.all("SELECT id, name FROM engine_companies WHERE id = ANY(%s::uuid[])",
-                                                          (list({str(u["company_id"]) for u in out}),))}
-        for u in out:
-            u["company"] = names.get(str(u["company_id"]), "")
-    out.sort(key=lambda u: (u["due_at"], u["company"]))
-    return out
+        row = db.one("SELECT status FROM engine_followups WHERE draft_id=%s AND step=%s", (d["id"], p["next"]))
+        if row is None:
+            up.append({**who, "step": p["next"], "due_at": p["due"]})
+        elif row["status"] not in ("writing", "ready", "failed"):
+            held.append({**who, "reason": f"follow-up {p['next']} was {row['status'].replace('_', ' ')}"})
+    names = {str(r["id"]): r["name"] for r in db.all("SELECT id, name FROM engine_companies WHERE id = ANY(%s::uuid[])",
+                                                      (list({str(u["company_id"]) for u in up + held}),))} if up or held else {}
+    for u in up + held:
+        u["company"] = names.get(str(u["company_id"]), "")
+    up.sort(key=lambda u: (u["due_at"], u["company"]))
+    held.sort(key=lambda u: (u["reason"], u["company"]))
+    return up, held
+
+
+def upcoming(db: Database, sender, now: datetime | None = None) -> list[dict]:
+    """The next follow-up of everyone it would go to, not written yet: whom, which one and when it is due."""
+    return overview(db, sender)[0]
 
 
 def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None) -> dict:
     """The operator's Send now (one person, `draft_id`) or Send all now: every next follow-up not written yet is written
-    at once from the prompts and goes as soon as it is written; written ones waiting for Send go too. Returns counts."""
+    at once from the prompts and goes as soon as it is written; written ones waiting for Send go too, and ones the AI
+    failed to write are written again and go when written (D-126). Returns counts."""
     stats = {"writing": 0, "sending": 0}
     for u in upcoming(db, sender):
         if draft_id and u["draft_id"] != draft_id:
@@ -511,6 +527,14 @@ def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None) -
         queue_text(db, draft, u["step"], datetime.now(timezone.utc), actor=actor)
         db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
                (actor, u["draft_id"], u["step"]))
+        stats["writing"] += 1
+    for f in db.all("SELECT f.draft_id, f.step, f.due_at, d.campaign_id, d.company_id FROM engine_followups f "
+                    "JOIN engine_drafts d ON d.id=f.draft_id WHERE f.status='failed' AND (%s::uuid IS NULL OR f.draft_id=%s::uuid)",
+                    (draft_id, draft_id)):
+        queue_text(db, {"id": f["draft_id"], "campaign_id": f["campaign_id"], "company_id": f["company_id"]}, f["step"],
+                   f["due_at"], again=True, actor=actor)
+        db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
+               (actor, f["draft_id"], f["step"]))
         stats["writing"] += 1
     n = db.run("UPDATE engine_followups SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
                "WHERE status IN ('ready','writing') AND NOT send_now AND (%s::uuid IS NULL OR draft_id=%s::uuid)",

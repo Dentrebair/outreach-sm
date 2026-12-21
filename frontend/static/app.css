@@ -718,3 +718,6 @@ details.how > ul { margin-top: var(--space-xs); }
 .fu-later { margin-top: var(--space-xl); }
 .fu-later h2 { margin-bottom: var(--space-2xs); }
 .fu-later .sub { display: block; }
+.fu-held { margin-top: var(--space-xl); }
+.fu-held > summary { cursor: pointer; font-weight: 600; }
+.fu-held table { margin-top: var(--space-s); }

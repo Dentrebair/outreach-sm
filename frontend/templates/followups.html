@@ -19,6 +19,8 @@
     <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></div>
   {% if not r.own_subject %}<p class="muted">Re: {{ r.draft_subject }}</p>{% endif %}
   {% if r.status == 'failed' %}<p class="callout bad">{{ (r.error or 'The AI could not write it.')|prose }}</p>
+  <form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
+    <button>{{ icon('send') }} Send now</button><span class="muted">The AI writes it again and the app sends it when written.</span></form>
   {% elif r.status == 'ready' and r.error %}<p class="callout bad">{{ r.error|prose }}</p>{% endif %}
   {% if r.status == 'ready' %}
   <form method="post" action="/followups/{{ r.id }}/action" class="form-stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ r.seen }}">
@@ -32,7 +34,7 @@
     <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="regenerate" class="icon-btn" aria-label="Rewrite follow-up {{ r.step }}" title="Rewrite with the AI">{{ icon('regenerate') }}</button></form>
     <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="skip" class="icon-btn" aria-label="Skip follow-up {{ r.step }}" title="Skip this follow-up">{{ icon('reject') }}</button></form>
     <a href="/engine/opportunities/{{ r.opportunity_id }}" class="muted">First email</a></div>{% endif %}
-</article>{% else %}{% if not later %}<p class="empty">Nothing to send. Follow-ups appear here when they're due.</p>{% endif %}{% endfor %}
+</article>{% else %}{% if not later %}<p class="empty">Nothing to send now.{% if held %} See below for why each person gets no follow-up.{% endif %}</p>{% endif %}{% endfor %}
 </div>
 {% if later %}<section aria-labelledby="later-head" class="fu-later"><h2 id="later-head">Upcoming</h2>
 <p class="muted">Not written yet. Send now has the AI write it from your prompt and sends it straight away, without waiting for its day.</p>
@@ -40,6 +42,11 @@
 {% for u in later %}<tr><td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a></td>
 <td>{{ u.full_name or u.recipient }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td><td>{{ u.step }} of 4</td><td class="nowrap">{{ u.due_at|when }}</td>
 <td><form method="post" action="/followups/send-now"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ u.draft_id }}">
-<button class="icon-btn send" aria-label="Send follow-up {{ u.step }} to {{ u.full_name or u.recipient }} now" title="Send now">{{ icon('send') }}</button></form></td></tr>{% endfor %}
+<button class="secondary" aria-label="Send follow-up {{ u.step }} to {{ u.full_name or u.recipient }} now">{{ icon('send') }} Send now</button></form></td></tr>{% endfor %}
 </tbody></table></div></section>{% endif %}
+{% if held %}<details class="fu-held"><summary>No follow-up for {{ held|length }} {{ 'person' if held|length == 1 else 'people' }}</summary>
+<div class="table-scroll"><table><thead><tr><th>Company</th><th>Person</th><th>Why</th></tr></thead><tbody>
+{% for u in held %}<tr><td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a></td>
+<td>{{ u.full_name or u.recipient }}</td><td>{{ u.reason|first_upper }}</td></tr>{% endfor %}
+</tbody></table></div></details>{% endif %}
 {% endblock %}

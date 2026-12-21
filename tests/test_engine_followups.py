@@ -261,3 +261,28 @@ def test_the_follow_ups_page_offers_send_now_and_send_all_now(w, monkeypatch):
     assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
     assert rows(w.db, w.x.did)[0]["send_now"] is True
     assert "sends when written" in client.get("/followups").text
+
+
+# ---------------------------------------------------------------- D-126: failed ones get Send now; held ones say why
+def test_send_now_writes_a_failed_follow_up_again_and_sends_it(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    fu.send_now(w.db, w.s, actor="operator", draft_id=str(w.x.did))
+    w.db.run("UPDATE engine_followups SET status='failed', send_now=false, error='OpenRouter error 401' WHERE draft_id=%s",
+             (w.x.did,))                                                       # the AI could not write it
+    assert fu.upcoming(w.db, w.s) == []
+    page = TestClient(create_app(w.rt)).get("/followups").text
+    assert "Send all now (1)" in page and "The AI writes it again" in page
+    assert fu.send_now(w.db, w.s, actor="operator") == {"writing": 1, "sending": 0}
+    row = rows(w.db, w.x.did)[0]
+    assert (row["status"], row["send_now"], row["error"]) == ("writing", True, None)
+    write_all(w)
+    assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+
+
+def test_the_page_says_why_someone_gets_no_follow_up(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    w.db.run("UPDATE engine_opportunities SET state='closed' WHERE id=%s", (w.x.oid,))
+    up, held = fu.overview(w.db, w.s)
+    assert up == [] and [h["reason"] for h in held] == ["the opportunity is closed"]
+    page = TestClient(create_app(w.rt)).get("/followups").text
+    assert "No follow-up for 1 person" in page and "The opportunity is closed" in page and "Send all now" not in page
