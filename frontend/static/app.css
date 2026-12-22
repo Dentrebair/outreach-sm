@@ -673,6 +673,7 @@ details.how > ul { margin-top: var(--space-xs); }
 .fu-form { display: grid; gap: var(--space-md); }
 .fu-step { display: grid; gap: var(--space-xs); margin: 0; padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); }
 .fu-step legend { padding-inline: var(--space-2xs); font-weight: 600; }
+.fu-now { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .fu-day { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .fu-day select { width: auto; min-width: 5rem; }
 .fu-text { display: grid; gap: var(--space-2xs); }

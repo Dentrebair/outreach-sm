@@ -319,3 +319,22 @@ def test_every_follow_up_card_offers_send_now(w):
     assert fu.send_now(w.db, w.s, actor="operator", draft_id=str(w.x.did)) == {"writing": 0, "sending": 1}
     write_all(w)
     assert rows(w.db, w.x.did)[0]["status"] == "ready" and fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+
+
+# ---------------------------------------------------------------- D-128: Send now per follow-up number
+def test_send_now_for_one_follow_up_number(w, monkeypatch):
+    from dentrebair import cli
+    monkeypatch.setattr(cli, "wake_worker", lambda: None)
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
+    assert fu.send_now(w.db, w.s, actor="operator", step=2) == {"writing": 0, "sending": 0}     # nobody is due follow-up 2
+    client = TestClient(create_app(w.rt))
+    page = client.get("/mailboxes").text
+    assert 'name="step" value="1"' in page and "Send now (1)" in page and 'name="step" value="2"' not in page
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    r = client.post("/followups/send-now", data={"csrf": csrf, "step": "1", "day1": "3"}, follow_redirects=False)
+    assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
+    write_all(w)
+    assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+    assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
+    assert fu.due_counts(w.db, w.s) == {1: 0, 2: 1, 3: 0, 4: 0}                                # follow-up 2 is next now

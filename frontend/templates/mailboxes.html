@@ -54,6 +54,9 @@
   <textarea name="shared" rows="3">{{ followups.shared }}</textarea></label>
 {% for st in followups.steps %}{% set n = loop.index %}<fieldset class="fu-step">
   <legend>Follow-up {{ n }}</legend>
+  {% if followups.active and fu_due[n] %}<div class="fu-now"><button formaction="/followups/send-now" formnovalidate name="step" value="{{ n }}" class="secondary"
+    data-confirm="Send follow-up {{ n }} now to all {{ fu_due[n] }} it's next for? The AI writes each from this prompt and the app sends it as soon as it's written. Save first if you changed the prompt.">{{ icon('send') }} Send now ({{ fu_due[n] }})</button>
+    <span class="muted">To everyone who has had {{ 'the first email' if n == 1 else 'follow-up ' ~ (n - 1) }} and not this one yet</span></div>{% endif %}
   <label class="fu-day"><span>Day</span><select name="day{{ n }}" aria-label="Follow-up {{ n }}: days after the previous email">
     <option value="off"{{ ' selected' if st.days is none }}>Off</option>
     {% for d in followup_days %}<option value="{{ d }}"{{ ' selected' if st.days == d }}>{{ d }}</option>{% endfor %}</select>

@@ -121,12 +121,15 @@ def register(app: FastAPI, w: Web) -> None:
         raise HTTPException(400, "unknown action")
 
     @app.post("/followups/send-now", dependencies=[Depends(csrf)])
-    def followups_send_now(draft: str = Form(""), user: str = Depends(operator)):
-        """D-124: Send now for one person (`draft`) or Send all now: written at once from the prompts, sent once written."""
+    def followups_send_now(draft: str = Form(""), step: str = Form(""), user: str = Depends(operator)):
+        """D-124: Send now for one person (`draft`), one follow-up number (`step`, D-128) or Send all now: written at once
+        from the prompts, sent once written."""
         from dentrebair.engine import followups as fu
         from dentrebair.engine.sending import EngineSender
         from dentrebair.cli import wake_worker
-        out = fu.send_now(runtime().db, EngineSender(runtime(), engine_cfg()), actor=user, draft_id=uid(draft) if draft else None)
+        k = int(step) if step.isdigit() and 1 <= int(step) <= fu.STEPS else None
+        out = fu.send_now(runtime().db, EngineSender(runtime(), engine_cfg()), actor=user, draft_id=uid(draft) if draft else None,
+                          step=k)
         n = out["writing"] + out["sending"]
         wake_worker()
         note = (f"{n} follow-up{'' if n == 1 else 's'} going now: the AI writes each and the app sends it, in a minute or two"

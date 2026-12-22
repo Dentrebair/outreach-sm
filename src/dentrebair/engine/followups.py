@@ -515,41 +515,49 @@ def upcoming(db: Database, sender, now: datetime | None = None) -> list[dict]:
     return overview(db, sender)[0]
 
 
-def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None) -> dict:
-    """The operator's Send now (one person, `draft_id`) or Send all now: every next follow-up not written yet is written
-    at once from the prompts and goes as soon as it is written; written ones waiting for Send go too, and ones the AI
-    failed to write are written again and go when written (D-126). Returns counts."""
+def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, step: int | None = None) -> dict:
+    """The operator's Send now: for one person (`draft_id`), for one follow-up number (`step`, D-128: follow-up N to
+    everyone it is next for) or for everyone (Send all now). Every next follow-up not written yet is written at once from
+    the prompts and goes as soon as it is written; written ones waiting for Send go too; ones the AI failed to write, or
+    whose writing task ended without a text, are written again and go when written (D-126, D-127). Returns counts."""
     stats = {"writing": 0, "sending": 0}
+    who = "(%s::uuid IS NULL OR f.draft_id=%s::uuid) AND (%s::int IS NULL OR f.step=%s::int)"
+    args = (draft_id, draft_id, step, step)
     for u in upcoming(db, sender):
-        if draft_id and u["draft_id"] != draft_id:
+        if (draft_id and u["draft_id"] != draft_id) or (step and u["step"] != step):
             continue
         draft = db.one("SELECT * FROM engine_drafts WHERE id=%s", (u["draft_id"],))
         queue_text(db, draft, u["step"], datetime.now(timezone.utc), actor=actor)
         db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
                (actor, u["draft_id"], u["step"]))
         stats["writing"] += 1
-    for f in db.all("SELECT f.draft_id, f.step, f.due_at, d.campaign_id, d.company_id FROM engine_followups f "
-                    "JOIN engine_drafts d ON d.id=f.draft_id WHERE f.status='failed' AND (%s::uuid IS NULL OR f.draft_id=%s::uuid)",
-                    (draft_id, draft_id)):
+    redo = db.all("SELECT f.draft_id, f.step, f.due_at, f.status, d.campaign_id, d.company_id FROM engine_followups f "
+                  "JOIN engine_drafts d ON d.id=f.draft_id WHERE " + who + " AND (f.status='failed' OR (f.status='writing' "
+                  "AND NOT EXISTS (SELECT 1 FROM engine_research_tasks t WHERE t.kind=%s AND t.status IN ('queued','running') "
+                  "AND t.scope->>'draft_id'=f.draft_id::text AND (t.scope->>'step')::int=f.step)))", args + (KIND,))
+    for f in redo:
         queue_text(db, {"id": f["draft_id"], "campaign_id": f["campaign_id"], "company_id": f["company_id"]}, f["step"],
                    f["due_at"], again=True, actor=actor)
-        db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
-               (actor, f["draft_id"], f["step"]))
-        stats["writing"] += 1
-    for f in db.all("SELECT f.draft_id, f.step, f.due_at, d.campaign_id, d.company_id FROM engine_followups f "
-                    "JOIN engine_drafts d ON d.id=f.draft_id WHERE f.status='writing' AND (%s::uuid IS NULL OR f.draft_id=%s::uuid) "
-                    "AND NOT EXISTS (SELECT 1 FROM engine_research_tasks t WHERE t.kind=%s AND t.status IN ('queued','running') "
-                    "AND t.scope->>'draft_id'=f.draft_id::text AND (t.scope->>'step')::int=f.step)",
-                    (draft_id, draft_id, KIND)):           # D-127: its writing task ended without a text
-        queue_text(db, {"id": f["draft_id"], "campaign_id": f["campaign_id"], "company_id": f["company_id"]}, f["step"],
-                   f["due_at"], again=True, actor=actor)
-    n = db.run("UPDATE engine_followups SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
-               "WHERE status IN ('ready','writing') AND NOT send_now AND (%s::uuid IS NULL OR draft_id=%s::uuid)",
-               (actor, draft_id, draft_id)) or 0
-    stats["sending"] = n
+        if f["status"] == "failed":
+            db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
+                   (actor, f["draft_id"], f["step"]))
+            stats["writing"] += 1
+    stats["sending"] = db.run("UPDATE engine_followups f SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
+                              "WHERE f.status IN ('ready','writing') AND NOT f.send_now AND " + who, (actor,) + args) or 0
     with db.tx() as c:
-        audit(c, actor, "engine:followup_send_now", "engine_draft", draft_id or "all", stats)
+        audit(c, actor, "engine:followup_send_now", "engine_draft", draft_id or (f"step {step}" if step else "all"), stats)
     return stats
+
+
+def due_counts(db: Database, sender) -> dict[int, int]:
+    """D-128: per follow-up number, how many people Send now would send it to (next for them, not marked to go yet)."""
+    out = {k: 0 for k in range(1, STEPS + 1)}
+    for u in upcoming(db, sender):
+        out[u["step"]] += 1
+    for r in db.all("SELECT step, count(*) AS n FROM engine_followups WHERE status IN ('writing','ready','failed') "
+                    "AND NOT send_now GROUP BY step"):
+        out[int(r["step"])] += int(r["n"])
+    return out
 
 
 def send_flagged(db: Database, sender) -> dict:
