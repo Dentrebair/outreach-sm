@@ -536,6 +536,13 @@ def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None) -
         db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
                (actor, f["draft_id"], f["step"]))
         stats["writing"] += 1
+    for f in db.all("SELECT f.draft_id, f.step, f.due_at, d.campaign_id, d.company_id FROM engine_followups f "
+                    "JOIN engine_drafts d ON d.id=f.draft_id WHERE f.status='writing' AND (%s::uuid IS NULL OR f.draft_id=%s::uuid) "
+                    "AND NOT EXISTS (SELECT 1 FROM engine_research_tasks t WHERE t.kind=%s AND t.status IN ('queued','running') "
+                    "AND t.scope->>'draft_id'=f.draft_id::text AND (t.scope->>'step')::int=f.step)",
+                    (draft_id, draft_id, KIND)):           # D-127: its writing task ended without a text
+        queue_text(db, {"id": f["draft_id"], "campaign_id": f["campaign_id"], "company_id": f["company_id"]}, f["step"],
+                   f["due_at"], again=True, actor=actor)
     n = db.run("UPDATE engine_followups SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
                "WHERE status IN ('ready','writing') AND NOT send_now AND (%s::uuid IS NULL OR draft_id=%s::uuid)",
                (actor, draft_id, draft_id)) or 0

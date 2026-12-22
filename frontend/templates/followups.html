@@ -18,6 +18,8 @@
     {% else %}{{ stage('waiting' if r.due_at <= now else 'queued', 'Follow-up ' ~ r.step) }}{% endif %}
     <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></div>
   {% if not r.own_subject %}<p class="muted">Re: {{ r.draft_subject }}</p>{% endif %}
+  {% if r.status == 'writing' and not r.send_now %}<form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
+    <button>{{ icon('send') }} Send now</button><span class="muted">Sends as soon as the AI has written it.</span></form>{% endif %}
   {% if r.status == 'failed' %}<p class="callout bad">{{ (r.error or 'The AI could not write it.')|prose }}</p>
   <form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
     <button>{{ icon('send') }} Send now</button><span class="muted">The AI writes it again and the app sends it when written.</span></form>

@@ -286,3 +286,36 @@ def test_the_page_says_why_someone_gets_no_follow_up(w):
     assert up == [] and [h["reason"] for h in held] == ["the opportunity is closed"]
     page = TestClient(create_app(w.rt)).get("/followups").text
     assert "No follow-up for 1 person" in page and "The opportunity is closed" in page and "Send all now" not in page
+
+
+# ---------------------------------------------------------------- D-127: follow-ups outlive their list
+def test_a_follow_up_is_written_and_sent_after_its_list_is_stopped(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    fu.send_now(w.db, w.s, actor="operator", draft_id=str(w.x.did))
+    w.db.run("UPDATE engine_research_campaigns SET status='stopped' WHERE id=(SELECT campaign_id FROM engine_drafts WHERE id=%s)",
+             (w.x.did,))                                     # the list was finished and a new sheet uploaded
+    write_all(w)
+    assert rows(w.db, w.x.did)[0]["status"] == "ready"
+    assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+
+
+def test_a_stopped_list_still_runs_nothing_else(w):
+    from dentrebair.engine.tasks import claim
+    camp = w.db.one("SELECT campaign_id FROM engine_drafts WHERE id=%s", (w.x.did,))["campaign_id"]
+    w.db.run("UPDATE engine_research_campaigns SET status='stopped' WHERE id=%s", (camp,))
+    w.db.run("UPDATE engine_research_tasks SET status='queued' WHERE campaign_id=%s AND kind<>%s", (camp, fu.KIND))
+    kinds = [r["kind"] for r in w.db.all("SELECT DISTINCT kind FROM engine_research_tasks WHERE kind<>%s", (fu.KIND,))]
+    assert kinds and claim(w.db, "test", 60, kinds) is None
+
+
+def test_every_follow_up_card_offers_send_now(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    [u] = fu.upcoming(w.db, w.s)
+    fu.queue_text(w.db, w.db.one("SELECT * FROM engine_drafts WHERE id=%s", (w.x.did,)), 1, u["due_at"])
+    page = TestClient(create_app(w.rt)).get("/followups").text
+    assert "Sends as soon as the AI has written it" in page and "Send all now (1)" in page
+    w.db.run("UPDATE engine_research_tasks SET status='cancelled', termination_reason='campaign_not_running', finished_at=now() "
+             "WHERE kind=%s", (fu.KIND,))                                                     # its task ended, no text
+    assert fu.send_now(w.db, w.s, actor="operator", draft_id=str(w.x.did)) == {"writing": 0, "sending": 1}
+    write_all(w)
+    assert rows(w.db, w.x.did)[0]["status"] == "ready" and fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}

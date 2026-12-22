@@ -47,6 +47,7 @@ class Spend:
     stage: Stage
     company_id: str | None = None
     task_id: str | None = None
+    after_send: bool = False        # D-127: work for an email already sent (follow-ups) goes on after the list stops
 
     def __post_init__(self) -> None:
         if self.stage != Stage.SOURCING and self.company_id is None:
@@ -119,7 +120,7 @@ class EngineBudget:
                              "company_reserve_usd, stage_search_ceilings FROM engine_research_campaigns WHERE id=%s", (spend.campaign_id,)).fetchone()
             if camp is None:
                 raise ValueError(f"campaign {spend.campaign_id} not found")
-            if camp["status"] != CampaignStatus.RUNNING:
+            if camp["status"] != CampaignStatus.RUNNING and not spend.after_send:
                 raise CampaignNotRunning(spend.campaign_id, camp["status"])
             self._check_limits(c, camp, spend, usd, searches)
             rid = str(uuid.uuid4())

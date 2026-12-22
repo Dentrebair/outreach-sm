@@ -37,6 +37,11 @@ class TaskSpec(StrictModel):
     max_attempts: int = 3
 
 
+# D-127: kinds that serve an email already sent. A list is stopped or finished once its companies are done (moved to
+# Contacts, a new sheet uploaded), but its follow-ups must still be written, so these run whatever the list's status.
+AFTER_SEND_KINDS = ("followup_text",)
+
+
 class StopTask(Exception):
     """Raised by a handler to end its task early with a recorded reason (no progress, private information needed)."""
 
@@ -56,7 +61,8 @@ class TaskContext:
     @property
     def spend(self) -> Spend:
         t = self.task
-        return Spend(str(t["campaign_id"]), Stage(t["stage"]), str(t["company_id"]) if t["company_id"] else None, str(t["id"]))
+        return Spend(str(t["campaign_id"]), Stage(t["stage"]), str(t["company_id"]) if t["company_id"] else None, str(t["id"]),
+                     after_send=t["kind"] in AFTER_SEND_KINDS)
 
     def call(self, module: str, operation: str, request: StrictModel, response_model: type[V],
              providers: list[Provider]) -> CallResult[V]:
@@ -106,10 +112,10 @@ def claim(db: Database, owner: str, lease_seconds: int, kinds: list[str], campai
     with db.tx() as c:
         row = c.execute(
             "SELECT t.* FROM engine_research_tasks t JOIN engine_research_campaigns k ON k.id=t.campaign_id "
-            "WHERE t.status='queued' AND k.status='running' AND t.kind = ANY(%s) AND (%s::uuid IS NULL OR t.campaign_id=%s::uuid) "
-            "AND (%s::uuid IS NULL OR t.id=%s::uuid) "
+            "WHERE t.status='queued' AND (k.status='running' OR t.kind = ANY(%s)) AND t.kind = ANY(%s) "
+            "AND (%s::uuid IS NULL OR t.campaign_id=%s::uuid) AND (%s::uuid IS NULL OR t.id=%s::uuid) "
             "ORDER BY t.created_at, t.id FOR UPDATE OF t SKIP LOCKED LIMIT 1",
-            (kinds, campaign_id, campaign_id, task_id, task_id)).fetchone()
+            (list(AFTER_SEND_KINDS), kinds, campaign_id, campaign_id, task_id, task_id)).fetchone()
         if row is None:
             return None
         check_task(TaskStatus.QUEUED, TaskStatus.RUNNING, None)
