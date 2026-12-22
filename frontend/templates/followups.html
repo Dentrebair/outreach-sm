@@ -18,8 +18,8 @@
     {% else %}{{ stage('waiting' if r.due_at <= now else 'queued', 'Follow-up ' ~ r.step) }}{% endif %}
     <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></div>
   {% if not r.own_subject %}<p class="muted">Re: {{ r.draft_subject }}</p>{% endif %}
-  {% if r.status == 'writing' and not r.send_now %}<form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
-    <button>{{ icon('send') }} Send now</button><span class="muted">Sends as soon as the AI has written it.</span></form>{% endif %}
+  {% if r.status == 'writing' %}<form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
+    <button>{{ icon('send') }} Send now</button><span class="muted">{{ 'Going: it sends as soon as the AI has written it. Press again if it seems stuck.' if r.send_now else 'Sends as soon as the AI has written it.' }}</span></form>{% endif %}
   {% if r.status == 'failed' %}<p class="callout bad">{{ (r.error or 'The AI could not write it.')|prose }}</p>
   <form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
     <button>{{ icon('send') }} Send now</button><span class="muted">The AI writes it again and the app sends it when written.</span></form>
@@ -30,7 +30,7 @@
     <input id="s-{{ r.id }}" name="subject" value="{{ r.own_subject }}" maxlength="100" required>
     {% if r.ai_subject and r.ai_subject != r.own_subject %}<button type="button" class="link-btn" data-fill="s-{{ r.id }}" data-value="{{ r.ai_subject }}">Use the AI's subject: {{ r.ai_subject }}</button>{% endif %}</div>{% endif %}
     <label><span class="visually-hidden">Follow-up text</span><textarea name="body" rows="7">{{ r.body }}</textarea></label>
-    <div class="fu-row"><button name="action" value="send">{{ icon('send') }} Send</button><span class="muted">{{ icon('words') }}{{ r.words }} words</span></div>
+    <div class="fu-row"><button name="action" value="send">{{ icon('send') }} Send now</button><span class="muted">{{ icon('words') }}{{ r.words }} words</span></div>
   </form>{% endif %}
   {% if r.status != 'writing' %}<div class="fu-row">
     <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="regenerate" class="icon-btn" aria-label="Rewrite follow-up {{ r.step }}" title="Rewrite with the AI">{{ icon('regenerate') }}</button></form>
