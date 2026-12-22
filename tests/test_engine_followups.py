@@ -338,3 +338,23 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
     assert fu.due_counts(w.db, w.s) == {1: 0, 2: 1, 3: 0, 4: 0}                                # follow-up 2 is next now
+
+
+# ---------------------------------------------------------------- D-130: Send now works with automatic follow-ups off
+def test_send_now_works_with_automatic_follow_ups_off(w, monkeypatch):
+    from dentrebair import cli
+    monkeypatch.setattr(cli, "wake_worker", lambda: None)
+    fu.save(w.db, [None, None, None, None], PROMPTS, [True] * 4, "Be brief (FIXTURE).", actor="operator")   # all days Off
+    assert fu.settings(w.db)["active"] is False and fu.queue_due(w.db, w.s).get("off")      # nothing goes by itself
+    assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
+    client = TestClient(create_app(w.rt))
+    page = client.get("/mailboxes").text
+    assert "Send now (1)" in page and 'name="step" value="1"' in page and "Turn follow-ups on" not in page
+    assert "Send now only" in client.get("/followups").text
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    r = client.post("/followups/send-now", data={"csrf": csrf, "step": "1"}, follow_redirects=False)
+    assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
+    write_all(w)
+    assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+    assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
+    assert fu.due_counts(w.db, w.s)[2] == 1 and fu.queue_due(w.db, w.s).get("off")         # 2 waits for Send now too

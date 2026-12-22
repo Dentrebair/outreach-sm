@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Follow-ups{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Follow-ups</h1>
-<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Off. <a href="/mailboxes#followups">Set the days and prompts</a>.{% endif %}</p></div>
+<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Automatic follow-ups are off. Send now still sends. <a href="/mailboxes#followups">Days and prompts</a>{% endif %}</p></div>
 {% if due_now %}<form method="post" action="/followups/send-all"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% for r in rows if r.status == 'ready' and r.due_at <= now %}<input type="hidden" name="fid" value="{{ r.id }}"><input type="hidden" name="seen_{{ r.id }}" value="{{ r.seen }}">{% endfor %}
 <button>{{ icon('send') }} Send all due ({{ due_now }})</button></form>{% endif %}
@@ -42,7 +42,7 @@
 <p class="muted">Not written yet. Send now has the AI write it from your prompt and sends it straight away, without waiting for its day.</p>
 <div class="table-scroll"><table><thead><tr><th>Company</th><th>Person</th><th>Follow-up</th><th>Due</th><th><span class="visually-hidden">Send now</span></th></tr></thead><tbody>
 {% for u in later %}<tr><td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a></td>
-<td>{{ u.full_name or u.recipient }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td><td>{{ u.step }} of 4</td><td class="nowrap">{{ u.due_at|when }}</td>
+<td>{{ u.full_name or u.recipient }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td><td>{{ u.step }} of 4</td><td class="nowrap">{{ u.due_at|when if u.scheduled else 'Send now only' }}</td>
 <td><form method="post" action="/followups/send-now"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ u.draft_id }}">
 <button class="secondary" aria-label="Send follow-up {{ u.step }} to {{ u.full_name or u.recipient }} now">{{ icon('send') }} Send now</button></form></td></tr>{% endfor %}
 </tbody></table></div></section>{% endif %}

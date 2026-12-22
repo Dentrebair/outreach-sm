@@ -48,17 +48,18 @@
   <li>Sent as a reply in the same thread</li>
   <li>Stops on a reply, bounce or opt-out, or a LinkedIn reply</li>
   <li>Emails sent earlier get follow-up 1 right away</li>
+  <li>The days only set the automatic follow-ups. Send now works any time, on or off</li>
 </ul>
 <form method="post" action="/followups/settings" class="fu-form"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label class="fu-text"><span class="fu-label">Rules for every follow-up</span>
   <textarea name="shared" rows="3">{{ followups.shared }}</textarea></label>
 {% for st in followups.steps %}{% set n = loop.index %}<fieldset class="fu-step">
   <legend>Follow-up {{ n }}</legend>
-  <div class="fu-now">{% if followups.active and fu_due[n] %}<button formaction="/followups/send-now" formnovalidate name="step" value="{{ n }}"
+  <div class="fu-now">{% if fu_due[n] %}<button formaction="/followups/send-now" formnovalidate name="step" value="{{ n }}"
     data-confirm="Send follow-up {{ n }} now to all {{ fu_due[n] }} it's next for? The AI writes each from this prompt and the app sends it as soon as it's written. Save first if you changed the prompt.">{{ icon('send') }} Send now ({{ fu_due[n] }})</button>
     <span class="muted">To everyone who has had {{ 'the first email' if n == 1 else 'follow-up ' ~ (n - 1) }} and not this one yet</span>
     {% else %}<button type="button" disabled aria-describedby="fu-none-{{ n }}">{{ icon('send') }} Send now (0)</button>
-    <span class="muted" id="fu-none-{{ n }}">{% if not followups.active %}Turn follow-ups on and Save first{% elif st.days is none %}Off: pick a day and Save first{% else %}Nobody is due follow-up {{ n }} yet{% endif %}</span>{% endif %}</div>
+    <span class="muted" id="fu-none-{{ n }}">Nobody is due follow-up {{ n }} yet</span>{% endif %}</div>
   <label class="fu-day"><span>Day</span><select name="day{{ n }}" aria-label="Follow-up {{ n }}: days after the previous email">
     <option value="off"{{ ' selected' if st.days is none }}>Off</option>
     {% for d in followup_days %}<option value="{{ d }}"{{ ' selected' if st.days == d }}>{{ d }}</option>{% endfor %}</select>

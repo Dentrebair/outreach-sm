@@ -159,11 +159,14 @@ def stop_reason(db: Database, draft: dict) -> str | None:
     return None
 
 
-def plan(db: Database, draft: dict, conf: dict, dry: bool) -> dict:
-    """{'first', 'sent': [(step, at)], 'next', 'due', 'stopped', 'waiting'}."""
+def plan(db: Database, draft: dict, conf: dict, dry: bool, *, manual: bool = False) -> dict:
+    """{'first', 'sent': [(step, at)], 'next', 'due', 'scheduled', 'stopped', 'waiting'}. `manual` (D-130, the operator's
+    Send now): the next follow-up is offered whether or not automatic follow-ups are on and whatever its day; `scheduled`
+    says whether the automatic sequence would send it by itself."""
     sends = _sends(db, str(draft["id"]), dry)
     first = next((s for s in sends if s["step"] is None and s["status"] in DONE), None)
-    out: dict[str, Any] = {"first": first, "sent": [], "next": None, "due": None, "stopped": None, "waiting": None}
+    out: dict[str, Any] = {"first": first, "sent": [], "next": None, "due": None, "scheduled": False, "stopped": None,
+                           "waiting": None}
     if first is None:
         return out
     done = [s for s in sends if s["step"] is not None and s["status"] in DONE]
@@ -171,16 +174,21 @@ def plan(db: Database, draft: dict, conf: dict, dry: bool) -> dict:
     if any(s["status"] in OPEN for s in sends):
         out["waiting"] = "an earlier send is not confirmed yet"
     out["stopped"] = stop_reason(db, draft)
-    if not conf["active"] or out["stopped"]:
+    if out["stopped"] or not (conf["active"] or manual):
         return out
     k = max((s["step"] for s in done), default=0) + 1
-    if k > STEPS or conf["steps"][k - 1].days is None:
+    if k > STEPS:
+        return out
+    days = conf["steps"][k - 1].days
+    if not conf["active"] or days is None:          # only the operator's Send now sends it
+        if manual:
+            out.update(next=k, due=datetime.now(timezone.utc))
         return out
     last = max([first["accepted_at"] or first["created_at"]] + [at for _, at in out["sent"]])
-    due = last + timedelta(days=conf["steps"][k - 1].days)
-    if k == 1 and last < conf["started_at"]:        # sent before the sequence was turned on: follow-up 1 is due now
+    due = last + timedelta(days=days)
+    if k == 1 and conf["started_at"] and last < conf["started_at"]:   # sent before the sequence was on: due now
         due = min(due, conf["started_at"])
-    out.update(next=k, due=due)
+    out.update(next=k, due=due, scheduled=True)
     return out
 
 
@@ -475,17 +483,18 @@ def _dispatch(db: Database, sender, draft: dict, step: int, text: str, first: di
 
 
 # ---------------------------------------------------------------- Send now (D-124)
-def overview(db: Database, sender) -> tuple[list[dict], list[dict]]:
+def overview(db: Database, sender, *, manual: bool = True) -> tuple[list[dict], list[dict]]:
     """(upcoming, held). Upcoming: the next follow-up of everyone it would go to, not written yet (whom, which one, when
     due). Held (D-126): everyone emailed who gets no follow-up from here, with the reason, so the page never goes quiet
-    without saying why. People with a follow-up being written, written or failed are on the page already."""
+    without saying why. People with a follow-up being written, written or failed are on the page already. `manual`
+    (D-130): what Send now can send, whether or not automatic follow-ups are on."""
     conf = settings(db)
-    if not conf["active"]:
+    if not (conf["active"] or manual):
         return [], []
     dry = sender.is_dry_run()
     up, held = [], []
     for d in _sent_drafts(db, dry):
-        p = plan(db, d, conf, dry)
+        p = plan(db, d, conf, dry, manual=manual)
         who = {"draft_id": str(d["id"]), "opportunity_id": str(d["opportunity_id"]), "full_name": d["full_name"],
                "role": d["role"], "recipient": d["recipient"], "company_id": d["company_id"]}
         if p["stopped"] or p["waiting"]:
@@ -498,7 +507,7 @@ def overview(db: Database, sender) -> tuple[list[dict], list[dict]]:
             continue
         row = db.one("SELECT status FROM engine_followups WHERE draft_id=%s AND step=%s", (d["id"], p["next"]))
         if row is None:
-            up.append({**who, "step": p["next"], "due_at": p["due"]})
+            up.append({**who, "step": p["next"], "due_at": p["due"], "scheduled": p["scheduled"]})
         elif row["status"] not in ("writing", "ready", "failed"):
             held.append({**who, "reason": f"follow-up {p['next']} was {row['status'].replace('_', ' ')}"})
     names = {str(r["id"]): r["name"] for r in db.all("SELECT id, name FROM engine_companies WHERE id = ANY(%s::uuid[])",
@@ -511,7 +520,7 @@ def overview(db: Database, sender) -> tuple[list[dict], list[dict]]:
 
 
 def upcoming(db: Database, sender, now: datetime | None = None) -> list[dict]:
-    """The next follow-up of everyone it would go to, not written yet: whom, which one and when it is due."""
+    """The next follow-up of everyone Send now can send it to, not written yet: whom, which one, when it is due."""
     return overview(db, sender)[0]
 
 
