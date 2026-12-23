@@ -95,9 +95,6 @@ HEADERS = {
     "first email": "email_body", "first message": "li_message", "dm": "li_message",
 }
 DRAFT_KEYS = ("email_subject", "email_body", "li_note", "li_message")     # D-102: the outreach texts, used word for word
-COUNTRIES = {"india": "IN", "united arab emirates": "AE", "uae": "AE", "saudi arabia": "SA", "ksa": "SA", "qatar": "QA",
-             "oman": "OM", "kuwait": "KW", "bahrain": "BH", "united kingdom": "GB", "uk": "GB", "england": "GB",
-             "united states": "US", "usa": "US", "singapore": "SG", "australia": "AU", "canada": "CA"}
 MAX_CONTACTS = 4
 MAX_PAIN_POINTS = 10
 EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[a-z]{2,}$", re.I)
@@ -236,6 +233,8 @@ def _draft_header(key: str) -> str | None:
         return "li_message"
     if w & {"email", "mail"} and w & {"body", "draft", "drafted", "message", "copy", "text", "content"}:
         return "email_body"
+    if "body" in w:                                  # D-134: "Body" beside a Subject column is the email's text
+        return "email_body"
     return None
 
 
@@ -252,7 +251,9 @@ def _country(value: str | None) -> str | None:
         return None
     if re.fullmatch(r"[A-Za-z]{2}", value):
         return value.upper()
-    return COUNTRIES.get(value.lower().strip(" ."))
+    from dentrebair.engine.countries import COUNTRY_CODES        # D-134: the one country list, not a short copy of it
+    v = value.lower().strip()
+    return COUNTRY_CODES.get(v) or COUNTRY_CODES.get(v.strip(" ."))
 
 
 def _date(value: Any) -> dt.date | None:
@@ -330,14 +331,24 @@ def parse(filename: str, data: bytes) -> Parsed:
             contact = _contact(at, line, v, co, warnings)
             if contact:
                 co.contacts.append(contact)
-    for co in companies:
-        for d in co.drafts:
-            if d.texts.get("email_body") and not d.texts.get("email_subject"):
-                warnings.append(f"{co.name}: the email in your sheet has no subject, so the app writes the email itself; "
-                                "add an Email subject column to use yours")
-            elif d.texts.get("email_subject") and not d.texts.get("email_body"):
-                warnings.append(f"{co.name}: an email subject without its body; the app writes the email itself")
+    no_subject = [co.name for co in companies if any(d.texts.get("email_body") and not d.texts.get("email_subject") for d in co.drafts)]
+    no_body = [co.name for co in companies if any(d.texts.get("email_subject") and not d.texts.get("email_body") for d in co.drafts)]
+    unused = list(dict.fromkeys(h for co in companies for h in co.extra))      # D-134: say which columns were not read
+    hint = f" Columns the app did not use: {', '.join(unused[:12])}." if unused else ""
+    if no_subject:
+        warnings.append(f"{_few(no_subject)}: an email body with no subject, so the app writes the email itself. "
+                        f"Add a column named Email subject.")
+    if no_body:
+        warnings.append(f"{_few(no_body)}: an email subject with no email text, so the app writes the email itself. "
+                        f"Name the column with the email text Email body.{hint}")
     return Parsed(companies, rejected, warnings)
+
+
+def _few(names: list[str]) -> str:
+    """D-134: one warning for many companies, not one line each."""
+    n = len(names)
+    shown = ", ".join(names[:5]) + (f" and {n - 5} more" if n > 5 else "")
+    return f"{n} {'company' if n == 1 else 'companies'} ({shown})"
 
 
 def _company_for(at: str, line: int, v: dict, index: dict[str, Company], companies: list[Company],

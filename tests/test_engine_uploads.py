@@ -760,3 +760,21 @@ def test_a_pasted_list_joins_the_open_list_and_its_own_is_hidden(db, policy, cfg
 def test_the_list_page_shows_twenty_companies_a_page():
     from dentrebair.api.routes import lists as web
     assert web.PER_PAGE == 20
+
+
+def test_european_countries_a_body_column_and_one_warning_for_subjects_without_text():
+    """D-134: Ireland, Netherlands and Germany are known; a plain Body column is the email's text; companies whose
+    email has a subject but no text get one warning naming the columns the app did not read."""
+    data = (b"Company,Website,Country,Subject,Body\n"
+            b"Alpha Fixture,alpha-fixture.example,Ireland,Quick question,Hi there\n"
+            b"Beta Fixture,beta-fixture.example,Netherlands,,\n"
+            b"Gamma Fixture,gamma-fixture.example,Germany,,\n")
+    p = uploads.parse("list.csv", data)
+    assert [c.country for c in p.companies] == ["IE", "NL", "DE"] and p.warnings == []
+    assert p.companies[0].drafts[0].texts == {"email_subject": "Quick question", "email_body": "Hi there"}
+    rows = b"".join(f"{n} Fixture,{n.lower()}-fixture.example,the UK,Hello,Hi {n}\n".encode() for n in ("A", "B", "C"))
+    p = uploads.parse("list.csv", b"Company,Website,Country,Subject,Outreach copy v2\n" + rows)
+    assert p.warnings == ["3 companies (A Fixture, B Fixture, C Fixture): an email subject with no email text, so the app "
+                          "writes the email itself. Name the column with the email text Email body. Columns the app did not "
+                          "use: Outreach copy v2."]
+    assert {c.country for c in p.companies} == {"GB"}

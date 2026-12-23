@@ -11,6 +11,10 @@ COUNTRY_CODES = {
     "indonesia": "ID", "philippines": "PH", "thailand": "TH", "vietnam": "VN", "japan": "JP", "south korea": "KR", "korea": "KR",
     "china": "CN", "hong kong": "HK", "taiwan": "TW", "south africa": "ZA", "nigeria": "NG", "kenya": "KE", "egypt": "EG",
     "brazil": "BR", "mexico": "MX", "argentina": "AR", "chile": "CL", "colombia": "CO", "israel": "IL", "turkey": "TR",
+    "ksa": "SA", "oman": "OM", "kuwait": "KW", "bahrain": "BH", "luxembourg": "LU", "greece": "GR", "romania": "RO",
+    "hungary": "HU", "pakistan": "PK", "bangladesh": "BD", "sri lanka": "LK", "nepal": "NP", "peru": "PE", "morocco": "MA",
+    "northern ireland": "GB", "britain": "GB", "holland": "NL", "republic of ireland": "IE", "the uk": "GB", "the us": "US",
+    "u.s.": "US", "u.s.a.": "US", "u.k.": "GB", "the united states": "US", "the united kingdom": "GB",
 }
 
 

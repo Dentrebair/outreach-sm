@@ -49,7 +49,7 @@ def test_the_sheets_drafts_are_read_under_any_reasonable_column_name():
         "li_note": NOTE, "li_message": MESSAGE}                         # paragraphs kept; "LinkedIn DM draft" is the message
     assert beta.drafts[0].contact_key is None
     assert (beta.drafts[0].texts["email_subject"], beta.drafts[0].texts["email_body"]) == ("Orders at Beta", "Hello,\n\nA question?")
-    assert any("Gamma Fixture: the email in your sheet has no subject" in w for w in p.warnings)
+    assert any("(Gamma Fixture): an email body with no subject" in w for w in p.warnings)     # D-134: one grouped warning
     assert delta.drafts[0].texts["email_body"].startswith("Hello Omar") and delta.contacts[0].email is None
     assert not any("is not an address" in w for w in p.warnings)      # a drafted email in the Email column is not an address
     assert {"Email subject", "Email body", "LinkedIn note", "LinkedIn message"} <= set(uploads.COLUMNS)
