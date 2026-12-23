@@ -135,7 +135,7 @@ document.addEventListener("change", function (e) {
 (function () {
   var box = document.querySelector("[data-send-progress][data-busy]");
   if (!box || !window.fetch) return;
-  var phase = box.querySelector('[aria-current="step"]');
+  var phase = box.querySelector("[data-sp-phase]");
   phase = phase ? phase.getAttribute("data-sp-phase") : null;
   function tick() {
     fetch(box.getAttribute("data-send-progress"), { credentials: "same-origin" })
@@ -150,12 +150,11 @@ document.addEventListener("change", function (e) {
         ring.setAttribute("aria-label", b.headline);
         box.querySelector('[data-sp="count"]').textContent = b.done + "/" + b.of;
         box.querySelector('[data-sp="unit"]').textContent = b.phase === "enriching" ? "checked" : "sent";
-        box.querySelector('[data-sp="headline"]').textContent = b.headline;
-        box.querySelector('[data-sp="summary"]').textContent = b.summary;
-        box.querySelectorAll("[data-sp-phase]").forEach(function (li) {
-          if (li.getAttribute("data-sp-phase") === b.phase) li.setAttribute("aria-current", "step");
-          else li.removeAttribute("aria-current");
-        });
+        box.querySelector('[data-sp="title"]').textContent = b.title;
+        var list = box.querySelector('[data-sp="points"]');
+        list.replaceChildren.apply(list, b.points.map(function (p) {
+          var li = document.createElement("li"); li.textContent = p; return li;
+        }));
         if (b.phase !== phase) { phase = b.phase; window.location.reload(); return; }
         setTimeout(tick, 5000);
       })

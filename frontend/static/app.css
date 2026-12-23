@@ -740,9 +740,13 @@ details.how > ul { margin-top: var(--space-xs); }
 .send-ring b { font-size: 1.15rem; font-variant-numeric: tabular-nums; line-height: 1; }
 .send-ring { align-content: center; }
 .send-ring small { font-size: 0.7rem; color: var(--color-ink-2); line-height: 1; margin-top: 2px; }
-.send-phases { display: flex; gap: var(--space-sm); margin: 0 0 var(--space-2xs); padding: 0; list-style: none; font-size: 0.8rem; color: var(--color-ink-2); }
-.send-phases li { padding: 1px var(--space-xs); border-radius: 999px; border: 1px solid var(--color-rule); }
-.send-phases li[aria-current="step"] { border-color: var(--color-info); color: var(--color-info); font-weight: 600; }
+.send-step { margin: 0 0 var(--space-2xs); font-size: 0.875rem; color: var(--color-ink-2); }
+.send-title { margin: 0 0 var(--space-sm); font-size: var(--text-section); }
+.send-points { margin: 0 0 var(--space-sm); padding-left: var(--space-lg); }
+.send-points > li { line-height: 1.6; }
+.send-points > li + li { margin-top: var(--space-2xs); }
+.send-each > summary { color: var(--color-info); min-height: auto; padding-block: var(--space-2xs); }
+.send-each > summary:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
 .send-progress.done .ring-fill { stroke: var(--color-success); }
 .send-progress-text { min-width: 0; flex: 1; }
 .send-progress-text p { margin: 0 0 var(--space-2xs); }

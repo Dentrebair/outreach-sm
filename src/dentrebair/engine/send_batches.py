@@ -119,7 +119,13 @@ def _enrich(db: Database, r: dict, lookup: Callable[[str, str], dict], *, fullen
         return
     tried_fe = "fullenrich" in found
     if r["lookups"] < MAX_LOOKUPS and (r["lookups"] == 0 or (fullenrich_on and not tried_fe)):
-        out = lookup(str(r["opportunity_id"]), str(r["contact_id"]))
+        try:
+            out = lookup(str(r["opportunity_id"]), str(r["contact_id"]))
+        except Exception as exc:                     # D-136: one company's error never stops the batch
+            _set(db, iid, outcome="refused", lookups=r["lookups"] + 1,
+                 detail=f"Find email failed ({plain(str(exc))[:160]}); open the company and try Find email again")
+            stats["refused"] += 1
+            return
         _set(db, iid, lookups=r["lookups"] + 1, detail="finding the email address")
         stats["looking"] += 1
         fe = out.get("fullenrich") or {}
@@ -208,7 +214,11 @@ def progress(db: Database, campaign_id: str, *, now: dt.datetime | None = None) 
     return {"id": str(b["id"]), "total": total, "sent": counts["sent"], "counts": counts, "items": lines,
             "phase": phase, "done": done, "of": of, "percent": round(100 * done / of) if of else 0,
             "finished": busy == 0, "created_at": b["created_at"],
-            "headline": _headline(phase, done, of, counts["sent"], total), "summary": _summary(counts)}
+            "headline": _headline(phase, done, of, counts["sent"], total), "points": _points(counts),
+            # D-136: what the panel shows; the counts themselves are in the ring, so the title does not repeat them
+            "title": {"enriching": "Finding email addresses", "sending": "Sending"}.get(
+                phase, _headline(phase, done, of, counts["sent"], total)),
+            "step": {"enriching": "Step 1 of 2. Then every email is sent.", "sending": "Step 2 of 2"}.get(phase)}
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -223,18 +233,21 @@ def _headline(phase: str, done: int, of: int, sent: int, total: int) -> str:
     return f"All {total} sent" if sent == total else f"Finished: {sent} of {total} sent"
 
 
-def _summary(c: dict[str, int]) -> str:
+def _points(c: dict[str, int]) -> list[str]:
+    """D-136: one short point per kind of item, shown as a list."""
     bits = []
     if c["finding"]:
-        bits.append(f"{c['finding']} finding the email address")
+        bits.append(f"{c['finding']} still searching")
     if c["ready"]:
-        bits.append(f"{_plural(c['ready'], 'address', 'addresses')} found, sending once every address is checked")
+        bits.append(f"{c['ready']} found, sent once the search ends")
     if c["sending"]:
-        bits.append(f"{c['sending']} sending")
+        bits.append(f"{c['sending']} sending now")
+    if c["sent"]:
+        bits.append(f"{c['sent']} sent")
     if c["queued"]:
         bits.append(f"{_plural(c['queued'], 'LinkedIn request', 'LinkedIn requests')} queued, one every 10 to 17 minutes")
     if c["waiting"]:
-        bits.append(f"{_plural(c['waiting'], 'email', 'emails')} waiting for LinkedIn, as your wait setting says")
+        bits.append(f"{_plural(c['waiting'], 'email', 'emails')} waiting for LinkedIn")
     if c["failed"]:
         bits.append(f"{c['failed']} not sent")
-    return " · ".join(bits) or "Every message went."
+    return bits or ["Every message went."]

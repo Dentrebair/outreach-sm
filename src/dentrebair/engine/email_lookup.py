@@ -509,7 +509,7 @@ def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: 
     from dentrebair.engine.buyers import _verify_email, third_step
     from dentrebair.engine.drafts import use_found_email
     rows = db.all(
-        "SELECT o.id AS opportunity_id, ct.id AS contact_id, ct.full_name, co.* FROM engine_opportunities o "
+        "SELECT o.id AS opportunity_id, ct.id AS contact_id, ct.full_name, ct.anchor AS contact_anchor, co.* FROM engine_opportunities o "
         "JOIN engine_opportunity_contacts oc ON oc.opportunity_id=o.id AND oc.is_buyer JOIN engine_contacts ct ON ct.id=oc.contact_id "
         "JOIN engine_companies co ON co.id=o.company_id WHERE o.contact_pending AND o.state NOT IN ('rejected','closed','sent') "
         "AND (%s::uuid IS NULL OR o.campaign_id=%s::uuid) AND (%s::uuid IS NULL OR ct.id=%s::uuid) "
@@ -521,7 +521,8 @@ def retry_pending(db: Database, cfg: EngineConfig, verifier: Any, *, reachhunt: 
         notes: list[str] = []
         published = db.one("SELECT email FROM engine_contact_emails WHERE contact_id=%s AND source='published' LIMIT 1",
                             (r["contact_id"],))
-        person = SimpleNamespace(name=r["full_name"], email=published["email"] if published else None)
+        person = SimpleNamespace(name=r["full_name"], email=published["email"] if published else None,
+                                 anchor=r["contact_anchor"])       # D-136: _verify_email reads it for a published address
         email, answer = _verify_email(deps, db, person, r, notes)
         lookup = third_step(deps, person, r, email, answer, notes)
         with db.tx() as c:

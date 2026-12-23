@@ -187,3 +187,38 @@ def test_nothing_is_sent_while_an_address_is_still_being_enriched(db, policy, wr
     assert sb.run(db, send, slow, fullenrich_on=False)["sent"] == 1 and len(sent) == 1
     p = sb.progress(db, cid)
     assert (p["phase"], p["done"], p["of"], p["finished"]) == ("done", 1, 1, True)
+
+
+def test_one_companys_find_email_error_never_stops_the_batch(db, policy, written, monkeypatch):
+    """D-136: Find email raising (as the published-address bug did) marks that company not sent with the reason; the
+    batch goes on, and the panel shows a title without the ring's count, a step line and points."""
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    client, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
+    p = sb.progress(db, cid)
+    assert (p["title"], p["step"], p["points"]) == ("Finding email addresses", "Step 1 of 2. Then every email is sent.",
+                                                    ["1 still searching"])
+    html = client.get(f"/engine?campaign={cid}").text
+    assert "Show each company (1)" in html and "Enriching emails" not in html.split('aria-label="')[0]
+
+    def broken(opportunity_id, contact_id):
+        raise AttributeError("'types.SimpleNamespace' object has no attribute 'anchor'")
+    out = sb.run(db, sender_of(w), broken, fullenrich_on=False)
+    assert out["refused"] == 1
+    p = sb.progress(db, cid)
+    assert p["finished"] and p["counts"]["failed"] == 1 and p["items"][0]["detail"].startswith("Find email failed")
+
+
+def test_find_email_works_for_a_contact_with_a_published_address(db, policy, written):
+    """D-136: retry_pending read person.anchor, which it never loaded, whenever a published address existed."""
+    from dentrebair.engine.email_lookup import retry_pending
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    contact = draft_of(db, w.x.oid)["contact_id"]
+    db.run("UPDATE engine_opportunities SET contact_pending=true WHERE id=%s", (w.x.oid,))
+    db.run("DELETE FROM engine_contact_emails WHERE contact_id=%s", (contact,))
+    db.run("DELETE FROM engine_email_lookups WHERE contact_id=%s", (contact,))
+    db.run("INSERT INTO engine_contact_emails(contact_id, email, status, source) VALUES (%s,%s,'UNKNOWN','published')",
+           (contact, f"sara.haddad@{DOMAIN}"))
+    out = retry_pending(db, w.x.rt.cfg, None, reachhunt=False, contact_id=str(contact), actor="test")
+    assert len(out) == 1 and out[0]["email"] == "NOT_VERIFIED"
