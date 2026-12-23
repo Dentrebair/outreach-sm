@@ -17,6 +17,7 @@
     <div class="nav-group">
       <a href="/engine"{% if path.startswith('/engine') %} aria-current="page"{% endif %}>Ranked opportunities</a>
       <a href="/dashboard"{% if path.startswith('/dashboard') %} aria-current="page"{% endif %}>Dashboard</a>
+      <a href="/sent"{% if path.startswith('/sent') %} aria-current="page"{% endif %}>Sent</a>
       <a href="/followups"{% if path.startswith('/followups') %} aria-current="page"{% endif %}>Follow-ups{% if followups_ready %} <span class="count" aria-label="{{ followups_ready }} ready to send">{{ followups_ready }}</span>{% endif %}</a>
       <a href="/contacts"{% if path.startswith('/contacts') %} aria-current="page"{% endif %}>Contacts</a>
       <a href="/mailboxes"{% if path.startswith('/mailboxes') %} aria-current="page"{% endif %}>Mailboxes &amp; controls</a>

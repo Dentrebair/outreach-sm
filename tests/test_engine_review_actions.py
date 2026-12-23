@@ -328,3 +328,27 @@ def test_send_selected_needs_a_channel_and_a_company(db, policy, written):
     assert r.status_code == 400 and "tick the companies" in r.text.lower()
     r = client.post(f"/engine/campaigns/{cid}/send", data={"csrf": csrf, "companies": str(w.x.co)}, follow_redirects=False)
     assert r.status_code == 400 and "linkedin dm, email or both" in r.text.lower() and not w.rh.client.campaigns
+
+
+# ---------------------------------------------------------------- D-132: the Sent page
+def test_the_sent_page_switches_views_and_emails_the_linkedin_ones(db, policy, written, monkeypatch):
+    w = build(db, policy, written, approve=False)
+    client, html, csrf = page(w)
+    client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
+    assert li(db, w.x.oid)["state"] != "planned"
+    page_li = client.get("/sent").text
+    assert 'aria-label="Show sent"' in page_li and "LinkedIn DMs <b>1</b>" in page_li and "Emails <b>0</b>" in page_li
+    assert "Send emails to selected" in page_li and "No address yet" in page_li and 'name="drafts"' not in page_li
+    dr.set_recipient(db, w.x.rt.cfg, w.x.did, email=f"sara.haddad@{DOMAIN}", actor="test")
+    page_li = client.get("/sent?view=linkedin").text
+    assert "Select all not emailed (1)" in page_li and f'name="drafts" value="{w.x.did}"' in page_li
+    seen = page_li.split(f'name="seen_{w.x.did}" value="', 1)[1].split('"', 1)[0]
+    r = client.post("/dashboard/send-emails", follow_redirects=False,
+                    data={"csrf": csrf, "drafts": str(w.x.did), f"seen_{w.x.did}": seen, "next": "/sent?view=linkedin"})
+    assert r.status_code == 303 and r.headers["location"] == "/sent?view=linkedin"
+    assert dr.active_approval(db, w.x.did) is not None                       # approved: it goes as the wait setting says
+    r = client.post("/dashboard/send-emails", follow_redirects=False,
+                    data={"csrf": csrf, "drafts": str(w.x.did), f"seen_{w.x.did}": seen, "next": "//evil.example/x"})
+    assert r.headers["location"] == "/dashboard#not-emailed"                  # never sent off-site
+    page_em = client.get("/sent?view=email").text
+    assert 'href="/sent?view=email" aria-current="page"' in page_em and ("No emails sent yet" in page_em or "Follow-ups" in page_em)

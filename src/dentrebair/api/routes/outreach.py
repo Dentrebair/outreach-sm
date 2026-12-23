@@ -13,8 +13,19 @@ from dentrebair.api.web import Web
 
 def register(app: FastAPI, w: Web) -> None:
     # the shared helpers (api/web.py) under their usual names, so route bodies read as before the split
-    (runtime, is_https, operator, csrf, render, back, engine_cfg, uid, send_email) = (
-        w.runtime, w.is_https, w.operator, w.csrf, w.render, w.back, w.engine_cfg, w.uid, w.send_email)
+    (runtime, is_https, operator, csrf, render, back, engine_cfg, uid, send_email, safe_next) = (
+        w.runtime, w.is_https, w.operator, w.csrf, w.render, w.back, w.engine_cfg, w.uid, w.send_email, w.safe_next)
+
+    @app.get("/sent", response_class=HTMLResponse)
+    def sent_page(request: Request, view: str = "linkedin", user: str = Depends(operator)):
+        """D-132: what went, LinkedIn DMs and emails on one page with a switch; LinkedIn ones not emailed yet can be
+        ticked and emailed."""
+        from dentrebair.engine import dashboard as dash
+        from dentrebair.engine.sending import EngineSender
+        lists = dash.sent_lists(runtime().db, dry=EngineSender(runtime(), engine_cfg()).is_dry_run())
+        view = view if view in lists else "linkedin"
+        return render(request, "sent.html", view=view, lists=lists,
+                      to_email=sum(1 for p in lists["linkedin"] if p["sendable"]))
 
     @app.get("/contacts", response_class=HTMLResponse)
     def contacts(request: Request, q: str = "", moved: int = 0, kept: int = 0, user: str = Depends(operator)):
@@ -62,7 +73,8 @@ def register(app: FastAPI, w: Web) -> None:
                  "unconfirmed": "being confirmed in the Sent folder", "queued": "waiting for LinkedIn"}
         parts = [f"{n} {words[k]}" for k, n in done.items() if n] + \
             ([f"{len(refused)} not sent: " + ". ".join(refused)] if refused else [])
-        resp = back("/dashboard#not-emailed")
+        nxt = str(form.get("next") or "")
+        resp = back(nxt if nxt and safe_next(nxt) == nxt else "/dashboard#not-emailed")
         resp.set_cookie("flash", quote((". ".join(parts) + ".")[:500]), max_age=60, httponly=True, samesite="strict",
                         secure=is_https(request))
         return resp

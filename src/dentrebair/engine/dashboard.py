@@ -27,7 +27,7 @@ def since_for(period: str) -> datetime | None:
     return datetime.now(timezone.utc) - timedelta(days=days) if days else None
 
 
-def people(db: Database, *, dry: bool, since: datetime | None = None) -> list[dict]:
+def people(db: Database, *, dry: bool, since: datetime | None = None, li_states: tuple = LI_CONTACTED) -> list[dict]:
     """Everyone contacted by email or LinkedIn, with what they got and how they answered, best reply first."""
     rows = db.all(
         "SELECT d.id AS draft_id, d.opportunity_id, d.recipient, co.name AS company, ct.full_name, ct.role, "
@@ -42,7 +42,7 @@ def people(db: Database, *, dry: bool, since: datetime | None = None) -> list[di
         "LEFT JOIN engine_linkedin_outreach l ON l.opportunity_id=d.opportunity_id AND l.contact_id=d.contact_id "
         "WHERE EXISTS (SELECT 1 FROM outbox o WHERE o.engine_draft_id=d.id AND o.dry_run=%(dry)s AND o.status = ANY(%(done)s)) "
         "   OR (NOT %(dry)s AND l.state = ANY(%(li)s))",
-        {"dry": dry, "done": list(SENT), "li": list(LI_CONTACTED)})
+        {"dry": dry, "done": list(SENT), "li": list(li_states)})
     events = db.all(
         "SELECT o.engine_draft_id AS draft_id, e.kind, e.classification, e.details, COALESCE(e.received_at, e.created_at) AS at "
         "FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE o.engine_draft_id IS NOT NULL AND o.dry_run=%s "
@@ -147,3 +147,29 @@ def unsent(db: Database) -> list[dict]:
             why = "Fails a check: " + "; ".join(r["problems"] or [])[:120]
         out.append({**r, "sendable": why is None, "why": why})
     return out
+
+
+LI_LABEL = {"inviting": "Request going", "invited": "Request sent", "accepted": "Accepted", "messaged": "Messaged", "replied": "Replied",
+            "emailing": "No answer", "emailed": "No answer", "no_address": "No answer", "withdrawn": "Stopped"}
+
+
+def sent_lists(db: Database, *, dry: bool) -> dict[str, list[dict]]:
+    """D-132: the Sent page. `linkedin`: everyone sent a LinkedIn request, with where their email stands; one whose email
+    has not gone and can go is `sendable` (its content hash is what the page's Send approves). `email`: everyone emailed.
+    Newest first."""
+    li_sent = LI_CONTACTED + ("inviting",)                # the request is on its way to ReachHunt
+    ppl = people(db, dry=dry, li_states=li_sent)
+    waiting = {str(u["draft_id"]): u for u in unsent(db)}
+    old = datetime.min.replace(tzinfo=timezone.utc)
+    linkedin = []
+    for p in ppl:
+        if p["li_state"] not in li_sent:
+            continue
+        u = waiting.get(str(p["draft_id"]))
+        email_why = None if p["emailed_at"] else (u["why"] if u else "No email to send (rejected or not drafted)")
+        linkedin.append({**p, "li_label": LI_LABEL.get(p["li_state"], ""), "sendable": bool(u and u["sendable"]) and not p["emailed_at"],
+                         "content_hash": u["content_hash"] if u else None, "email_why": email_why})
+    linkedin.sort(key=lambda p: p["invited_at"] or old, reverse=True)
+    email = sorted((p for p in ppl if p["emailed_at"]), key=lambda p: p["emailed_at"], reverse=True)
+    return {"linkedin": linkedin, "email": email}
+

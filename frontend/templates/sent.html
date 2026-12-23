@@ -1,0 +1,34 @@
+{% extends "base.html" %}{% from "_ui.html" import icon %}{% block title %}Sent{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Sent</h1><p class="page-sub">What went out, on LinkedIn and by email.</p></div></header>
+<nav class="seg" aria-label="Show sent">
+  <a href="/sent?view=linkedin"{% if view == 'linkedin' %} aria-current="page"{% endif %}>{{ icon('linkedin') }} LinkedIn DMs <b>{{ lists.linkedin|length }}</b></a>
+  <a href="/sent?view=email"{% if view == 'email' %} aria-current="page"{% endif %}>{{ icon('mail') }} Emails <b>{{ lists.email|length }}</b></a>
+</nav>
+{% if view == 'linkedin' %}
+{% if lists.linkedin %}<form method="post" action="/dashboard/send-emails"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="/sent?view=linkedin">
+<div class="run-bar">{% if to_email %}<label class="check"><input type="checkbox" data-select-all="drafts"> Select all not emailed ({{ to_email }})</label>{% endif %}
+  <button type="submit"{% if not to_email %} disabled aria-describedby="sent-none"{% endif %} data-confirm="Send the email to everyone ticked now, exactly as drafted?">{{ icon('send') }} Send emails to selected</button>
+  {% if not to_email %}<span class="muted" id="sent-none">Everyone here was emailed, or their email can't go yet (see the Email column)</span>{% endif %}</div>
+<div class="table-scroll dash-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Company</th><th>Person</th><th>LinkedIn</th><th>Email</th></tr></thead><tbody>
+{% for p in lists.linkedin %}<tr>
+  <td>{% if p.sendable %}<input type="checkbox" name="drafts" value="{{ p.draft_id }}" aria-label="Email {{ (p.company or '').split('|')[0] }}"><input type="hidden" name="seen_{{ p.draft_id }}" value="{{ p.content_hash }}">{% endif %}</td>
+  <td><a href="/engine/opportunities/{{ p.opportunity_id }}">{{ (p.company or '').split('|')[0] }}</a></td>
+  <td>{{ p.full_name or '' }}{% if p.role %}<span class="sub">{{ p.role }}</span>{% endif %}</td>
+  <td class="nowrap">{{ p.li_label }}{% if p.invited_at %}<span class="sub">{{ p.invited_at|when }}</span>{% endif %}</td>
+  <td>{% if p.emailed_at %}Sent<span class="sub">{{ p.emailed_at|when }}</span>{% elif p.sendable %}Not sent<span class="sub">{{ p.recipient }}</span>{% else %}<span class="muted">Not sent</span><span class="sub">{{ p.email_why }}</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div></form>
+{% else %}<p class="empty">No LinkedIn requests sent yet.</p>{% endif %}
+{% else %}
+{% if lists.email %}<div class="table-scroll dash-table"><table><thead><tr><th>Company</th><th>Person</th><th>To</th><th>Sent</th><th class="num">Follow-ups</th><th>Reply</th></tr></thead><tbody>
+{% for p in lists.email %}<tr>
+  <td><a href="/engine/opportunities/{{ p.opportunity_id }}">{{ (p.company or '').split('|')[0] }}</a></td>
+  <td>{{ p.full_name or '' }}{% if p.role %}<span class="sub">{{ p.role }}</span>{% endif %}</td>
+  <td>{{ p.recipient or '' }}</td>
+  <td class="nowrap">{{ p.emailed_at|when }}</td>
+  <td class="num">{{ p.followups }}</td>
+  <td>{% if p.reply %}{{ p.reply_label }}{% else %}<span class="muted">None yet</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="empty">No emails sent yet.</p>{% endif %}
+{% endif %}
+{% endblock %}

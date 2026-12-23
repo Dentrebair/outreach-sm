@@ -707,6 +707,11 @@ details.how > ul { margin-top: var(--space-xs); }
 .stage-filter a b { font-weight: 600; }
 .stage-filter a[aria-current="page"] { background: var(--color-ink); color: var(--color-paper); border-color: var(--color-ink); }
 .stage-filter a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.seg { display: inline-flex; gap: var(--space-3xs); padding: var(--space-3xs); margin-block: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: 999px; background: var(--color-paper-2); }
+.seg a { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: var(--control-h); padding-inline: var(--space-md); border-radius: 999px; color: var(--color-ink); text-decoration: none; }
+.seg a b { font-weight: 600; }
+.seg a[aria-current="page"] { background: var(--color-ink); color: var(--color-paper); }
+.seg a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .search { display: flex; gap: var(--space-xs); align-items: center; }
 .search input { min-width: 16rem; }
 
