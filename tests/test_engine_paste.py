@@ -131,7 +131,8 @@ def test_paste_check_and_start_through_the_pages(db, policy):
     people = db.all("SELECT full_name, anchor, profile_url, phone FROM engine_contacts WHERE company_id=%s ORDER BY full_name",
                     (co["id"],))
     assert [(p["full_name"], p["anchor"]) for p in people] == [("Lina Fixture", "operator_upload"), ("Omar Fixture", "operator_upload")]
-    note = db.one("SELECT challenge, challenge_date FROM engine_company_notes WHERE campaign_id=%s", (cid,))
+    note = db.one("SELECT challenge, challenge_date FROM engine_company_notes WHERE campaign_id=%s AND company_id=%s",
+                  (cid, co["id"]))                                                   # Alpha's, not Beta's (no challenge)
     assert note["challenge"].startswith("Quotes take three days") and str(note["challenge_date"]) == "2026-11-20"
     assert client.get(f"/engine/paste/{cid}", follow_redirects=False).status_code == 303    # started: back to the board
 

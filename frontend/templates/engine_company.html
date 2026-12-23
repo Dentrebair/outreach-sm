@@ -11,7 +11,7 @@
 
 {% include "_worker.html" %}
 <div class="company-grid">
-<section aria-labelledby="pipe-head"{% if not s.finished %} data-refresh="30"{% endif %}><h2 id="pipe-head">Pipeline</h2>
+<section aria-labelledby="pipe-head" id="live-pipe"{% if not s.finished %} data-live="30"{% endif %}><h2 id="pipe-head">Pipeline</h2>
 <p class="note">{{ s.done_steps }} of {{ s.steps|length }} steps done. Each step starts by itself when the one before it finishes.</p>
 <progress max="{{ s.steps|length }}" value="{{ s.done_steps }}" aria-label="Steps done">{{ s.done_steps }} of {{ s.steps|length }}</progress>
 <ol class="pipeline">{% for st in s.steps %}

@@ -710,9 +710,14 @@ class Batches:
         return self.total - self.released
 
 
+# D-138: a company moved to Contacts has left the list, so batches neither count it nor let it in again
+ON_BOARD = ("NOT EXISTS (SELECT 1 FROM engine_campaign_companies cc WHERE cc.campaign_id=n.campaign_id "
+            "AND cc.company_id=n.company_id AND cc.moved_at IS NOT NULL)")
+
+
 def batches(db: Database, cfg: EngineConfig, campaign_id: str) -> Batches | None:
-    row = db.one("SELECT count(*) AS total, count(released_at) AS released FROM engine_company_notes WHERE campaign_id=%s",
-                 (campaign_id,))
+    row = db.one("SELECT count(*) AS total, count(released_at) AS released FROM engine_company_notes n "
+                 f"WHERE campaign_id=%s AND {ON_BOARD}", (campaign_id,))
     if not row or not row["total"]:
         return None
     return Batches(cfg.budgets.upload_batch_size, row["total"], row["released"],
@@ -724,7 +729,8 @@ def batch_ready(db: Database, campaign_id: str) -> bool:
     them."""
     from dentrebair.engine.board import statuses
     let_in = [str(r["company_id"]) for r in db.all(
-        "SELECT company_id FROM engine_company_notes WHERE campaign_id=%s AND released_at IS NOT NULL", (campaign_id,))]
+        f"SELECT company_id FROM engine_company_notes n WHERE campaign_id=%s AND released_at IS NOT NULL AND {ON_BOARD}",
+        (campaign_id,))]
     return not let_in or all(st.finished for st in statuses(db, campaign_id, company_ids=let_in))
 
 
@@ -737,7 +743,8 @@ def release_next(db: Database, cfg: EngineConfig, campaign_id: str, actor: str =
     if camp is None or camp["status"] != "running":
         return []
     nxt = [str(r["company_id"]) for r in db.all(
-        "SELECT company_id FROM engine_company_notes WHERE campaign_id=%s AND released_at IS NULL ORDER BY position LIMIT %s",
+        f"SELECT company_id FROM engine_company_notes n WHERE campaign_id=%s AND released_at IS NULL AND {ON_BOARD} "
+        "ORDER BY position LIMIT %s",
         (campaign_id, cfg.budgets.upload_batch_size))]
     if not nxt or not batch_ready(db, campaign_id):
         return []
@@ -772,57 +779,37 @@ def release_companies(db: Database, campaign_id: str, company_ids: list[str], ac
 # ---------------------------------------------------------------- deleting a list (D-073)
 
 
-# A company's rows that belong to one list, deleted in this order: the opportunities first (their drafts,
-# contacts and LinkedIn steps go with them), then the tasks other rows point at, then the rest.
-LIST_ROWS = ("engine_opportunities", "engine_drafts", "engine_research_tasks", "engine_opportunity_selections",
-             "engine_solutions", "engine_verifications", "engine_company_research", "engine_company_assessments",
-             "engine_playbook_runs", "engine_pain_points", "engine_sheet_drafts", "engine_company_notes", "engine_campaign_companies")
-
-
-def delete_companies(db: Database, campaign_id: str, company_ids: list[str] | None, actor: str) -> dict[str, Any]:
-    """D-090: remove companies from a list (D-092: any list, not only an uploaded one), whatever stage they reached. `None` (or every company
-    of the list) removes the list too, so the sheet can be uploaded again. A company in no other list is deleted with
-    its contacts; one also in another list loses only this list's work. Each email that really went out is kept,
-    detached from its draft, so replies and opt-outs are still matched; spending rows stay, unlinked, so totals are
-    unchanged; the suppression list is untouched; the audit log keeps the deletion."""
+def move_to_contacts(db: Database, campaign_id: str, company_ids: list[str] | None, actor: str) -> dict[str, Any]:
+    """D-138 (operator, 2026-12-23): Delete on Ranked opportunities moves companies to Contacts instead of erasing them,
+    labelled by what went out. `None`: the whole list; once every company has moved the list leaves Ranked
+    opportunities, so the sheet can be uploaded again. Work that had not started outreach stops: queued research and
+    drafting tasks are cancelled, a LinkedIn request not yet sent is withdrawn, an open Send selected email is closed.
+    What already went carries on (follow-ups, replies, LinkedIn steps after the request), as with D-114's move."""
+    from dentrebair.engine.tasks import AFTER_SEND_KINDS
     with db.tx() as c:
-        camp = c.execute("SELECT id, name, config FROM engine_research_campaigns WHERE id=%s FOR UPDATE", (campaign_id,)).fetchone()
-        if camp is None:
+        if c.execute("SELECT 1 FROM engine_research_campaigns WHERE id=%s", (campaign_id,)).fetchone() is None:
             raise UploadError("that list no longer exists")
         listed = [str(r["company_id"]) for r in c.execute(
-            "SELECT company_id FROM engine_campaign_companies WHERE campaign_id=%s UNION "
-            "SELECT company_id FROM engine_research_tasks WHERE campaign_id=%s AND company_id IS NOT NULL",
-            (campaign_id, campaign_id)).fetchall()]
+            "SELECT company_id FROM engine_campaign_companies WHERE campaign_id=%s AND moved_at IS NULL", (campaign_id,)).fetchall()]
         ids = listed if company_ids is None else [i for i in listed if i in set(map(str, company_ids))]
-        if company_ids is not None and not ids:
-            raise UploadError("none of those companies is in this list")
-        whole = set(ids) == set(listed)
-        only = [str(r["company_id"]) for r in c.execute(
-            "SELECT company_id FROM engine_campaign_companies cc WHERE campaign_id=%s AND company_id = ANY(%s::uuid[]) "
-            "AND NOT EXISTS (SELECT 1 FROM engine_campaign_companies o WHERE o.company_id=cc.company_id "
-            "AND o.campaign_id<>cc.campaign_id)", (campaign_id, ids)).fetchall()]
-        drafts = "SELECT id FROM engine_drafts WHERE campaign_id=%s AND company_id = ANY(%s::uuid[])"
-        sent = c.execute(f"UPDATE outbox SET engine_draft_id=NULL WHERE NOT dry_run AND engine_draft_id IN ({drafts})",
-                         (campaign_id, ids)).rowcount
-        c.execute(f"DELETE FROM outbox WHERE dry_run AND engine_draft_id IN ({drafts})", (campaign_id, ids))
-        c.execute("UPDATE budget_ledger SET engine_campaign_id=NULL, engine_task_id=NULL, engine_company_id=NULL "
-                  "WHERE engine_company_id = ANY(%s::uuid[]) OR (engine_campaign_id=%s AND (%s OR engine_company_id = "
-                  "ANY(%s::uuid[]))) OR engine_task_id IN (SELECT id FROM engine_research_tasks WHERE campaign_id=%s "
-                  "AND company_id = ANY(%s::uuid[]))", (only, campaign_id, whole, ids, campaign_id, ids))
-        for table in LIST_ROWS:
-            c.execute(f"DELETE FROM {table} WHERE campaign_id=%s AND company_id = ANY(%s::uuid[])", (campaign_id, ids))
-        c.execute("DELETE FROM engine_companies WHERE id = ANY(%s::uuid[])", (only,))
-        if whole:
-            c.execute("DELETE FROM engine_research_campaigns WHERE id=%s", (campaign_id,))
-        audit(c, actor, "engine:list_deleted" if whole else "engine:companies_deleted", "engine_research_campaign",
-              campaign_id, {"name": camp["name"], "companies": len(ids), "companies_removed": len(only),
-                            "sent_emails_kept": sent})
-    return {"companies": len(ids), "companies_removed": len(only), "list_deleted": whole, "sent_emails_kept": sent}
-
-
-def delete_list(db: Database, campaign_id: str, actor: str) -> dict[str, Any]:
-    """D-073, D-090: remove an uploaded list and all its companies, whatever stage they reached."""
-    return delete_companies(db, campaign_id, None, actor)
+        if not ids:
+            raise UploadError("none of those companies is on Ranked opportunities any more")
+        c.execute("UPDATE engine_campaign_companies SET moved_at=now(), moved_by=%s WHERE campaign_id=%s "
+                  "AND company_id = ANY(%s::uuid[]) AND moved_at IS NULL", (actor, campaign_id, ids))
+        tasks = c.execute("UPDATE engine_research_tasks SET status='cancelled', termination_reason='cancelled_by_operator', "
+                          "finished_at=now(), updated_at=now() WHERE campaign_id=%s AND company_id = ANY(%s::uuid[]) "
+                          "AND status='queued' AND kind <> ALL(%s)", (campaign_id, ids, list(AFTER_SEND_KINDS))).rowcount
+        opps = "SELECT id FROM engine_opportunities WHERE campaign_id=%s AND company_id = ANY(%s::uuid[])"
+        withdrawn = c.execute(f"UPDATE engine_linkedin_outreach SET state='withdrawn', waiting_for='Moved to Contacts before "
+                              f"the request went, so it was not sent', updated_at=now() WHERE state='planned' "
+                              f"AND opportunity_id IN ({opps})", (campaign_id, ids)).rowcount
+        c.execute(f"UPDATE engine_send_batch_items SET outcome='refused', detail='moved to Contacts before it went', "
+                  f"updated_at=now() WHERE outcome IS NULL AND opportunity_id IN ({opps})", (campaign_id, ids))
+        left = c.execute("SELECT count(*) AS n FROM engine_campaign_companies WHERE campaign_id=%s AND moved_at IS NULL",
+                         (campaign_id,)).fetchone()["n"]
+        audit(c, actor, "engine:companies_moved", "engine_research_campaign", campaign_id,
+              {"companies": len(ids), "tasks_cancelled": tasks, "linkedin_withdrawn": withdrawn, "whole_list": left == 0})
+    return {"companies": len(ids), "list_done": left == 0}
 
 
 def released(db: Database, campaign_id: str, company_id: str) -> bool:

@@ -111,7 +111,9 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
     home = client.get(f"/engine?campaign={cid}")
     assert "Worker not running</b>. Nothing moves" in home.text
     assert "<b>0</b> of 3 done" in home.text and '<progress max="3" value="0"' in home.text
-    assert "For you" in home.text and "Waiting for the worker" in home.text and 'data-refresh="30"' in home.text
+    assert "For you" in home.text and "Waiting for the worker" in home.text
+    assert 'id="live-status" data-live=' in home.text and 'id="live-board" data-live=' in home.text   # D-138: in place
+    assert "data-refresh" not in home.text
     beat(db, 0)
     db.run("UPDATE engine_research_tasks SET status='completed', termination_reason='completed', finished_at=now(), "
            "started_at=now() WHERE campaign_id=%s", (cid,))
@@ -241,7 +243,8 @@ def test_todays_limits_show_what_is_left_and_say_when_one_is_reached(db, policy,
     client = TestClient(create_app(make_rt(db, s, policy)))
     page = client.get(f"/engine?campaign={cid}").text
     assert "Today's limits" in page and "LinkedIn connection requests" in page and "Email lookups on ReachHunt" not in page
-    assert "<b>30</b> of 30 left today" in page and "LinkedIn DM limit reached" not in page
+    assert "<b>30</b> of 30 left" in page and "LinkedIn DM limit reached" not in page
+    assert page.count('class="limit-since">since <time datetime="') == 3                  # D-138: when each day began
 
     db.run("INSERT INTO mailboxes(key, address, status, daily_limit) VALUES ('fx','fx@fixture.example','ACTIVE',3)")
     box = db.one("SELECT id FROM mailboxes WHERE key='fx'")["id"]

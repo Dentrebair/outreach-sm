@@ -1,33 +1,28 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Dashboard{% endblock %}
 {% block content %}
-<header class="page-head" data-refresh="120"><div><h1>Dashboard</h1>
-<p class="page-sub">{% if dry %}Live sending is off: dry runs shown.{% else %}Everyone you contacted, best reply first.{% endif %} Updates every 2 minutes.</p></div>
-<nav class="dash-periods" aria-label="Period">{% for k, name in [('7', '7 days'), ('30', '30 days'), ('all', 'All')] %}<a href="/dashboard?period={{ k }}"{% if period == k %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
+<header class="page-head"><div><h1>Dashboard</h1>
+<p class="page-sub">{% if dry %}Live sending is off: dry runs shown. {% endif %}Showing {{ {'7': 'the last 7 days', '30': 'the last 30 days', 'all': 'everything sent so far'}[period] }}. Updates by itself.</p></div>
+<nav class="dash-periods" aria-label="Period">{% for k, name in [('all', 'All'), ('30', '30 days'), ('7', '7 days')] %}<a href="/dashboard?period={{ k }}"{% if period == k %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
 </header>
-<div class="tiles">
-  <div class="tile"><span class="tile-label">{{ icon('mail') }}Emails sent</span><span class="tile-value">{{ t.emails }}</span></div>
-  <div class="tile"><span class="tile-label">{{ icon('send') }}Follow-ups sent</span><span class="tile-value">{{ t.followups }}</span></div>
-  <div class="tile"><span class="tile-label">{{ icon('linkedin') }}LinkedIn requests</span><span class="tile-value">{{ t.li_requests }}<span class="muted"> / {{ t.li_accepted }} accepted</span></span></div>
-  <div class="tile"><span class="tile-label">{{ icon('person') }}Replies</span><span class="tile-value">{{ t.replies }}<span class="muted"> / {{ t.reply_rate }}%</span></span></div>
-  <div class="tile"><span class="tile-label">{{ icon('approve') }}Interested</span><span class="tile-value">{{ t.interested }}<span class="muted"> / {{ t.meetings }} meeting{{ '' if t.meetings == 1 else 's' }}</span></span></div>
-  <div class="tile"><span class="tile-label">{{ icon('stop') }}Bounced / opted out</span><span class="tile-value">{{ t.bounces }}<span class="muted"> / {{ t.opt_outs }}</span></span></div>
-</div>
+<div id="live-dash" data-live="120">
+<p class="dash-line">{{ icon('linkedin') }}<span><b>{{ t.li_requests }}</b> LinkedIn requests, {{ t.li_accepted }} accepted</span>
+{{ icon('approve') }}<span><b>{{ t.interested }}</b> interested, {{ t.meetings }} meeting{{ '' if t.meetings == 1 else 's' }}</span></p>
 {% if boxes %}<section aria-labelledby="boxes-head" class="dash-boxes"><h2 id="boxes-head">By mailbox</h2>
 <div class="table-scroll dash-table"><table><thead><tr><th>Mailbox</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">Replies</th><th class="num">Reply rate</th><th class="num">Bounced</th><th class="num">Opted out</th></tr></thead><tbody>
 {% for b in boxes %}<tr><td><span class="box-addr">{{ icon('mail') }}{{ b.address }}</span>{% if b.status != 'ACTIVE' %}<span class="sub">{{ b.status|lower|first_upper }}</span>{% endif %}{% if b.by_hand %}<span class="sub">{{ b.by_hand }} sent by you</span>{% endif %}</td>
 <td class="num">{{ b.emails }}</td><td class="num">{{ b.followups }}</td><td class="num">{{ b.replies }}</td><td class="num">{{ b.reply_rate }}%</td><td class="num">{{ b.bounces }}</td><td class="num">{{ b.opt_outs }}</td></tr>{% endfor %}
-</tbody></table></div></section>{% endif %}
+</tbody>{% if boxes|length > 1 %}{% set e = boxes|sum(attribute='emails') %}{% set r = boxes|sum(attribute='replies') %}<tfoot><tr><th scope="row">Total</th><td class="num">{{ e }}</td><td class="num">{{ boxes|sum(attribute='followups') }}</td><td class="num">{{ r }}</td><td class="num">{{ (100 * r / e)|round|int if e else 0 }}%</td><td class="num">{{ boxes|sum(attribute='bounces') }}</td><td class="num">{{ boxes|sum(attribute='opt_outs') }}</td></tr></tfoot>{% endif %}</table></div></section>{% endif %}
 <h2 class="dash-people-head">Everyone contacted</h2>
-<div class="table-scroll dash-table"><table><thead><tr><th>Reply</th><th>Company</th><th>Person</th><th>Email</th><th>Follow-ups</th><th>LinkedIn</th><th>Last</th></tr></thead><tbody>
+<div class="table-scroll dash-table"><table><thead><tr><th>Reply</th><th>Company</th><th>Person</th><th>Email</th><th class="num">Follow-ups</th><th>LinkedIn</th><th>Last</th></tr></thead><tbody>
 {% for p in people %}<tr>
   <td>{{ stage(p.tone, p.reply_label, p.summary) }}{% if p.summary %}<span class="sub">{{ p.summary|truncate(90) }}</span>{% endif %}</td>
-  <td><a href="/engine/opportunities/{{ p.opportunity_id }}">{{ (p.company or '').split('|')[0] }}</a></td>
-  <td>{{ p.full_name or '' }}{% if p.role %}<span class="sub">{{ p.role }}</span>{% endif %}</td>
-  <td class="nowrap">{{ (p.emailed_at|when) if p.emailed_at else '' }}</td>
-  <td>{{ p.followups or '' }}</td>
-  <td class="nowrap">{{ li_label.get(p.li_state, '') }}</td>
-  <td class="nowrap">{{ ((p.replied_at or p.last_email_at or p.first_at)|when) if (p.replied_at or p.last_email_at or p.first_at) else '' }}</td>
-</tr>{% else %}<tr><td colspan="7" class="empty">Nobody contacted in this period.</td></tr>{% endfor %}</tbody></table></div>
+  <td>{% if p.opportunity_id %}<a href="/engine/opportunities/{{ p.opportunity_id }}">{{ (p.company or '').split('|')[0] }}</a>{% else %}{{ (p.company or '').split('|')[0] }}<span class="sub">{{ p.source }}</span>{% endif %}</td>
+  <td>{% if p.full_name %}{{ p.full_name }}{% if p.role %}<span class="sub">{{ p.role }}</span>{% endif %}{% else %}<span class="muted">Not recorded</span>{% endif %}</td>
+  <td>{% if p.emailed_at %}{{ p.recipient or 'Address not recorded' }}<span class="sub">{{ p.emailed_at|when }}</span>{% else %}<span class="muted">Not emailed</span>{% endif %}</td>
+  <td class="num">{{ p.followups or 0 }}</td>
+  <td class="nowrap">{{ 'Not used' if p.source else li_label.get(p.li_state, 'Not sent') }}</td>
+  <td class="nowrap">{{ (p.replied_at or p.last_email_at or p.first_at)|when }}</td>
+</tr>{% endfor %}</tbody></table></div>
 <section class="dash-unsent" id="not-emailed" aria-labelledby="not-emailed-h">
 <h2 id="not-emailed-h">Not emailed yet <span class="muted">{{ unsent|length }}</span></h2>
 {% if unsent %}<form method="post" action="/dashboard/send-emails">
@@ -41,8 +36,9 @@
   <td>{{ u.full_name or '' }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td>
   <td>{% if u.recipient %}{{ u.recipient }}{% else %}<span class="muted">No address yet</span>{% endif %}{% if u.why and u.recipient %}<span class="sub warn-text">{{ u.why }}</span>{% endif %}</td>
   <td>{{ (u.subject or '')|truncate(60) }}</td>
-  <td class="nowrap">{{ li_label.get(u.li_state, 'Not started' if u.li_state == 'planned' else '') }}</td>
+  <td class="nowrap">{{ li_label.get(u.li_state, 'Not sent') }}</td>
 </tr>{% endfor %}</tbody></table></div>
 </form>{% else %}<p class="empty">Every drafted email has gone.</p>{% endif %}
 </section>
+</div>
 {% endblock %}

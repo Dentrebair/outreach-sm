@@ -110,29 +110,55 @@ def test_the_last_step_says_send_until_something_went(u):
     assert s.steps[-1].name == "Send" and s.steps[-1].status != "done" and not s.movable
 
 
-def test_finished_companies_move_to_contacts_and_the_list_closes(db, policy, drafted):
+def test_deleting_a_sent_company_moves_it_to_contacts_labelled_sent(db, policy, drafted):
+    """D-138 (was D-114's Move to contacts): a sent company leaves Ranked opportunities for the Sent page; Delete moves
+    it to Contacts, labelled by what went, and deleting the list's last company ends the list."""
+    from dentrebair.engine.contacts_book import moved
     w = build(db, policy, drafted)
     assert send(w).status == "SENT"
     [s] = board.statuses(db, w.x.cid)
-    assert s.steps[-1].name == "Sent" and s.bucket == "sent" and s.movable
+    assert s.steps[-1].name == "Sent" and s.bucket == "sent"
     db.run("UPDATE engine_research_campaigns SET config = config || '{\"upload\": true}'::jsonb WHERE id=%s", (w.x.cid,))   # shown as a list
     client = TestClient(create_app(w.rt))
     page = client.get(f"/engine?campaign={w.x.cid}").text
-    assert "Move to contacts" in page and "Select done" in page and 'data-done="1"' in page and "Sent <b>1</b>" in page
-    assert "None at this stage." in client.get(f"/engine?campaign={w.x.cid}&stage=waiting").text
+    assert "Move to contacts" not in page and "1 already sent are on the" in page and 'href="/sent"' in page
+    assert f'value="{w.x.co}" aria-label="Select' not in page                          # not a row here any more
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    r = client.post(f"/engine/campaigns/{w.x.cid}/companies/move", data={"csrf": csrf, "companies": str(w.x.co)}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"].startswith("/contacts?moved=1")
+    r = client.post(f"/engine/campaigns/{w.x.cid}/companies/delete", data={"csrf": csrf, "companies": str(w.x.co)},
+                    follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/contacts?moved=1"
     assert board.statuses(db, w.x.cid) == [] and len(board.statuses(db, w.x.cid, str(w.x.co))) == 1   # gone from the list, still found by id
+    [row] = moved(db, dry=False)
+    assert (row["outcome"], row["outcome_tone"]) == ("Sent", "done")
     contacts = client.get(r.headers["location"]).text
-    assert "Moved 1." in contacts and RECIPIENT in contacts and f"/engine/opportunities/{w.x.oid}" in contacts
+    assert "Moved 1 here." in contacts and RECIPIENT in contacts and f"/engine/opportunities/{w.x.oid}" in contacts
     assert "No match." in client.get("/contacts?q=nobody-matches-this").text
 
 
-def test_an_unfinished_company_is_not_moved(u):
+def test_deleting_an_unfinished_company_moves_it_as_not_sent_and_stops_its_work(u):
+    """D-138 (was: an unfinished company could not be moved): it moves too, labelled Not sent; its queued work is
+    cancelled and a LinkedIn request not yet sent is withdrawn, so nothing goes out from Contacts by itself."""
+    from dentrebair.engine.contacts_book import moved
     u.db.run("UPDATE engine_research_campaigns SET config = config || '{\"upload\": true}'::jsonb WHERE id=%s", (u.x.cid,))
+    u.db.run("INSERT INTO engine_research_tasks(campaign_id, company_id, stage, kind, status, objective, idempotency_key) "
+             "VALUES (%s,%s,'buyer','buyer','queued','fixture','fixture-d138')",
+             (u.x.cid, u.x.co))
     client = TestClient(create_app(u.rt))
     page = client.get(f"/engine?campaign={u.x.cid}").text
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    r = client.post(f"/engine/campaigns/{u.x.cid}/companies/move", data={"csrf": csrf, "companies": str(u.x.co)}, follow_redirects=False)
-    assert "moved=0&kept=1" in r.headers["location"] and len(board.statuses(u.db, u.x.cid)) == 1
+    r = client.post(f"/engine/campaigns/{u.x.cid}/companies/delete", data={"csrf": csrf, "only": str(u.x.co)},
+                    follow_redirects=False)
+    assert r.headers["location"] == "/contacts?moved=1" and board.statuses(u.db, u.x.cid) == []
+    [row] = moved(u.db, dry=True)
+    assert (row["outcome"], row["outcome_tone"]) == ("Not sent", "todo")
+    assert u.db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE campaign_id=%s AND company_id=%s AND status='queued'",
+                    (u.x.cid, u.x.co))["n"] == 0
+    assert u.db.one("SELECT count(*) AS n FROM engine_linkedin_outreach WHERE opportunity_id=%s AND state='planned'",
+                    (u.x.oid,))["n"] == 0
+    assert u.db.one("SELECT details FROM audit_log WHERE action='engine:companies_moved' ORDER BY id DESC LIMIT 1")["details"][
+        "whole_list"] is True
+    with pytest.raises(Exception, match="none of those companies"):                    # moved once only
+        from dentrebair.engine.uploads import move_to_contacts
+        move_to_contacts(u.db, u.x.cid, [str(u.x.co)], "test")
+
+

@@ -10,6 +10,8 @@ import datetime as dt
 import re
 from types import SimpleNamespace
 
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -377,18 +379,17 @@ def test_sent_elsewhere_is_refused_while_a_send_from_here_is_in_flight(w):
         mark_sent_elsewhere(w.db, w.x.rt.cfg, w.x.did, actor="operator")
 
 
-def test_a_list_is_deleted_even_after_a_send_and_the_sent_email_keeps_its_record(w):
-    """D-090 (was: refused once anyone was contacted): every company goes; the email that went out stays, detached."""
+def test_deleting_a_list_after_a_send_keeps_the_email_and_its_draft(w):
+    """D-138 (was D-090's erase, which detached the sent email): the company moves to Contacts and nothing is erased,
+    so the sent email stays tied to its draft and replies and follow-ups still match it."""
     from dentrebair.engine import uploads
     w.db.run("UPDATE engine_research_campaigns SET config = config || '{\"upload\": true}'::jsonb WHERE id=%s", (w.x.cid,))
     mb = w.db.one("SELECT id FROM mailboxes WHERE key='deepak'")["id"]
     w.db.run("INSERT INTO outbox(engine_draft_id, idempotency_key, content_hash, mailbox_id, recipient, dry_run, counter_day, status, payload) "
              "VALUES (%s,'k1','h',%s,%s,false,current_date,'ACCEPTED','{}')", (w.x.did, mb, RECIPIENT))
-    done = uploads.delete_list(w.db, w.x.cid, "operator")
-    assert (done["list_deleted"], done["sent_emails_kept"]) == (True, 1)
-    assert w.db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (w.x.cid,))["n"] == 0
+    assert uploads.move_to_contacts(w.db, w.x.cid, None, "operator") == {"companies": 1, "list_done": True}
     assert w.db.one("SELECT engine_draft_id, recipient FROM outbox WHERE idempotency_key='k1'") == \
-        {"engine_draft_id": None, "recipient": RECIPIENT}
+        {"engine_draft_id": uuid.UUID(str(w.x.did)), "recipient": RECIPIENT}
 
 
 # ================================================================ replies, bounces, opt-outs and outcomes (FR-13)

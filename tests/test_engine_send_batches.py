@@ -24,8 +24,10 @@ pytestmark = pytest.mark.critical
 
 
 def email_only(db, w):
-    """Sara off the LinkedIn route: her email does not wait for LinkedIn."""
-    db.run("UPDATE engine_linkedin_outreach SET route='email', state='emailing' WHERE opportunity_id=%s", (w.x.oid,))
+    """Sara off the LinkedIn route (as linkedin.py leaves someone not active there): her email does not wait for LinkedIn.
+    D-138: was state 'emailing', which only follows a LinkedIn request, so the board now counts it as sent and the
+    company leaves Ranked opportunities."""
+    db.run("UPDATE engine_linkedin_outreach SET route='email', state='email_only' WHERE opportunity_id=%s", (w.x.oid,))
 
 
 def click(w, channels, *, monkeypatch, seen=None):
@@ -71,12 +73,13 @@ def test_send_selected_finds_the_missing_address_then_sends_the_email(db, policy
     assert dr.active_approval(db, w.x.did) is not None and draft_of(db, w.x.oid)["recipient_bound"] is False
     p = sb.progress(db, cid)
     assert (p["total"], p["sent"], p["counts"]["finding"], p["finished"]) == (1, 0, 1, False)
-    assert (p["phase"], p["done"], p["of"], p["headline"]) == ("enriching", 0, 1, "Enriching emails: 0 of 1 checked")
+    assert (p["phase"], p["done"], p["of"], p["headline"]) == ("sending", 0, 1, "Sending: 0 of 1 sent")   # D-137
     html = client.get(f"/engine?campaign={cid}").text
-    assert 'aria-label="Enriching emails: 0 of 1 checked"' in html and ">Enriching<" in html and "data-busy" in html
+    assert 'aria-label="Sending: 0 of 1 sent"' in html and ">Finding address<" in html
+    assert 'id="live-send" data-live="10"' in html and "<details class=\"send-each\">" in html    # D-138: updates in place, closed
 
     lookup, calls = finds(w, f"sara.haddad@{DOMAIN}")
-    first = sb.run(db, sender_of(w), lookup, fullenrich_on=False)       # enriched, and every address is checked: sent
+    first = sb.run(db, sender_of(w), lookup, fullenrich_on=False)       # found: sent on the same pass
     assert calls and first["looking"] == 1 and first["sent"] == 1
     assert draft_of(db, w.x.oid)["recipient"] == f"sara.haddad@{DOMAIN}"
     second = sb.run(db, sender_of(w), lookup, fullenrich_on=False)
@@ -158,8 +161,8 @@ def test_a_draft_changed_after_the_page_loaded_is_listed_as_not_sent(db, policy,
     assert sb.progress(db, cid) is None and client.get(f"/engine/campaigns/{cid}/send-progress").json() == {"batch": None}
 
 
-def test_nothing_is_sent_while_an_address_is_still_being_enriched(db, policy, written, monkeypatch):
-    """Enrich first, then send: while a search is still running for any email in the batch, the batch sends nothing."""
+def test_an_email_goes_as_soon_as_its_address_is_found(db, policy, written, monkeypatch):
+    """D-137: while its search runs the email waits; the pass its address arrives, it is sent (no waiting for others)."""
     w = build(db, policy, written, live=False, approve=False)
     email_only(db, w)
     _, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
@@ -176,8 +179,8 @@ def test_nothing_is_sent_while_an_address_is_still_being_enriched(db, policy, wr
     out = sb.run(db, send, slow, fullenrich_on=False)
     assert out["looking"] == 1 and not sent
     p = sb.progress(db, cid)
-    assert (p["phase"], p["headline"], p["counts"]["finding"]) == ("enriching", "Enriching emails: 0 of 1 checked", 1)
-    assert not sb.run(db, send, slow, fullenrich_on=False)["sent"] and not sent      # still searching: nothing goes
+    assert (p["phase"], p["title"], p["counts"]["finding"]) == ("sending", "Sending each email as its address is found", 1)
+    assert not sb.run(db, send, slow, fullenrich_on=False)["sent"] and not sent      # no address yet: nothing to send
 
     contact = draft_of(db, w.x.oid)["contact_id"]                         # the search finishes with a valid address
     db.run("UPDATE engine_email_lookups SET status='found' WHERE contact_id=%s", (contact,))
@@ -196,8 +199,8 @@ def test_one_companys_find_email_error_never_stops_the_batch(db, policy, written
     email_only(db, w)
     client, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
     p = sb.progress(db, cid)
-    assert (p["title"], p["step"], p["points"]) == ("Finding email addresses", "Step 1 of 2. Then every email is sent.",
-                                                    ["1 still searching"])
+    assert (p["title"], p["step"], p["points"]) == ("Sending each email as its address is found", None,
+                                                    ["1 still searching for an address (up to an hour each)"])
     html = client.get(f"/engine?campaign={cid}").text
     assert "Show each company (1)" in html and "Enriching emails" not in html.split('aria-label="')[0]
 
@@ -222,3 +225,29 @@ def test_find_email_works_for_a_contact_with_a_published_address(db, policy, wri
            (contact, f"sara.haddad@{DOMAIN}"))
     out = retry_pending(db, w.x.rt.cfg, None, reachhunt=False, contact_id=str(contact), actor="test")
     assert len(out) == 1 and out[0]["email"] == "NOT_VERIFIED"
+
+
+def test_send_releases_a_held_search_and_moves_on_after_an_hour(db, policy, written, monkeypatch):
+    """D-137: a ReachHunt search queued before Send and held for LinkedIn's turn is released by Send; a search still open
+    an hour after Send is closed, so the next finder gets its turn or the company is listed as not sent."""
+    import datetime as dt
+    from dentrebair.engine.email_lookup import ASKED
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    contact = draft_of(db, w.x.oid)["contact_id"]
+    db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, provider, status, reason) "
+           "VALUES (%s,%s,'reachhunt','queued','LinkedIn has its turn first')", (contact, w.x.oid))
+    _, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
+    never = lambda o, c: {"found": False}                                  # noqa: E731
+    now = dt.datetime.now(dt.timezone.utc)
+    assert sb.run(db, sender_of(w), never, fullenrich_on=False, now=now)["looking"] == 1
+    held = db.one("SELECT status, reason FROM engine_email_lookups WHERE contact_id=%s", (contact,))
+    assert held["status"] == "queued" and held["reason"].startswith(ASKED)  # Send is the go-ahead: the worker runs it now
+    db.run("UPDATE engine_email_lookups SET status='finding', started_at=%s WHERE contact_id=%s", (now, contact))
+    assert sb.run(db, sender_of(w), never, fullenrich_on=False, now=now + dt.timedelta(minutes=50))["looking"] == 1
+    later = now + dt.timedelta(minutes=70)                                 # over the hour: closed, one more try, then given up
+    sb.run(db, sender_of(w), never, fullenrich_on=False, now=later)
+    assert db.one("SELECT status FROM engine_email_lookups WHERE contact_id=%s", (contact,))["status"] == "failed"
+    sb.run(db, sender_of(w), never, fullenrich_on=False, now=later)
+    p = sb.progress(db, cid)
+    assert p["finished"] and p["counts"]["failed"] == 1 and "no answer within 60 minutes" in p["items"][0]["detail"]

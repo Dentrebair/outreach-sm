@@ -527,10 +527,12 @@ main:focus { outline: none; }
 .prog-row { display: flex; align-items: center; gap: var(--space-md); }
 .prog-row progress { flex: 1; }
 .prog-count { white-space: nowrap; color: var(--color-ink-2); }
-.prog-count b { font-size: var(--text-xl); color: var(--color-ink); }
-.prog-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
-.prog-chips form { margin: 0; }
-.prog-chips button .icon { width: 16px; height: 16px; }
+.prog-count b { font-weight: 600; color: var(--color-ink); }
+.prog-row form.inline-form { margin: 0; }
+.prog-row .link-btn { display: inline-flex; align-items: center; gap: var(--space-2xs); white-space: nowrap; }
+.prog-row .link-btn .icon { width: 16px; height: 16px; }
+.prog-row .link-btn:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
+.prog-row .note { white-space: nowrap; }
 .worker-note { display: inline-flex; align-items: center; gap: var(--space-2xs); }
 .worker-note .icon { width: 16px; height: 16px; flex: none; }
 .list-progress p { margin: 0; }
@@ -636,14 +638,18 @@ progress::-moz-progress-bar { background: var(--color-board); border-radius: var
 
 
 /* D-100: today's daily limits */
-.limits-box { margin-block: var(--space-lg); }
-.limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-sm); margin: 0; }
-.limit { display: grid; gap: var(--space-3xs); padding: var(--space-xs) var(--space-md); background: var(--color-cotton); border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
-.limit dt { font-size: var(--text-sm); color: var(--color-muted); }
-.limit dd { margin: 0; }
-.limit-left b { font-variant-numeric: tabular-nums; }
-.limit meter { width: 100%; height: 6px; }
-.limit-out { border-color: var(--color-warn); background: var(--color-warn-wash); }
+/* D-138: today's limits on one quiet line, each with the time its day began */
+.limits-strip { margin-block: var(--space-sm) var(--space-lg); }
+.limits-list { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-xl); margin: 0; padding: 0; list-style: none; font-size: var(--text-sm); color: var(--color-ink-2); }
+.limits-list li { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.limit-name { color: var(--color-ink); }
+.limits-list b { color: var(--color-ink); font-variant-numeric: tabular-nums; }
+.limits-list meter { width: 4rem; height: 6px; }
+.limit-since { color: var(--color-muted); }
+.limits-list li.limit-out, .limits-list li.limit-out .limit-name { color: var(--color-warn); }
+.dash-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin: var(--space-md) 0; color: var(--color-ink-2); }
+.dash-line .icon + span { margin-right: var(--space-lg); }
+.dash-table tfoot th, .dash-table tfoot td { border-top: 1px solid var(--color-rule); border-bottom: 0; font-weight: 600; }
 .part-limit { font-size: var(--text-sm); color: var(--color-muted); }
 .part-limit.out { color: var(--color-warn); font-weight: 600; }
 

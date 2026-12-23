@@ -1,8 +1,10 @@
-"""D-114: Contacts, the companies moved off Ranked opportunities once finished, with what went to each person and how
-they answered. Their follow-ups, replies and LinkedIn steps go on after the move."""
+"""D-114: Contacts, the companies moved off Ranked opportunities, with what went to each person and how they answered.
+D-138: Delete on Ranked opportunities moves them here, each labelled Sent, Replied or Not sent. Their follow-ups,
+replies and LinkedIn steps go on after the move."""
 from __future__ import annotations
 
 from dentrebair.engine import dashboard as dash
+from dentrebair.engine.board import SENT_LI
 from dentrebair.persistence.db import Database
 
 LI_SAID = {"planned": "Not sent", "inviting": "Request going", "invited": "Request sent", "accepted": "Accepted",
@@ -30,7 +32,10 @@ def moved(db: Database, *, q: str = "", dry: bool = False) -> list[dict]:
     out = []
     for r in rows:
         p = by_draft.get(str(r["draft_id"])) if r["draft_id"] else None
-        out.append({**r, "emailed_at": p["emailed_at"] if p else None, "followups": p["followups"] if p else 0,
+        went = bool((p and p["emailed_at"]) or r["emailed_by_hand"] or r["li_state"] in SENT_LI)
+        replied = bool(p and p["reply"]) or r["li_state"] == "replied"
+        out.append({**r, "outcome": "Replied" if replied else "Sent" if went else "Not sent",       # D-138
+                    "outcome_tone": "done" if replied or went else "todo", "emailed_at": p["emailed_at"] if p else None, "followups": p["followups"] if p else 0,
                     "reply": p["reply"] if p else None, "reply_label": p["reply_label"] if p else "No reply",
                     "tone": p["tone"] if p else "todo", "summary": p["summary"] if p else None,
                     "li_label": LI_SAID.get(r["li_state"] or "", "")})

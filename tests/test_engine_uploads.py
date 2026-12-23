@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import datetime as dt
 import io
-import uuid
 from decimal import Decimal
 
 import pytest
@@ -625,23 +624,25 @@ def test_the_next_batch_starts_when_you_press_the_button(db, policy, cfg_engine)
     form = client.get("/engine/upload")
     client.csrf = form.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     page = client.get(f"/engine?campaign={cid}")
-    assert "Batch 1 of 2" in page.text and "Next 2 after these are drafted" in page.text
+    assert "batch 1 of 2" in page.text and "Next 2 start once these are drafted" in page.text
     assert client.post(f"/engine/campaigns/{cid}/next-batch", data={"csrf": client.csrf}).status_code == 409
     settle(db, cid, [f"Co{i:02d} Fixture" for i in range(1, 11)])
     assert len(screened(db, cid)) == 10                                            # nothing starts by itself
     page = client.get(f"/engine?campaign={cid}")
-    assert 'action="/engine/campaigns/' in page.text and ">Start the next 2</button>" in page.text
+    assert 'action="/engine/campaigns/' in page.text and ">Start the next 2</button>" in page.text and 'class="link-btn"' in page.text
     r = client.post(f"/engine/campaigns/{cid}/next-batch", data={"csrf": client.csrf}, follow_redirects=False)
     assert r.status_code == 303 and len(screened(db, cid)) == 12
     assert db.one("SELECT actor FROM audit_log WHERE action='engine:batch_released' ORDER BY id DESC LIMIT 1")["actor"] != "engine:batches"
 
 
 # ================================================================ deleting a list (D-073)
-def test_deleting_a_list_removes_its_companies_keeps_spending_and_lets_them_be_added_again(db, policy, cfg_engine):
+def test_deleting_a_list_moves_its_companies_to_contacts_and_the_same_sheet_starts_again(db, policy, cfg_engine):
+    """D-138 (was D-073's erase): Delete list moves every company to Contacts, labelled Not sent, and stops their
+    queued work; spending and the list's record stay. The list leaves Ranked opportunities, so the same sheet uploaded
+    again starts a list of its own and its companies are worked again."""
+    from dentrebair.engine.contacts_book import moved
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     client.csrf = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    shared = upload(db, cfg_engine, many(1), name="Other list (FIXTURE)")                 # Co01 is also in another list
-    paused(db, shared.campaign_id)
     res = upload(db, cfg_engine, many(3))
     cid, co02 = res.campaign_id, db.one("SELECT id FROM engine_companies WHERE name='Co02 Fixture'")["id"]
     db.run("INSERT INTO budget_ledger(scope, kind, amount, engine_campaign_id, engine_company_id, stage, entry) "
@@ -650,22 +651,25 @@ def test_deleting_a_list_removes_its_companies_keeps_spending_and_lets_them_be_a
     assert 'aria-label="Delete this list"' in client.get(f"/engine?campaign={cid}").text
 
     r = client.post(f"/engine/campaigns/{cid}/delete", data={"csrf": client.csrf}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/engine?deleted=3&list_deleted=1"
-    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 0
-    left = [x["name"] for x in db.all("SELECT name FROM engine_companies WHERE name LIKE 'Co0%%' ORDER BY name")]
-    assert left == ["Co01 Fixture"]                                                         # kept for the other list
-    assert screened(db, shared.campaign_id) == ["Co01 Fixture"]
+    assert r.status_code == 303 and r.headers["location"] == "/contacts?moved=3"
+    assert board.statuses(db, cid) == [] and uploads.open_list(db) is None
+    assert db.one("SELECT count(*) AS n FROM engine_research_tasks WHERE campaign_id=%s AND status='queued'", (cid,))["n"] == 0
     assert db.one("SELECT sum(amount) AS s FROM budget_ledger")["s"] == spent               # spending is kept
-    assert db.one("SELECT details FROM audit_log WHERE action='engine:list_deleted' ORDER BY id DESC LIMIT 1")["details"][
-        "companies_removed"] == 2
+    assert sorted((m["company"], m["outcome"]) for m in moved(db, dry=True)) == \
+        [("Co01 Fixture", "Not sent"), ("Co02 Fixture", "Not sent"), ("Co03 Fixture", "Not sent")]
+    page = client.get(r.headers["location"]).text
+    assert "Moved 3 here." in page and page.count("Not sent") >= 3
+    with pytest.raises(uploads.UploadError):                                              # nothing left to move
+        uploads.move_to_contacts(db, cid, None, "test")
 
     again = upload(db, cfg_engine, many(3))                                                 # the same sheet, from scratch
-    assert [c["name"] for c in again.report["created"]] == ["Co02 Fixture", "Co03 Fixture"]
-    assert screened(db, again.campaign_id) == ["Co02 Fixture", "Co03 Fixture"]   # Co01 is screened once, in its other list
+    assert again.campaign_id != cid
+    assert screened(db, again.campaign_id) == ["Co01 Fixture", "Co02 Fixture", "Co03 Fixture"]
 
 
-def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list(db, policy, cfg_engine):
-    """D-090: delete one row, several ticked rows, or all of them; a company also in another list stays there."""
+def test_ticked_companies_move_to_contacts_and_moving_the_last_one_ends_the_list(db, policy, cfg_engine):
+    """D-138 (was D-090's erase): delete one row or the ticked rows; they move to Contacts and the rest stay. A company
+    also in another list stays in that list. Moving the last one ends the list and opens Contacts."""
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     client.csrf = client.get("/engine/upload").text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     other = upload(db, cfg_engine, many(1), name="Other list (FIXTURE)")                  # Co01 is also in another list
@@ -673,32 +677,42 @@ def test_ticked_companies_are_deleted_and_deleting_the_last_one_deletes_the_list
     cid = upload(db, cfg_engine, many(3)).campaign_id
     ids = {r["name"]: str(r["id"]) for r in db.all("SELECT id, name FROM engine_companies WHERE name LIKE 'Co0%%'")}
     page = client.get(f"/engine?campaign={cid}").text
-    assert "Delete selected" in page and page.count('aria-label="Delete: ') == 3 and "data-confirm=" in page
+    assert "Delete selected" in page and page.count('aria-label="Delete: ') == 3 and "move to Contacts" in page
 
     r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "only": ids["Co02 Fixture"]},
                     follow_redirects=False)
-    assert r.headers["location"] == f"/engine?campaign={cid}&deleted=1"
-    assert "Deleted 1 company." in client.get(r.headers["location"]).text
-    r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "companies": [ids["Co01 Fixture"]]},
-                    follow_redirects=False)
-    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 1   # Co03 is left
-    assert screened(db, other.campaign_id) == ["Co01 Fixture"]                               # still in its other list
-    assert db.all("SELECT company_id FROM engine_campaign_companies WHERE campaign_id=%s", (cid,)) == \
-        [{"company_id": uuid.UUID(ids["Co03 Fixture"])}]
+    assert r.headers["location"] == f"/engine?campaign={cid}&moved=1"
+    assert "Moved 1 to" in client.get(r.headers["location"]).text
+    client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "companies": [ids["Co01 Fixture"]]},
+                follow_redirects=False)
+    assert [s.company["name"] for s in board.statuses(db, cid)] == ["Co03 Fixture"]
+    assert [s.company["name"] for s in board.statuses(db, other.campaign_id)] == ["Co01 Fixture"]   # still in its other list
 
     r = client.post(f"/engine/campaigns/{cid}/companies/delete", data={"csrf": client.csrf, "companies": [ids["Co03 Fixture"]]},
                     follow_redirects=False)
-    assert r.headers["location"] == "/engine?deleted=1&list_deleted=1"                                      # the last one: the list goes
-    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (cid,))["n"] == 0
-    assert [x["name"] for x in db.all("SELECT name FROM engine_companies WHERE name LIKE 'Co0%%'")] == ["Co01 Fixture"]
-    assert "and the list, so you can upload the sheet again" in client.get(r.headers["location"]).text
+    assert r.headers["location"] == "/contacts?moved=1" and board.statuses(db, cid) == []      # the last one: the list ends
+    assert len(db.all("SELECT 1 FROM engine_companies WHERE name LIKE 'Co0%%'")) == 3       # nothing erased
 
 
 def test_any_list_can_be_deleted_not_only_an_uploaded_one(db, outreach):
-    """D-092 (was: only an uploaded list): a research campaign from before the uploads is deleted the same way."""
+    """D-092, D-138: a research campaign from before the uploads moves to Contacts the same way."""
     x = outreach(email=FakeVerifier(), until="screen")
-    assert uploads.delete_list(db, x.cid, "test")["list_deleted"] is True
-    assert db.one("SELECT count(*) AS n FROM engine_research_campaigns WHERE id=%s", (x.cid,))["n"] == 0
+    assert uploads.move_to_contacts(db, x.cid, None, "test")["list_done"] is True
+    assert board.statuses(db, x.cid) == []
+
+
+def test_a_company_moved_before_its_batch_is_never_let_in(db, cfg_engine):
+    """D-138: deleting a company still waiting for its batch takes it out of the batch counts, and Start the next
+    never lets it in."""
+    res = upload(db, cfg_engine, many(12))
+    cid = res.campaign_id
+    late = db.one("SELECT id FROM engine_companies WHERE name='Co12 Fixture'")["id"]
+    assert uploads.batches(db, cfg_engine, cid).waiting == 2
+    uploads.move_to_contacts(db, cid, [str(late)], "test")
+    assert uploads.batches(db, cfg_engine, cid).waiting == 1
+    settle(db, cid, [f"Co{i:02d} Fixture" for i in range(1, 11)])
+    assert uploads.release_next(db, cfg_engine, cid) == [str(db.one("SELECT id FROM engine_companies WHERE name='Co11 Fixture'")["id"])]
+    assert "Co12 Fixture" not in screened(db, cid)
 
 
 def test_only_the_list_in_use_shows_and_the_others_wait_in_a_menu(db, policy, cfg_engine):

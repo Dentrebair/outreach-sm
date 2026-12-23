@@ -27,8 +27,70 @@ def since_for(period: str) -> datetime | None:
     return datetime.now(timezone.utc) - timedelta(days=days) if days else None
 
 
-def people(db: Database, *, dry: bool, since: datetime | None = None, li_states: tuple = LI_CONTACTED) -> list[dict]:
-    """Everyone contacted by email or LinkedIn, with what they got and how they answered, best reply first."""
+def _best(events: list[dict], bounced: bool, li_state: str | None = None, li_replied_at: datetime | None = None):
+    """The reply that ranks best among a person's events: (key, summary, when)."""
+    key, summary, at = None, None, None
+    for e in events:
+        k = ("MEETING" if (e["details"] or {}).get("meeting_requested") else (e["classification"] or "UNCLASSIFIED")) \
+            if e["kind"] == "REPLY" else e["kind"]
+        if RANK.get(k, 6) <= RANK.get(key, 10):
+            key, summary, at = k, (e["details"] or {}).get("summary"), e["at"]
+    if key is None and bounced:
+        key = "BOUNCE"
+    if li_state == "replied" and RANK["LINKEDIN"] < RANK.get(key, 10):
+        key, at = "LINKEDIN", li_replied_at
+    return key, summary, at
+
+
+def earlier(db: Database, *, dry: bool, known: set[str]) -> list[dict]:
+    """D-139: emails in the outbox tied to no draft of this app: the earlier pipeline's (its tables were kept, D-118)
+    and those of lists erased before D-138 (D-090 detached them). One row per address not already among `known`
+    (lower-cased recipients of this app's drafts), named from the earlier pipeline's records where it has them."""
+    rows = db.all(
+        "SELECT lower(o.recipient) AS rcpt, o.recipient, o.status, o.message_id, COALESCE(o.accepted_at, o.created_at) AS at, "
+        "  (o.engine_followup_step IS NOT NULL OR COALESCE(m.sequence_step, 0) > 0) AS followup, "
+        "  co.name AS company, ct.full_name, ct.role "
+        "FROM outbox o LEFT JOIN messages m ON m.id=o.message_id LEFT JOIN contacts ct ON ct.id=m.contact_id "
+        "LEFT JOIN companies co ON co.id=ct.company_id "
+        "WHERE o.engine_draft_id IS NULL AND o.dry_run=%s AND o.status = ANY(%s) AND o.recipient IS NOT NULL ORDER BY at",
+        (dry, list(SENT)))
+    events: dict[str, list[dict]] = {}
+    for e in db.all("SELECT lower(o.recipient) AS rcpt, e.kind, e.classification, e.details, COALESCE(e.received_at, e.created_at) AS at "
+                    "FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE o.engine_draft_id IS NULL AND o.dry_run=%s "
+                    "AND e.kind IN ('REPLY','OPT_OUT','BOUNCE') ORDER BY at", (dry,)):
+        events.setdefault(e["rcpt"], []).append(e)
+    by: dict[str, dict] = {}
+    for r in rows:
+        if r["rcpt"] in known:
+            continue
+        p = by.setdefault(r["rcpt"], {"key": "r:" + r["rcpt"], "draft_id": None, "opportunity_id": None, "recipient": r["recipient"],
+                                      "company": None, "full_name": None, "role": None, "emailed_at": None, "followups": 0,
+                                      "last_email_at": None, "li_state": None, "invited_at": None, "li_accepted_at": None,
+                                      "li_replied_at": None, "bounced": False, "source": "From a deleted list"})
+        if r["message_id"] is not None:
+            p["source"] = "Earlier app"
+        for f in ("company", "full_name", "role"):
+            p[f] = p[f] or r[f]
+        if r["followup"]:
+            p["followups"] += 1
+        elif p["emailed_at"] is None:
+            p["emailed_at"] = r["at"]
+        p["last_email_at"] = r["at"]
+        p["bounced"] = p["bounced"] or r["status"] == "BOUNCED"
+    out = []
+    for rcpt, p in by.items():
+        p["emailed_at"] = p["emailed_at"] or p["last_email_at"]          # only follow-ups recorded: count from the first
+        p["company"] = p["company"] or rcpt.rsplit("@", 1)[-1]
+        key, summary, at = _best(events.get(rcpt, []), p.pop("bounced"))
+        out.append({**p, "reply": key, "reply_label": LABEL.get(key, "Replied"), "tone": TONE.get(key, "waiting"),
+                    "summary": summary, "replied_at": at, "first_at": p["emailed_at"]})
+    return out
+
+
+def people(db: Database, *, dry: bool, since: datetime | None = None, li_states: tuple = LI_CONTACTED,
+           include_earlier: bool = False) -> list[dict]:
+    """Everyone contacted by email or LinkedIn, with what they got and how they answered, best reply first. D-139:
+    `include_earlier` adds the emails tied to no draft of this app (`earlier`), for the Dashboard."""
     rows = db.all(
         "SELECT d.id AS draft_id, d.opportunity_id, d.recipient, co.name AS company, ct.full_name, ct.role, "
         "  (SELECT min(COALESCE(o.accepted_at, o.created_at)) FROM outbox o WHERE o.engine_draft_id=d.id AND o.engine_followup_step IS NULL "
@@ -57,18 +119,13 @@ def people(db: Database, *, dry: bool, since: datetime | None = None, li_states:
         first = r["emailed_at"] or r["invited_at"]
         if since and (first is None or first < since):
             continue
-        did, key, summary, at = str(r["draft_id"]), None, None, None
-        for e in by_draft.get(did, []):
-            k = ("MEETING" if (e["details"] or {}).get("meeting_requested") else (e["classification"] or "UNCLASSIFIED")) \
-                if e["kind"] == "REPLY" else e["kind"]
-            if RANK.get(k, 6) <= RANK.get(key, 10):
-                key, summary, at = k, (e["details"] or {}).get("summary"), e["at"]
-        if key is None and did in bounced:
-            key = "BOUNCE"
-        if r["li_state"] == "replied" and RANK["LINKEDIN"] < RANK.get(key, 10):
-            key, at = "LINKEDIN", r["li_replied_at"]
-        out.append({**r, "reply": key, "reply_label": LABEL.get(key, "Replied"), "tone": TONE.get(key, "waiting"),
+        did = str(r["draft_id"])
+        key, summary, at = _best(by_draft.get(did, []), did in bounced, r["li_state"], r["li_replied_at"])
+        out.append({**r, "key": did, "source": None, "reply": key, "reply_label": LABEL.get(key, "Replied"), "tone": TONE.get(key, "waiting"),
                     "summary": summary, "replied_at": at, "first_at": first})
+    if include_earlier:
+        known = {(r["recipient"] or "").lower() for r in rows if r["recipient"]}
+        out += [p for p in earlier(db, dry=dry, known=known) if not since or p["first_at"] >= since]
     out.sort(key=lambda p: (RANK.get(p["reply"], 6), -(p["replied_at"] or p["first_at"] or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
     return out
 
@@ -77,7 +134,7 @@ def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None =
     cond, args = ("AND COALESCE(accepted_at, created_at) >= %s", (dry, list(SENT), since)) if since else ("", (dry, list(SENT)))
     sent = db.one("SELECT count(*) FILTER (WHERE engine_followup_step IS NULL) AS emails, "
                   "count(*) FILTER (WHERE engine_followup_step IS NOT NULL) AS followups FROM outbox "
-                  f"WHERE engine_draft_id IS NOT NULL AND dry_run=%s AND status = ANY(%s) {cond}", args)
+                  f"WHERE dry_run=%s AND status = ANY(%s) {cond}", args)                # D-139: whichever app sent it
     emailed = [p for p in ppl if p["emailed_at"]]
     replied = [p for p in ppl if p["reply"] not in (None, "BOUNCE", "OPT_OUT")]
     return {"emails": sent["emails"], "followups": sent["followups"], "people": len(ppl),
@@ -97,15 +154,15 @@ def per_mailbox(db: Database, ppl: list[dict], *, dry: bool, since: datetime | N
         "SELECT o.mailbox_id, count(*) FILTER (WHERE o.engine_followup_step IS NULL) AS emails, "
         "count(*) FILTER (WHERE o.engine_followup_step IS NOT NULL) AS followups, "
         "count(*) FILTER (WHERE o.manual) AS by_hand FROM outbox o "
-        f"WHERE o.engine_draft_id IS NOT NULL AND o.dry_run=%s AND o.status = ANY(%s) {cond} GROUP BY o.mailbox_id", args)}
-    drafts = [p["draft_id"] for p in ppl if p.get("emailed_at")]
+        f"WHERE o.dry_run=%s AND o.status = ANY(%s) {cond} GROUP BY o.mailbox_id", args)}      # D-139: whichever app sent it
+    keys = [p.get("key") or str(p["draft_id"]) for p in ppl if p.get("emailed_at")]
+    who = "COALESCE(o.engine_draft_id::text, 'r:' || lower(o.recipient))"      # a person, as `people` keys them
     answered: dict[str, dict[str, set]] = {}
-    for r in db.all("SELECT o.mailbox_id, o.engine_draft_id AS draft_id, e.kind FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id "
-                    "WHERE o.dry_run=%s AND e.kind IN ('REPLY','OPT_OUT','BOUNCE') AND o.engine_draft_id = ANY(%s::uuid[])",
-                    (dry, drafts)) + db.all(
-                    "SELECT mailbox_id, engine_draft_id AS draft_id, 'BOUNCE' AS kind FROM outbox WHERE status='BOUNCED' "
-                    "AND dry_run=%s AND engine_draft_id = ANY(%s::uuid[])", (dry, drafts)):
-        answered.setdefault(str(r["mailbox_id"]), {}).setdefault(r["kind"], set()).add(str(r["draft_id"]))
+    for r in db.all(f"SELECT o.mailbox_id, {who} AS k, e.kind FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id "
+                    f"WHERE o.dry_run=%s AND e.kind IN ('REPLY','OPT_OUT','BOUNCE') AND {who} = ANY(%s)", (dry, keys)) + db.all(
+                    f"SELECT o.mailbox_id, {who} AS k, 'BOUNCE' AS kind FROM outbox o WHERE o.status='BOUNCED' "
+                    f"AND o.dry_run=%s AND {who} = ANY(%s)", (dry, keys)):
+        answered.setdefault(str(r["mailbox_id"]), {}).setdefault(r["kind"], set()).add(r["k"])
     out = []
     for m in db.all("SELECT id, address, display_name, status FROM mailboxes ORDER BY address"):
         mid = str(m["id"])
@@ -149,6 +206,9 @@ def unsent(db: Database) -> list[dict]:
     return out
 
 
+DASH_LI = {"queued": "Checking", "adding": "Checking", "failed": "Check failed", "email_only": "Not active", "planned": "Not sent",
+           "inviting": "Request going", "invited": "Request sent", "accepted": "Accepted", "messaged": "Messaged",
+           "replied": "Replied", "emailing": "No answer", "emailed": "No answer", "no_address": "No answer", "withdrawn": "Stopped"}
 LI_LABEL = {"inviting": "Request going", "invited": "Request sent", "accepted": "Accepted", "messaged": "Messaged", "replied": "Replied",
             "emailing": "No answer", "emailed": "No answer", "no_address": "No answer", "withdrawn": "Stopped"}
 

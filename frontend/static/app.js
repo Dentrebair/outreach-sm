@@ -58,17 +58,56 @@ document.addEventListener("change", function (e) {
   if (form && form.hasAttribute("data-autosubmit") && !form.dataset.busy) form.requestSubmit();
 });
 
-// D-070: pages showing work in progress reload themselves, unless you are typing or have changed something.
+// D-138: work in progress updates in place, never by reloading the page. Every few seconds the page is fetched in the
+// background and each [data-live] section whose content changed is swapped; open <details> stay open. A section you
+// are using (typing in it, or with a box ticked in it) is left alone until you are done.
 (function () {
-  var el = document.querySelector("[data-refresh]");
-  if (!el) return;
-  var secs = parseInt(el.getAttribute("data-refresh"), 10) || 30, touched = false;
-  document.addEventListener("input", function () { touched = true; });
-  setInterval(function () {
-    var a = document.activeElement, busy = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
-    if (!touched && !busy && !document.hidden) window.location.reload();
-  }, secs * 1000);
+  if (!window.fetch || !window.DOMParser || !document.querySelector("[data-live][id]")) return;
+  function secs() {
+    var all = document.querySelectorAll("[data-live][id]"), n = 60;
+    all.forEach(function (el) { n = Math.min(n, parseInt(el.getAttribute("data-live"), 10) || 30); });
+    return n;
+  }
+  function inUse(el) {
+    var a = document.activeElement;
+    if (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    return !!el.querySelector('input[type="checkbox"]:checked, textarea');
+  }
+  function swap(el, fresh) {
+    el.setAttribute("data-live", fresh.getAttribute("data-live") || "30");
+    if (el.innerHTML === fresh.innerHTML || inUse(el)) return;
+    var open = Array.prototype.map.call(el.querySelectorAll("details"), function (d) { return d.open; });
+    el.innerHTML = fresh.innerHTML;
+    el.querySelectorAll("details").forEach(function (d, i) { if (open[i]) d.open = true; });
+    localTimes(el);
+  }
+  function tick() {
+    if (document.hidden) { setTimeout(tick, secs() * 1000); return; }
+    fetch(window.location.href, { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.text() : null; })
+      .then(function (html) {
+        if (html) {
+          var doc = new DOMParser().parseFromString(html, "text/html");
+          document.querySelectorAll("[data-live][id]").forEach(function (el) {
+            var fresh = doc.getElementById(el.id);
+            if (fresh) swap(el, fresh);
+          });
+        }
+        setTimeout(tick, secs() * 1000);
+      })
+      .catch(function () { setTimeout(tick, 60000); });
+  }
+  setTimeout(tick, secs() * 1000);
 })();
+
+// D-138: times marked data-local-time show in your own time zone (the server writes them in UTC).
+function localTimes(root) {
+  (root || document).querySelectorAll("time[data-local-time]").forEach(function (t) {
+    var d = new Date(t.getAttribute("datetime"));
+    if (!isNaN(d)) t.textContent = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  });
+}
+localTimes();
 
 // D-078: Select all on the company list ticks every row that can be run.
 document.addEventListener("change", function (e) {
@@ -84,36 +123,6 @@ document.addEventListener("click", function (e) {
   if (b && !window.confirm(b.getAttribute("data-confirm"))) e.preventDefault();
 });
 
-// D-096: a company being worked on shows a ring instead of Run. Every 5 seconds the ring fills to the steps done; when a
-// company's work ends (drafts ready, stopped, or waiting for you) the page reloads once to show what to do next.
-(function () {
-  var table = document.querySelector("[data-progress]");
-  if (!table || !window.fetch) return;
-  function tick() {
-    var rings = table.querySelectorAll(".ring[data-company]");
-    if (!rings.length) return;
-    var ids = Array.prototype.map.call(rings, function (r) { return r.getAttribute("data-company"); });
-    fetch(table.getAttribute("data-progress") + "?ids=" + ids.join(","), { credentials: "same-origin" })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        if (!data) return;
-        var ended = false;
-        rings.forEach(function (ring) {
-          var p = data[ring.getAttribute("data-company")];
-          if (!p || !p.active) { ended = true; return; }
-          ring.querySelector(".ring-fill").setAttribute("stroke-dasharray", p.percent + " 100");
-          ring.setAttribute("aria-valuenow", p.percent);
-          ring.setAttribute("title", "Working: " + p.step);
-          var steps = table.querySelector('[data-steps="' + ring.getAttribute("data-company") + '"]');
-          if (steps) steps.textContent = p.done + "/" + p.total + " steps";
-        });
-        if (ended) window.location.reload();
-        else setTimeout(tick, 5000);
-      })
-      .catch(function () { setTimeout(tick, 15000); });
-  }
-  setTimeout(tick, 5000);
-})();
 
 // D-114: "Use the AI's subject" fills the subject field it names.
 document.addEventListener("click", function (e) {
@@ -130,35 +139,3 @@ document.addEventListener("change", function (e) {
   e.target.form.querySelectorAll('input[name="' + name + '"][data-done]').forEach(function (b) { b.checked = e.target.checked; });
 });
 
-// D-135: the Send selected ring fills as messages go. Every 5 seconds while the batch is busy; when it finishes the
-// page reloads once to show each company's result.
-(function () {
-  var box = document.querySelector("[data-send-progress][data-busy]");
-  if (!box || !window.fetch) return;
-  var phase = box.querySelector("[data-sp-phase]");
-  phase = phase ? phase.getAttribute("data-sp-phase") : null;
-  function tick() {
-    fetch(box.getAttribute("data-send-progress"), { credentials: "same-origin" })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        var b = data && data.batch;
-        if (!b) return;
-        if (b.finished) { window.location.reload(); return; }
-        box.querySelector(".ring-fill").setAttribute("stroke-dasharray", b.percent + " 100");
-        var ring = box.querySelector(".send-ring");
-        ring.setAttribute("aria-valuenow", b.percent);
-        ring.setAttribute("aria-label", b.headline);
-        box.querySelector('[data-sp="count"]').textContent = b.done + "/" + b.of;
-        box.querySelector('[data-sp="unit"]').textContent = b.phase === "enriching" ? "checked" : "sent";
-        box.querySelector('[data-sp="title"]').textContent = b.title;
-        var list = box.querySelector('[data-sp="points"]');
-        list.replaceChildren.apply(list, b.points.map(function (p) {
-          var li = document.createElement("li"); li.textContent = p; return li;
-        }));
-        if (b.phase !== phase) { phase = b.phase; window.location.reload(); return; }
-        setTimeout(tick, 5000);
-      })
-      .catch(function () { setTimeout(tick, 15000); });
-  }
-  setTimeout(tick, 5000);
-})();

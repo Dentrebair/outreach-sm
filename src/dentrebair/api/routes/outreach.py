@@ -28,27 +28,25 @@ def register(app: FastAPI, w: Web) -> None:
                       to_email=sum(1 for p in lists["linkedin"] if p["sendable"]))
 
     @app.get("/contacts", response_class=HTMLResponse)
-    def contacts(request: Request, q: str = "", moved: int = 0, kept: int = 0, user: str = Depends(operator)):
-        """D-114: the finished companies moved from Ranked opportunities (replaces the earlier pipeline's contact list)."""
+    def contacts(request: Request, q: str = "", moved: int = 0, user: str = Depends(operator)):
+        """D-114, D-138: the companies deleted from Ranked opportunities, labelled sent or not sent."""
         from dentrebair.engine.contacts_book import moved as moved_rows
         from dentrebair.engine.sending import EngineSender
         r = runtime()
         return render(request, "contacts.html", rows=moved_rows(r.db, q=q[:100], dry=EngineSender(r, engine_cfg()).is_dry_run()),
-                      q=q[:100], moved=moved, kept=kept)
+                      q=q[:100], moved=moved)
 
     @app.get("/dashboard", response_class=HTMLResponse)
-    def dashboard_page(request: Request, period: str = "30", user: str = Depends(operator)):
+    def dashboard_page(request: Request, period: str = "all", user: str = Depends(operator)):
         """D-113: emails, follow-ups, LinkedIn and replies; everyone contacted, best reply first."""
         from dentrebair.engine import dashboard as dash
         from dentrebair.engine.sending import EngineSender
         db = runtime().db
-        period = period if period in dash.PERIODS else "30"
+        period = period if period in dash.PERIODS else "all"          # D-139: everything by default
         dry, since = EngineSender(runtime(), engine_cfg()).is_dry_run(), dash.since_for(period)
-        ppl = dash.people(db, dry=dry, since=since)
+        ppl = dash.people(db, dry=dry, since=since, include_earlier=True)            # D-139: every email the database holds
         return render(request, "dashboard.html", people=ppl, unsent=dash.unsent(db), t=dash.totals(db, ppl, dry=dry, since=since), period=period, dry=dry,
-                      boxes=dash.per_mailbox(db, ppl, dry=dry, since=since),
-                      li_label={"invited": "Request sent", "accepted": "Accepted", "messaged": "Messaged", "replied": "Replied",
-                                "emailing": "No answer", "emailed": "No answer", "no_address": "No answer", "withdrawn": "Stopped"})
+                      boxes=dash.per_mailbox(db, ppl, dry=dry, since=since), li_label=dash.DASH_LI)
 
     @app.post("/dashboard/send-emails", dependencies=[Depends(csrf)])
     async def dashboard_send_emails(request: Request, user: str = Depends(operator)):

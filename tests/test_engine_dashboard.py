@@ -48,7 +48,8 @@ def test_the_ranking_order():
 def test_the_dashboard_page(w):
     client = TestClient(create_app(w.rt))
     page = client.get("/dashboard").text
-    assert "Emails sent" in page and "No reply" in page and 'href="/dashboard"' in page and f"/engine/opportunities/{w.x.oid}" in page
+    assert "Showing everything sent so far" in page and "LinkedIn requests" in page and 'class="tiles"' not in page   # D-138
+    assert "No reply" in page and 'href="/dashboard"' in page and f"/engine/opportunities/{w.x.oid}" in page
     assert client.get("/dashboard?period=7").status_code == 200 and client.get("/dashboard?period=bogus").status_code == 200
 
 
@@ -81,7 +82,9 @@ def test_each_mailbox_shows_its_emails_follow_ups_and_replies(w):
                          "AND o.engine_followup_step IS NULL", (w.x.did,))["address"]
     assert (box["address"], box["emails"], box["followups"], box["replies"], box["reply_rate"]) == (sent_from, 1, 1, 1, 100)
     page = TestClient(create_app(w.rt)).get("/dashboard").text
-    assert "By mailbox" in page and sent_from in page and 'data-refresh="120"' in page    # reloads with the 2-minute worker
+    assert "By mailbox" in page and sent_from in page and 'id="live-dash" data-live="120"' in page   # D-138: in place
+    total = page.split("<tfoot>", 1)[1].split("</tfoot>", 1)[0]
+    assert '<th scope="row">Total</th><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">100%</td>' in total
 
 
 def test_a_bounced_email_still_counts_as_sent_and_as_a_bounce(w):
@@ -92,3 +95,29 @@ def test_a_bounced_email_still_counts_as_sent_and_as_a_bounce(w):
     assert (t["emails"], t["bounces"]) == (1, 1) and [p["reply"] for p in ppl] == ["BOUNCE"]
     [box] = [b for b in dash.per_mailbox(w.db, ppl, dry=False) if b["emails"]]
     assert (box["emails"], box["bounces"], box["replies"]) == (1, 1, 0)
+
+
+def test_emails_tied_to_no_draft_still_count_and_list(w):
+    """D-139: an email in the outbox with no draft of this app (a list erased before D-138, or the earlier app's) is
+    counted, listed by its address with its reply, and its mailbox row counts it; every cell of the table is filled."""
+    mb = w.db.one("SELECT id FROM mailboxes WHERE key='deepak'")["id"]
+    first = w.db.one("INSERT INTO outbox(idempotency_key, content_hash, mailbox_id, recipient, dry_run, counter_day, status, payload, "
+                     "accepted_at) VALUES ('old-1','h',%s,'Omar@Old-Fixture.example',false,current_date,'ACCEPTED','{}', now()) "
+                     "RETURNING id", (mb,))["id"]
+    w.db.run("INSERT INTO outbox(idempotency_key, content_hash, mailbox_id, recipient, dry_run, counter_day, status, payload, "
+             "accepted_at, engine_followup_step) VALUES ('old-2','h2',%s,'omar@old-fixture.example',false,current_date,'ACCEPTED','{}', "
+             "now(), 1)", (mb,))
+    w.db.run("INSERT INTO mailbox_events(mailbox_id, folder, provider_uid, kind, outbox_id, classification, details) "
+             "VALUES (%s,'INBOX',9901,'REPLY',%s,'POSITIVE','{\"summary\": \"Keen to talk (FIXTURE).\"}')", (mb, first))
+    ppl = dash.people(w.db, dry=False, include_earlier=True)
+    [old] = [p for p in ppl if p["source"]]
+    assert (old["company"], old["followups"], old["reply"], old["source"]) == ("old-fixture.example", 1, "POSITIVE", "From a deleted list")
+    assert not [p for p in dash.people(w.db, dry=False) if p.get("source")]                 # the Sent page keeps to this app
+    t = dash.totals(w.db, ppl, dry=False)
+    assert (t["emails"], t["followups"], t["interested"]) == (2, 1, 1)
+    [box] = [b for b in dash.per_mailbox(w.db, ppl, dry=False) if b["address"].startswith("deepak")]
+    assert (box["emails"], box["followups"], box["replies"]) == (2, 1, 1)
+    page = TestClient(create_app(w.rt)).get("/dashboard").text
+    row = page.split("Omar@Old-Fixture.example", 1)[0].rsplit("<tr>", 1)[1]
+    assert "From a deleted list" in row and "Interested" in row and "/engine/opportunities/" not in row
+    assert ">Not used<" in page and 'class="num">1<' in page
