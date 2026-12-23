@@ -294,6 +294,8 @@ engine:
       withdraw_after_days: 21  # ReachHunt withdraws a request nobody accepted
       invite_timeout_hours: 48 # ReachHunt never sent the request (limits, account problem): email instead
       poll_minutes: 2          # D-080: the steps run every worker run; Send sends the request at once, any hour
+      min_gap_minutes: 10      # D-133: requests go one by one, a random 10 to 17 minutes apart, so LinkedIn sees no burst
+      max_gap_minutes: 17
 
   outreach:                    # Phase 5: readiness, drafts, review and export (FR-07, FR-08, FR-11, CR-001 §10, D-052)
     model_tier: light

@@ -80,6 +80,7 @@
 <nav class="stage-filter" aria-label="Filter by stage"><a href="/engine?campaign={{ cid }}"{% if not sf %} aria-current="page"{% endif %}>All <b>{{ all_reachable|length }}</b></a>
 {% for key, name in [('waiting', 'Waiting for you'), ('working', 'In progress'), ('queued', 'Queued'), ('sent', 'Sent'), ('stopped', 'Stopped')] %}{% set n = all_reachable|selectattr('bucket', 'equalto', key)|list|length %}
 <a href="/engine?campaign={{ cid }}&stage={{ key }}" class="sf-{{ key }}"{% if sf == key %} aria-current="page"{% endif %}>{{ name }} <b>{{ n }}</b></a>{% endfor %}</nav>
+{% if sf == 'sent' %}<p class="note">LinkedIn request or email sent: the same people as the <a href="/sent">Sent page</a>, where you can email the ones reached only on LinkedIn.</p>{% endif %}
 {% set pages = ((reachable|length + per_page - 1) // per_page) or 1 %}{% set pg = [[page, 1]|max, pages]|min %}
 {% macro pager() %}{% if pages > 1 %}<nav class="pager" aria-label="Pages of companies">{% if pg > 1 %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg - 1 }}{% if sf %}&stage={{ sf }}{% endif %}">Previous</a>{% endif %}
 <span>Page {{ pg }} of {{ pages }}</span>

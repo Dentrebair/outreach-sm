@@ -470,3 +470,23 @@ def test_an_unexpected_error_is_said_in_plain_words(db, w):
     w.rh.client.create_connect_campaign = boom
     go(w, MONDAY_10_DUBAI)
     assert li(db, w.x.oid)["waiting_for"] == "ReachHunt: Campaign name too long."
+
+
+def test_requests_go_one_by_one_10_to_17_minutes_apart(db, w):
+    """D-133: a request waits until a random 10 to 17 minutes have passed since the last one went, then goes."""
+    import uuid
+    from dentrebair.engine.linkedin_send import QUEUED, request_gap
+    gaps = {request_gap(w.x.rt.cfg, str(uuid.uuid4())) for _ in range(40)}
+    assert all(dt.timedelta(minutes=10) <= g <= dt.timedelta(minutes=17) for g in gaps) and len(gaps) > 30   # never one beat
+    _same_person_in_another_list(db, w.x, state="withdrawn")           # an earlier request, 5 minutes ago
+    last = MONDAY_10_DUBAI - dt.timedelta(minutes=5)
+    db.run("UPDATE engine_linkedin_outreach SET inviting_at=%s WHERE rh_campaign_id='camp-other'", (last,))
+    gap = request_gap(w.x.rt.cfg, str(li(db, w.x.oid)["id"]))
+    go(w, MONDAY_10_DUBAI)
+    r = li(db, w.x.oid)
+    assert r["state"] == "planned" and r["waiting_for"].startswith(QUEUED) and f"{last + gap:%H:%M} UTC" in r["waiting_for"]
+    assert not any(c[0] == "create_campaign" for c in w.rh.client.calls)
+    go(w, last + gap - dt.timedelta(seconds=30))
+    assert li(db, w.x.oid)["state"] == "planned"
+    go(w, last + gap + dt.timedelta(seconds=1))
+    assert li(db, w.x.oid)["state"] == "inviting"

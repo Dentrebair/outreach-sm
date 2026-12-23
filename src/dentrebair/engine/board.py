@@ -14,6 +14,8 @@ from decimal import Decimal
 
 from dentrebair.persistence.db import Database
 
+SENT_LI = ("inviting", "invited", "accepted", "messaged", "replied", "emailing", "emailed", "no_address")   # D-133
+
 STOPPED = {"stopped_budget": "the company's budget ran out", "stopped_no_progress": "nothing more to do",
            "needs_private_info": "needs information only the company has", "failed": "failed", "dead_letter": "failed repeatedly",
            "cancelled": "cancelled"}
@@ -107,8 +109,17 @@ class CompanyStatus:
         return next((s for s in self.steps if s.status != "done"), self.steps[-1])
 
     @property
+    def went_out(self) -> bool:
+        """D-133: its LinkedIn request or its email went, the same test as the Sent page (dashboard.sent_lists)."""
+        li, d = self.linkedin, self.draft
+        return bool((li and li["state"] in SENT_LI) or (d and d.get("status") == "sent"))
+
+    @property
     def bucket(self) -> str:
-        """D-114: the stage filter it falls under: waiting (for you), working, queued, sent, stopped."""
+        """D-114: the stage filter it falls under: waiting (for you), working, queued, sent, stopped. D-133: Sent is
+        anything that went out, so the tab shows the same people as the Sent page."""
+        if self.went_out:
+            return "sent"
         if self.queued_no:
             return "queued"
         if all(s.status == "done" for s in self.steps):
@@ -117,8 +128,10 @@ class CompanyStatus:
 
     @property
     def movable(self) -> bool:
-        """D-114: finished, so it may move to Contacts: something went out, or nothing more can happen."""
-        return bool(self.no_contact) or self.bucket in ("sent", "stopped")
+        """D-114: finished, so it may move to Contacts: every step done, or nothing more can happen. (Unchanged by
+        D-133: a company whose LinkedIn request went but whose email is still to come is Sent, not finished.)"""
+        return (bool(self.no_contact) or all(s.status == "done" for s in self.steps)
+                or (not self.queued_no and self.current.status == "stopped"))
 
     @property
     def at_budget(self) -> bool:

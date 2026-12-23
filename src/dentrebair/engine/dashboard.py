@@ -157,7 +157,7 @@ def sent_lists(db: Database, *, dry: bool) -> dict[str, list[dict]]:
     """D-132: the Sent page. `linkedin`: everyone sent a LinkedIn request, with where their email stands; one whose email
     has not gone and can go is `sendable` (its content hash is what the page's Send approves). `email`: everyone emailed.
     Newest first."""
-    li_sent = LI_CONTACTED + ("inviting",)                # the request is on its way to ReachHunt
+    from dentrebair.engine.board import SENT_LI as li_sent     # D-133: one test of "sent", shared with Ranked opportunities
     ppl = people(db, dry=dry, li_states=li_sent)
     waiting = {str(u["draft_id"]): u for u in unsent(db)}
     old = datetime.min.replace(tzinfo=timezone.utc)

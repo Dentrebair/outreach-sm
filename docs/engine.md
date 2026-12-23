@@ -515,6 +515,7 @@ company again.
 - D-128: each step on Mailboxes & controls has Send now (N) (`followups.send_now(step=N)`, counts from `followups.due_counts`): follow-up N goes at once to everyone it is next for.
 - D-130: Send now ignores the on/off switch and the days (`plan(..., manual=True)`); only the automatic sequence (`queue_due`) needs them.
 - D-132: `/sent` (`dashboard.sent_lists`) shows what went, LinkedIn DMs or Emails by a switch; LinkedIn ones not emailed can be ticked and sent through `POST /dashboard/send-emails` (its `next` field returns to the page).
+- D-133: `linkedin_send._planned` sends a connection request only `request_gap` (10 to 17 minutes, by row id) after the latest `inviting_at`; until then the row stays `planned` with `waiting_for` starting `QUEUED`, under `_REQUEST_LOCK`. `board.CompanyStatus.bucket` is `sent` once `went_out` (LinkedIn state in `board.SENT_LI` or the draft sent), the same test as `/sent`; `movable` keeps its own test.
 - Writing: the worker step `_followups` calls `followups.queue_due` every run. A follow-up due within five minutes gets a `followup_text` task (`prompts/engine_followup.md`, worker `engine_followup`). Rows live in `engine_followups` (writing, ready, sent, skipped, failed).
 - Sending: the Follow-ups page (`/followups`). Send or Send all due; Regenerate rewrites; Skip drops one. Each send is an outbox row with `engine_followup_step` 1 to 4, a reply in the first email's thread.
 - Stops on: a reply, bounce or opt-out on any email of the draft, suppression, a LinkedIn reply, or the opportunity leaving `sent`.

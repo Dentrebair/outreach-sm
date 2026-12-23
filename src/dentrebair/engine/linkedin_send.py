@@ -3,7 +3,9 @@
 For a buyer on the LinkedIn route (linkedin.py) whose note, first message and email the operator approved together
 (linkedin_texts.py, drafts.approve), `run_outreach` moves the row on, one step per run:
 
-  planned   -> LinkedIn texts approved (Send), live sending permitted, under the daily request limit, at once (D-080):
+  planned   -> LinkedIn texts approved (Send), live sending permitted, under the daily request limit, and a random
+               min_gap..max_gap minutes (10 to 17) since the last request went (D-133: one by one, never a burst;
+               until then it waits, queued):
                a one-person ReachHunt campaign is created with the approved note, set to send any day at any
                hour (D-084), read back (the note word for word,
                exactly one person), then started -> inviting. Anything ReachHunt did not keep: the campaign is deleted
@@ -27,6 +29,8 @@ message need the LinkedIn approval, the email its own; each must still be active
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import threading
 from typing import Any
 
 from dentrebair.engine import drafts as dr
@@ -72,7 +76,11 @@ def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: 
         try:
             step = {"planned": _planned, "inviting": _inviting, "invited": _invited, "accepted": _accepted,
                     "messaged": _messaged, "emailing": _emailing}[row["state"]]
-            step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
+            if row["state"] == "planned":            # D-133: one request at a time, so two callers never send back to back
+                with _REQUEST_LOCK:
+                    step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
+            else:
+                step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
         except Exception as exc:                     # one prospect's failure never stops the others
             stats["error"] = f"{row['full_name']}: {str(exc)[:300]}"
             said = plain(str(exc)[:300])               # D-111: in plain words, not ReachHunt's HTTP reply
@@ -97,6 +105,24 @@ def email_wait(db: Database, cfg: Any) -> float:
     row = db.one("SELECT value FROM system_controls WHERE key=%s", (EMAIL_WAIT_KEY,))
     hours = ((row or {}).get("value") or {}).get("hours")
     return float(hours) if hours in EMAIL_WAIT_CHOICES else float(cfg.linkedin.send.accept_wait_hours)
+
+
+QUEUED = "Queued: "                          # D-133: the start of waiting_for while a request waits for its gap
+_REQUEST_LOCK = threading.Lock()             # the worker and the web routes run in one process (Railway)
+
+
+def request_gap(cfg: Any, row_id: str) -> dt.timedelta:
+    """D-133: how long after the previous request this one may go: between min_gap and max_gap minutes, spread by
+    the row's id, so it is fixed for the row (the same answer every run) but never the same beat twice."""
+    lo, hi = cfg.linkedin.send.min_gap_minutes, cfg.linkedin.send.max_gap_minutes
+    spread = int(hashlib.sha256(str(row_id).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return dt.timedelta(minutes=lo + (hi - lo) * spread)
+
+
+def next_request_at(db: Database, cfg: Any, row_id: str) -> dt.datetime | None:
+    """D-133: the earliest time this row's request may go; None when no request has gone yet."""
+    last = db.one("SELECT max(inviting_at) AS t FROM engine_linkedin_outreach")["t"]
+    return (last + request_gap(cfg, row_id)).astimezone(dt.timezone.utc) if last else None
 
 
 def _hours(x: "Ctx", kind: str) -> float:
@@ -265,6 +291,11 @@ def _planned(x: Ctx, row: dict) -> None:
             x.stats["requests"] += 1
             return
         client.delete_campaigns([row["rh_campaign_id"]])
+    due = next_request_at(x.db, x.cfg, str(row["id"]))
+    if due and x.now < due:
+        s = x.cfg.linkedin.send
+        return _wait(x, row, f"{QUEUED}LinkedIn requests go one by one, {s.min_gap_minutes:g} to {s.max_gap_minutes:g} "
+                             f"minutes apart; this one goes at about {due:%H:%M} UTC")
     note, message = draft["linkedin_note"], draft["linkedin_message"]
     if "{" in message or "}" in message or "{" in note or "}" in note:
         return _wait(x, row, "the texts contain { or }, which ReachHunt reads as fill-in markers: edit them out first")

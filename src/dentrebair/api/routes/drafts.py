@@ -11,7 +11,9 @@ from dentrebair.api import presentable
 from dentrebair.api.web import Web, _404
 
 REVIEW_NOTICES = {     # D-066: what a Send that did not send right away did, shown on the review page it returns to
-    "email_queued": "Approved. The email goes on its own if LinkedIn gets no answer in time, and not at all if they reply there."}
+    "email_queued": "Approved. The email goes on its own if LinkedIn gets no answer in time, and not at all if they reply there.",
+    "linkedin_queued": "Approved and queued. LinkedIn requests go one by one, 10 to 17 minutes apart, so LinkedIn sees no burst. "
+                       "The LinkedIn section shows when this one goes."}
 
 
 def register(app: FastAPI, w: Web) -> None:
@@ -234,6 +236,9 @@ def register(app: FastAPI, w: Web) -> None:
                 if stats.get("skipped"):
                     raise HTTPException(409, f"not sent: {stats['skipped']}")
                 if after["state"] == before["state"]:
+                    from dentrebair.engine.linkedin_send import QUEUED
+                    if (after["waiting_for"] or "").startswith(QUEUED):       # D-133: it goes on its turn
+                        return back(f"/engine/opportunities/{row['opportunity_id']}?done=linkedin_queued")
                     raise HTTPException(409, "not sent: " + presentable.prose(after["waiting_for"] or "waiting for the next step"))
             elif action == "find_email":           # D-067: steps 1 and 2, then ReachHunt one step on, now
                 from dentrebair.engine.email_lookup import find_now

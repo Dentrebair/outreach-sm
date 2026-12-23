@@ -250,7 +250,7 @@ def register(app: FastAPI, w: Web) -> None:
         from urllib.parse import quote
         from dentrebair.api import presentable
         from dentrebair.engine import drafts as dr
-        from dentrebair.engine.linkedin_send import run_outreach
+        from dentrebair.engine.linkedin_send import QUEUED, run_outreach
         from dentrebair.engine.plain_errors import plain
         from dentrebair.engine.sending import SendError
         db, cid = runtime().db, uid(campaign_id)
@@ -261,7 +261,7 @@ def register(app: FastAPI, w: Web) -> None:
             raise HTTPException(400, "tick the companies to send to first")
         if not channels:
             raise HTTPException(400, "tick LinkedIn DM, Email or both")
-        done = {"linkedin": 0, "email": 0, "dry_run": 0, "queued": 0, "unconfirmed": 0}
+        done = {"linkedin": 0, "li_queued": 0, "email": 0, "dry_run": 0, "queued": 0, "unconfirmed": 0}
         skipped, refused = 0, []
         rh = sender = None
         for s in board.statuses(db, cid, company_ids=ids):
@@ -284,7 +284,9 @@ def register(app: FastAPI, w: Web) -> None:
                             rh, sender = outreach_deps()
                         stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=str(s.opportunity["id"]))
                         after = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE id=%s", (li["id"],))
-                        if stats.get("skipped") or after["state"] == "planned":
+                        if after["state"] == "planned" and (after["waiting_for"] or "").startswith(QUEUED):
+                            done["li_queued"] += 1                # D-133: it goes on its turn, 10 to 17 minutes apart
+                        elif stats.get("skipped") or after["state"] == "planned":
                             refused.append(f"{name} (LinkedIn): " + presentable.prose(stats.get("skipped") or after["waiting_for"]
                                                                                        or "not sent"))
                         else:
@@ -300,7 +302,8 @@ def register(app: FastAPI, w: Web) -> None:
                         done["email" if got == "sent" else got] += 1
                     except (dr.DraftError, SendError) as exc:
                         refused.append(f"{name} (email): {plain(str(exc)).removeprefix('not sent: ')}")
-        words = {"linkedin": "LinkedIn request{s} sent", "email": "email{s} sent",
+        words = {"linkedin": "LinkedIn request{s} sent", "li_queued": "LinkedIn request{s} queued, going one by one 10 to 17 minutes apart",
+                 "email": "email{s} sent",
                  "dry_run": "email{s} recorded as a dry run (live sending is off)",
                  "queued": "email{s} waiting for LinkedIn, as your wait setting says", "unconfirmed": "email{s} being confirmed"}
         parts = [f"{n} " + words[k].format(s="" if n == 1 else "s") for k, n in done.items() if n]

@@ -66,6 +66,14 @@ class LinkedInSendConfig(StrictModel):
     withdraw_after_days: int = Field(ge=7, le=60)       # ReachHunt withdraws a request nobody accepted
     invite_timeout_hours: float = Field(gt=0, le=168)   # ReachHunt never sent the request: email instead
     poll_minutes: int = Field(ge=1, le=240)             # `engine linkedin --loop`: how often the steps run
+    min_gap_minutes: float = Field(ge=0, le=120)        # D-133: connection requests go one by one, at least this far apart
+    max_gap_minutes: float = Field(ge=0, le=180)        # and a random gap up to this, so they never go on a fixed beat
+
+    @model_validator(mode="after")
+    def _gap_order(self) -> "LinkedInSendConfig":
+        if self.max_gap_minutes < self.min_gap_minutes:
+            raise ValueError("max_gap_minutes must be at least min_gap_minutes")
+        return self
 
 
 class LinkedInConfig(StrictModel):

@@ -352,3 +352,27 @@ def test_the_sent_page_switches_views_and_emails_the_linkedin_ones(db, policy, w
     assert r.headers["location"] == "/dashboard#not-emailed"                  # never sent off-site
     page_em = client.get("/sent?view=email").text
     assert 'href="/sent?view=email" aria-current="page"' in page_em and ("No emails sent yet" in page_em or "Follow-ups" in page_em)
+
+
+def test_send_waits_its_turn_and_sent_matches_the_sent_page(db, policy, written):
+    """D-133: Send inside the 10 to 17 minute gap queues the request (a notice, not an error); once it went, the company is
+    under Sent on Ranked opportunities, the same as on the Sent page."""
+    from dentrebair.engine import board
+    from tests.test_engine_linkedin_send import _same_person_in_another_list
+    w = build(db, policy, written, approve=False)
+    cid = db.one("SELECT campaign_id FROM engine_opportunities WHERE id=%s", (w.x.oid,))["campaign_id"]
+    _same_person_in_another_list(db, w.x, state="withdrawn")               # a request went a minute ago
+    db.run("UPDATE engine_linkedin_outreach SET inviting_at=now() - interval '1 minute' WHERE rh_campaign_id='camp-other'")
+    mine = lambda: next(s for s in board.statuses(db, cid) if str(s.opportunity["id"]) == str(w.x.oid))  # noqa: E731
+    assert mine().bucket != "sent"
+    client, html, csrf = page(w)
+    r = client.post(f"/engine/drafts/{w.x.did}/action", follow_redirects=False,
+                    data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
+    assert r.status_code == 303 and r.headers["location"].endswith("?done=linkedin_queued")
+    assert "Approved and queued" in client.get(r.headers["location"]).text
+    assert li(db, w.x.oid)["state"] == "planned" and dr.active_approval(db, w.x.did, part="linkedin") is not None
+    db.run("UPDATE engine_linkedin_outreach SET inviting_at=now() - interval '1 hour' WHERE state='withdrawn'")
+    go(w, dt.datetime.now(dt.timezone.utc))                                 # the worker's next run: its turn now
+    assert li(db, w.x.oid)["state"] == "inviting", li(db, w.x.oid)["waiting_for"]
+    assert mine().bucket == "sent"
+    assert "LinkedIn DMs <b>1</b>" in client.get("/sent").text
