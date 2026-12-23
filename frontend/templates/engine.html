@@ -16,6 +16,7 @@
 {% if deleted %}<div class="banner good" role="status">Deleted {{ deleted }} compan{{ 'y' if deleted == 1 else 'ies' }}{% if list_deleted %} and the list, so you can upload the sheet again{% endif %}.</div>{% endif %}
 {% if moved or kept %}<div class="banner {{ 'good' if moved else 'warn' }}" role="status">{% if moved %}Moved {{ moved }} to <a href="/contacts">Contacts</a>.{% endif %}{% if kept %} {{ kept }} not finished, kept here.{% endif %}</div>{% endif %}
 {% if emails >= 0 %}<div class="banner {{ 'warn' if email_note else 'good' }}" role="status">{% if emails %}FullEnrich is searching for {{ emails }} email{{ '' if emails == 1 else 's' }}. Results show on each draft within about 10 minutes.{% else %}No email search started.{% endif %}{% if email_note %} {{ email_note|prose }}{% endif %}</div>{% endif %}
+{% if sent %}<div class="banner {{ 'warn' if refused else 'good' }}" role="status">{{ sent }}</div>{% endif %}
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if upload.filename == 'pasted.csv' %}Added from your pasted text{% else %}Uploaded {{ upload.filename }}{% endif %}{% if r.appended %}, added to this list{% endif %}.</b></p>
 <ul class="points"><li>{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}</li>
@@ -52,11 +53,19 @@
 <label class="check"><input type="checkbox" data-select-done="companies"> Select done</label>
 <button class="secondary" formaction="/engine/campaigns/{{ cid }}/companies/move" title="Move the ticked finished companies to Contacts">{{ icon('done_hand') }} Move to contacts</button>
 <button class="secondary" title="Retry a stopped step, or start a company ahead of its batch">{{ icon('play') }} Run selected</button>
+<details class="pop send-pop"><summary class="btn">{{ icon('send') }} Send selected</summary>
+<div class="pop-form pop-down" role="group" aria-label="Send to the ticked companies">
+<p><b>Send to the ticked companies</b> that have drafts ready</p>
+<label class="check"><input type="checkbox" name="channels" value="linkedin" checked> LinkedIn DM</label>
+<p class="muted check-note">The connection request with its note</p>
+<label class="check"><input type="checkbox" name="channels" value="email" checked> Email</label>
+<p class="muted">Each goes exactly as its draft. Already sent ones are skipped.</p>
+<button formaction="/engine/campaigns/{{ cid }}/send" data-confirm="Send the chosen messages to every ticked company with drafts ready, exactly as drafted?">{{ icon('send') }} Send</button></div></details>
 {% if fe_ready and no_linkedin %}<button class="secondary" formaction="/engine/campaigns/{{ cid }}/find-emails" title="Search FullEnrich for the email of everyone here who is not on LinkedIn and has no address yet. 1 credit per email found.">{{ icon('search') }} Find emails ({{ no_linkedin }} not on LinkedIn)</button>{% endif %}
 <button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies, whatever stage they reached? Their research, drafts and LinkedIn steps are removed. Ticking them all deletes the list too, so you can upload the sheet again.">{{ icon('delete') }} Delete selected</button></div>{% endif %}
 {% macro head() %}<thead><tr><th class="pick"><span class="visually-hidden">Select</span></th><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th><th class="pick"><span class="visually-hidden">Run or delete</span></th></tr></thead>{% endmacro %}
 {% macro row(s) %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
-<tr><td class="pick"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}"{% if s.movable %} data-done="1"{% endif %}></td><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ cname }}</a>
+<tr><td class="pick"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}"{% if s.movable %} data-done="1"{% endif %}>{% if s.draft %}<input type="hidden" name="seen_{{ s.company.id }}" value="{{ s.draft.content_hash }}">{% endif %}</td><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ cname }}</a>
 <span class="sub">{{ s.note.challenge|truncate(90) if s.note and s.note.challenge else s.company.canonical_domain or '' }}</span></td>
 <td class="who">{% if s.buyer %}{{ s.buyer.full_name }}<span class="sub">{{ s.buyer.role }}</span>{% elif s.contacts %}{{ s.contacts|length }} from your upload<span class="sub">one is chosen next</span>{% else %}<span class="muted">Found next</span>{% endif %}</td>
 <td class="nobreak">{{ s.channel }}{% for f in s.flags %}<span class="sub warn">{{ (f)|prose }}</span>{% endfor %}</td>

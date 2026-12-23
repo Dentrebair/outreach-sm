@@ -482,7 +482,9 @@ A step whose task failed shows **Try again** on the company page: a new task doi
 `POST /engine/campaigns/{id}/retry`, D-072). On the board, every company has a tick box and a play button at the end of its
 row (D-081); **Select all** and **Run selected** do the same for many (`POST /engine/campaigns/{id}/run`,
 D-078). Run tries every stopped step again, starts a company still waiting for its batch, and wakes the worker at
-once. A refused action returns to its page with the message at the top (D-081). A research stop is one
+once; it never sends. **Send selected** (D-131, `POST /engine/campaigns/{id}/send`) sends the ticked companies' drafts on
+the chosen channels (LinkedIn DM, Email or both) exactly as each draft page's Send would, using the content hashes
+rendered on the list page. A refused action returns to its page with the message at the top (D-081). A research stop is one
 short line; the model's longer reason is folded under **Why**.
 The trash icon beside the title deletes an uploaded list after one confirmation: its companies (those in no other
 list), research, drafts and tasks go, so the sheet can be uploaded again from scratch; spending rows stay, unlinked.

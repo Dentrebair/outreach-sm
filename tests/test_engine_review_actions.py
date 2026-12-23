@@ -294,3 +294,37 @@ def test_a_changed_email_is_not_sent_from_the_dashboard_and_says_why(db, policy,
     page_after = client.get("/dashboard").text
     assert "1 not sent:" in page_after and "changed since you opened it" in page_after and not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))
     assert client.post("/dashboard/send-emails", data={"csrf": csrf}, follow_redirects=False).status_code in (303, 422)
+
+
+# ---------------------------------------------------------------- D-131: Send selected on the list page
+def test_send_selected_sends_linkedin_and_email_for_the_ticked_companies(db, policy, written, monkeypatch):
+    from urllib.parse import unquote
+    monkeypatch.setattr("dentrebair.cli.wake_worker", lambda: None)
+    w = build(db, policy, written, approve=False)
+    client, _, csrf = page(w)
+    d = db.one("SELECT campaign_id, company_id FROM engine_drafts WHERE id=%s", (w.x.did,))
+    cid, co = d["campaign_id"], d["company_id"]
+    html = client.get(f"/engine?campaign={cid}").text
+    assert "Send selected" in html and 'name="channels" value="linkedin"' in html and 'name="channels" value="email"' in html
+    seen = html.split(f'name="seen_{co}" value="', 1)[1].split('"', 1)[0]
+    form = {"csrf": csrf, "companies": str(co), "channels": ["linkedin", "email"]}
+    r = client.post(f"/engine/campaigns/{cid}/send", data={**form, f"seen_{co}": "0" * 64}, follow_redirects=False)
+    note = unquote(r.headers["location"])
+    assert "changed since you opened it" in note and not w.rh.client.campaigns       # a changed draft is never sent unseen
+    r = client.post(f"/engine/campaigns/{cid}/send", data={**form, f"seen_{co}": seen}, follow_redirects=False)
+    note = unquote(r.headers["location"])
+    assert r.status_code == 303 and "1 LinkedIn request sent" in note and "refused=0" in note
+    assert li(db, w.x.oid)["state"] != "planned" and dr.active_approval(db, w.x.did) is not None   # the email is approved too
+    r = client.post(f"/engine/campaigns/{cid}/send", data={**form, "channels": ["linkedin"], f"seen_{co}": seen},
+                    follow_redirects=False)
+    assert "1 skipped" in unquote(r.headers["location"])                               # never twice
+
+
+def test_send_selected_needs_a_channel_and_a_company(db, policy, written):
+    w = build(db, policy, written, approve=False)
+    client, _, csrf = page(w)
+    cid = db.one("SELECT campaign_id FROM engine_drafts WHERE id=%s", (w.x.did,))["campaign_id"]
+    r = client.post(f"/engine/campaigns/{cid}/send", data={"csrf": csrf, "channels": "email"}, follow_redirects=False)
+    assert r.status_code == 400 and "tick the companies" in r.text.lower()
+    r = client.post(f"/engine/campaigns/{cid}/send", data={"csrf": csrf, "companies": str(w.x.co)}, follow_redirects=False)
+    assert r.status_code == 400 and "linkedin dm, email or both" in r.text.lower() and not w.rh.client.campaigns
