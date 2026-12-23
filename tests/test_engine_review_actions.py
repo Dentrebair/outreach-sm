@@ -310,10 +310,12 @@ def test_send_selected_sends_linkedin_and_email_for_the_ticked_companies(db, pol
     form = {"csrf": csrf, "companies": str(co), "channels": ["linkedin", "email"]}
     r = client.post(f"/engine/campaigns/{cid}/send", data={**form, f"seen_{co}": "0" * 64}, follow_redirects=False)
     note = unquote(r.headers["location"])
-    assert "changed since you opened it" in note and not w.rh.client.campaigns       # a changed draft is never sent unseen
+    assert "2 not sent" in note and not w.rh.client.campaigns                       # a changed draft is never sent unseen
+    from dentrebair.engine import send_batches as sb
+    assert all("changed since you opened it" in i["detail"] for i in sb.progress(db, cid)["items"])
     r = client.post(f"/engine/campaigns/{cid}/send", data={**form, f"seen_{co}": seen}, follow_redirects=False)
     note = unquote(r.headers["location"])
-    assert r.status_code == 303 and "1 LinkedIn request sent" in note and "refused=0" in note
+    assert r.status_code == 303 and "2 sending" in note and "refused=0" in note
     assert li(db, w.x.oid)["state"] != "planned" and dr.active_approval(db, w.x.did) is not None   # the email is approved too
     r = client.post(f"/engine/campaigns/{cid}/send", data={**form, "channels": ["linkedin"], f"seen_{co}": seen},
                     follow_redirects=False)

@@ -1,0 +1,240 @@
+"""D-135: Send selected as a batch the worker finishes, with a progress ring on the list page.
+
+The click (lists.py) approves what was on the operator's screen and records one item per company and channel. Then:
+
+  LinkedIn  the connection request goes as before (D-133: one by one, 10 to 17 minutes apart); its state is read from
+            engine_linkedin_outreach.
+  Email     an email waiting for LinkedIn (the wait setting) is `queued` and goes when the wait ends, as before. Every
+            other email is sent by `run` here, on each worker pass, in two phases per batch:
+              1 enriching: every email without an address gets the review page's Find email (`find_now`: the published
+                address and the common patterns, then ReachHunt, then FullEnrich); the lookup job moves it on. An
+                address found is attached only when rated valid, on the company's domain and not suppressed (D-063's
+                rule, because the operator approved the text before the address was known). When every search ended
+                without one, the item is `no_address`. Nothing in the batch is sent during this phase.
+              2 sending: once no email in the batch is still being looked up, each one with an address is sent through
+                the normal sender (every send check runs again).
+A draft edited, regenerated or rejected after the click is not sent: its approval no longer matches.
+
+`progress` gives the latest batch of a list for the ring: sent / total, and what the rest are waiting on.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any, Callable
+
+from dentrebair.engine.email_lookup import OPEN
+from dentrebair.engine.plain_errors import plain
+from dentrebair.persistence.db import Database
+
+ACTOR = "engine:send_batch"
+SENT_OUTCOMES = ("sent", "dry_run", "unconfirmed")
+FAILED_OUTCOMES = ("refused", "no_address")
+MAX_LOOKUPS = 2                 # Find email at most twice per item: ReachHunt (or the free checks), then FullEnrich
+SHOW_FOR = dt.timedelta(days=3)
+
+
+# ---------------------------------------------------------------- the click
+def create(db: Database, campaign_id: str, channels: list[str], *, actor: str) -> str:
+    return str(db.one("INSERT INTO engine_send_batches(campaign_id, channels, created_by) VALUES (%s,%s,%s) RETURNING id",
+                      (campaign_id, sorted(channels), actor))["id"])
+
+
+def add(db: Database, batch_id: str, *, opportunity_id: str, draft_id: str, company: str, channel: str,
+        outcome: str | None = None, detail: str | None = None) -> None:
+    db.run("INSERT INTO engine_send_batch_items(batch_id, opportunity_id, draft_id, company_name, channel, outcome, detail) "
+           "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (batch_id, opportunity_id, channel) DO UPDATE SET outcome=EXCLUDED.outcome, "
+           "detail=EXCLUDED.detail, updated_at=now()", (batch_id, opportunity_id, draft_id, company[:200], channel, outcome,
+                                                        (detail or None) and detail[:500]))
+
+
+def dismiss(db: Database, batch_id: str) -> None:
+    db.run("UPDATE engine_send_batches SET dismissed_at=now() WHERE id=%s", (batch_id,))
+
+
+# ---------------------------------------------------------------- the worker
+def _set(db: Database, item_id: str, **cols: Any) -> None:
+    sets = ", ".join(f"{k}=%s" for k in cols)
+    db.run(f"UPDATE engine_send_batch_items SET {sets}, updated_at=now() WHERE id=%s", (*cols.values(), item_id))
+
+
+def _lookups(db: Database, contact_id: str) -> dict[str, str]:
+    return {r["provider"]: r["status"] for r in db.all("SELECT provider, status FROM engine_email_lookups WHERE contact_id=%s",
+                                                       (contact_id,))}
+
+
+def run(db: Database, send: Callable[[str], str], lookup: Callable[[str, str], dict], *, fullenrich_on: bool,
+        actor: str = ACTOR) -> dict[str, int]:
+    """Move every open email item on (the worker runs this every pass). `send(draft_id)` sends one approved draft through
+    the normal sender and returns sent / dry_run / unconfirmed, or raises with the refusal; `lookup(opportunity_id,
+    contact_id)` is the review page's Find email for the buyer."""
+    stats = {"sent": 0, "refused": 0, "looking": 0, "no_address": 0, "waiting": 0}
+    q = ("SELECT i.id, i.batch_id, i.opportunity_id, i.draft_id, i.lookups, d.status, d.recipient, d.contact_id "
+         "FROM engine_send_batch_items i JOIN engine_drafts d ON d.id = i.draft_id "
+         "WHERE i.channel='email' AND i.outcome IS NULL ORDER BY i.updated_at, i.id")
+    # phase 1, enriching: settle drafts that changed, and look up every missing address
+    for r in db.all(q):
+        iid = str(r["id"])
+        if r["status"] == "sent":
+            _set(db, iid, outcome="sent", detail=None)
+            continue
+        if r["status"] != "approved":
+            _set(db, iid, outcome="refused", detail="the email was edited, regenerated or rejected after Send; open it and send it again")
+            stats["refused"] += 1
+            continue
+        if not r["recipient"]:
+            _enrich(db, r, lookup, fullenrich_on=fullenrich_on, stats=stats)
+    # phase 2, sending: only batches where no email is still being looked up
+    rows = db.all(q)
+    enriching = {str(r["batch_id"]) for r in rows if not r["recipient"]}
+    for r in rows:
+        if str(r["batch_id"]) in enriching or not r["recipient"] or r["status"] != "approved":
+            continue
+        iid = str(r["id"])
+        try:
+            got = send(str(r["draft_id"]))
+        except Exception as exc:                         # every refusal (send checks, limits, the mail service) is shown
+            why = plain(str(exc)).removeprefix("not sent: ")
+            if "limit" in why.lower():                   # today's limit: it goes on a later pass, still open
+                _set(db, iid, detail=f"waiting: {why}")
+                stats["waiting"] += 1
+                break
+            _set(db, iid, outcome="refused", detail=why)
+            stats["refused"] += 1
+            continue
+        _set(db, iid, outcome=got if got in SENT_OUTCOMES else "unconfirmed", detail=None)
+        stats["sent"] += 1
+    return stats
+
+
+def _enrich(db: Database, r: dict, lookup: Callable[[str, str], dict], *, fullenrich_on: bool, stats: dict) -> None:
+    """One email without an address: start or follow its Find email, or close it as no_address."""
+    iid = str(r["id"])
+    if r["contact_id"] is None:
+        _set(db, iid, outcome="refused", detail="no buyer was identified for this company, so there is no one to look up")
+        stats["refused"] += 1
+        return
+    found = _lookups(db, str(r["contact_id"]))
+    if any(s in OPEN for s in found.values()):
+        stats["looking"] += 1                        # the lookup job moves it on
+        return
+    tried_fe = "fullenrich" in found
+    if r["lookups"] < MAX_LOOKUPS and (r["lookups"] == 0 or (fullenrich_on and not tried_fe)):
+        out = lookup(str(r["opportunity_id"]), str(r["contact_id"]))
+        _set(db, iid, lookups=r["lookups"] + 1, detail="finding the email address")
+        stats["looking"] += 1
+        fe = out.get("fullenrich") or {}
+        stopped = out.get("stopped") or fe.get("stopped")
+        if stopped and not out.get("found") and not any(s in OPEN for s in _lookups(db, str(r["contact_id"])).values()):
+            _set(db, iid, outcome="no_address", detail=plain(str(stopped)))
+            stats["looking"] -= 1
+            stats["no_address"] += 1
+        return
+    _set(db, iid, outcome="no_address", detail=_no_address_detail(db, str(r["contact_id"])))
+    stats["no_address"] += 1
+
+
+def _no_address_detail(db: Database, contact_id: str) -> str:
+    rows = db.all("SELECT provider, status, detail FROM engine_email_lookups WHERE contact_id=%s ORDER BY updated_at", (contact_id,))
+    if not rows:
+        return "no email address was found"
+    said = "; ".join(f"{r['provider'].replace('reachhunt', 'ReachHunt').replace('fullenrich', 'FullEnrich')}: "
+                     f"{(r['detail'] or r['status']).strip()[:140]}" for r in rows)
+    return f"no usable email address was found ({said})"
+
+
+# ---------------------------------------------------------------- the ring
+def _li_state(db: Database, opportunity_id: str) -> tuple[str, str | None]:
+    from dentrebair.engine.board import SENT_LI
+    from dentrebair.engine.linkedin_send import QUEUED
+    li = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE opportunity_id=%s AND route='linkedin' "
+                "ORDER BY updated_at DESC LIMIT 1", (opportunity_id,))
+    if li is None:
+        return "failed", "not on LinkedIn"
+    if li["state"] in SENT_LI:
+        return "sent", None
+    if li["state"] != "planned":
+        return "failed", (li["waiting_for"] or li["state"])
+    w = li["waiting_for"] or ""
+    return ("queued", w.removeprefix(QUEUED).strip(" :") or None) if w.startswith(QUEUED) else ("sending", w or None)
+
+
+def item_state(db: Database, item: dict) -> tuple[str, str | None]:
+    """sent, failed, finding (an email address), sending, queued (a LinkedIn request on its turn) or waiting (an email
+    waiting for LinkedIn, per the wait setting); with a short detail. `progress` turns an email that has its address
+    while others are still being looked up into ready."""
+    o = item["outcome"]
+    if item["channel"] == "email":
+        if item["draft_status"] == "sent" or o in SENT_OUTCOMES:
+            return "sent", ("recorded as a dry run (live sending is off)" if o == "dry_run" else
+                            "being confirmed in the Sent folder" if o == "unconfirmed" else None)
+        if o in FAILED_OUTCOMES:
+            return "failed", item["detail"]
+        if o == "queued":
+            return "waiting", "goes after LinkedIn, as your wait setting says"
+        if not item["recipient"]:
+            d = item["detail"] or ""
+            return "finding", None if d.startswith("finding") else (d or None)
+        return "sending", item["detail"]
+    if o == "refused":
+        return "failed", item["detail"]
+    return _li_state(db, str(item["opportunity_id"]))
+
+
+def progress(db: Database, campaign_id: str, *, now: dt.datetime | None = None) -> dict[str, Any] | None:
+    """The list's latest batch not dismissed, from the last three days: totals for the ring and one line per item."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    b = db.one("SELECT * FROM engine_send_batches WHERE campaign_id=%s AND dismissed_at IS NULL AND created_at > %s "
+               "ORDER BY created_at DESC LIMIT 1", (campaign_id, now - SHOW_FOR))
+    if b is None:
+        return None
+    items = db.all("SELECT i.*, d.status AS draft_status, d.recipient FROM engine_send_batch_items i "
+                   "JOIN engine_drafts d ON d.id = i.draft_id WHERE i.batch_id=%s ORDER BY i.company_name, i.channel", (b["id"],))
+    states = [(it, *item_state(db, it)) for it in items]
+    enriching = any(st == "finding" for _, st, _ in states)
+    counts = {"sent": 0, "failed": 0, "finding": 0, "ready": 0, "sending": 0, "queued": 0, "waiting": 0}
+    lines = []
+    for it, state, detail in states:
+        if enriching and state == "sending" and it["channel"] == "email":
+            state, detail = "ready", "address found; sends once every address is checked"
+        counts[state] += 1
+        lines.append({"company": it["company_name"], "channel": it["channel"], "state": state, "detail": detail})
+    total = len(items)
+    busy = counts["finding"] + counts["ready"] + counts["sending"] + counts["queued"]
+    # enriching: the ring counts email addresses checked (found or given up on); then it counts messages sent
+    to_enrich = [st for it, st, _ in states if it["channel"] == "email" and it["outcome"] != "queued"]
+    enrich_done = sum(1 for st in to_enrich if st != "finding")
+    phase = "enriching" if enriching else ("sending" if busy else "done")
+    done, of = (enrich_done, len(to_enrich)) if enriching else (counts["sent"], total)
+    return {"id": str(b["id"]), "total": total, "sent": counts["sent"], "counts": counts, "items": lines,
+            "phase": phase, "done": done, "of": of, "percent": round(100 * done / of) if of else 0,
+            "finished": busy == 0, "created_at": b["created_at"],
+            "headline": _headline(phase, done, of, counts["sent"], total), "summary": _summary(counts)}
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _headline(phase: str, done: int, of: int, sent: int, total: int) -> str:
+    if phase == "enriching":
+        return f"Enriching emails: {done} of {of} checked"
+    if phase == "sending":
+        return f"Sending: {sent} of {total} sent"
+    return f"All {total} sent" if sent == total else f"Finished: {sent} of {total} sent"
+
+
+def _summary(c: dict[str, int]) -> str:
+    bits = []
+    if c["finding"]:
+        bits.append(f"{c['finding']} finding the email address")
+    if c["ready"]:
+        bits.append(f"{_plural(c['ready'], 'address', 'addresses')} found, sending once every address is checked")
+    if c["sending"]:
+        bits.append(f"{c['sending']} sending")
+    if c["queued"]:
+        bits.append(f"{_plural(c['queued'], 'LinkedIn request', 'LinkedIn requests')} queued, one every 10 to 17 minutes")
+    if c["waiting"]:
+        bits.append(f"{_plural(c['waiting'], 'email', 'emails')} waiting for LinkedIn, as your wait setting says")
+    if c["failed"]:
+        bits.append(f"{c['failed']} not sent")
+    return " · ".join(bits) or "Every message went."

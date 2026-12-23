@@ -1,0 +1,189 @@
+"""D-135: Send selected as a batch the worker finishes, with a progress ring.
+
+The click approves the version on the operator's screen; an email with no address is approved too (the text is bound),
+the worker runs Find email for it, and sends it once an address is attached under D-063's rule. When every search ends
+without one, the item says so. The list page shows sent / total and one line per company.
+
+Synthetic fixtures; ReachHunt a fake, the mailbox `FakeTransport`, the lookup scripted.
+"""
+from __future__ import annotations
+
+from urllib.parse import unquote
+
+import pytest
+
+from dentrebair.engine import drafts as dr
+from dentrebair.engine import send_batches as sb
+from tests.engine_kit import DOMAIN, draft_of, outreach, work  # noqa: F401
+from tests.test_engine_linkedin import ActivityClient, chosen  # noqa: F401
+from tests.test_engine_linkedin_send import build, li, written  # noqa: F401
+from tests.test_engine_linkedin_texts import planned  # noqa: F401
+from tests.test_engine_review_actions import page
+
+pytestmark = pytest.mark.critical
+
+
+def email_only(db, w):
+    """Sara off the LinkedIn route: her email does not wait for LinkedIn."""
+    db.run("UPDATE engine_linkedin_outreach SET route='email', state='emailing' WHERE opportunity_id=%s", (w.x.oid,))
+
+
+def click(w, channels, *, monkeypatch, seen=None):
+    monkeypatch.setattr("dentrebair.cli.wake_worker", lambda: None)
+    client, _, csrf = page(w)
+    d = w.db.one("SELECT campaign_id, company_id FROM engine_drafts WHERE id=%s", (w.x.did,))
+    cid, co = d["campaign_id"], d["company_id"]
+    html = client.get(f"/engine?campaign={cid}").text
+    seen = seen or html.split(f'name="seen_{co}" value="', 1)[1].split('"', 1)[0]
+    r = client.post(f"/engine/campaigns/{cid}/send", follow_redirects=False,
+                    data={"csrf": csrf, "companies": str(co), "channels": channels, f"seen_{co}": seen})
+    return client, cid, unquote(r.headers["location"])
+
+
+def sender_of(w):
+    def send(draft_id):
+        p = w.s.preview(draft_id)
+        rep = w.s.send(draft_id, mailbox_id=str(p.mailbox["id"]), send_hash=p.send_hash, actor=sb.ACTOR)
+        assert rep.status in ("SENT", "DRY_RUN_RECORDED"), rep.detail
+        return {"SENT": "sent", "DRY_RUN_RECORDED": "dry_run"}[rep.status]
+    return send
+
+
+def finds(w, email):
+    """A lookup that finds `email`, rated valid, and attaches it the way ReachHunt's would."""
+    calls = []
+
+    def lookup(opportunity_id, contact_id):
+        calls.append(contact_id)
+        em = w.db.one("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider) "
+                      "VALUES (%s,%s,'VALID','reachhunt','reachhunt') RETURNING id", (contact_id, email))
+        dr.use_found_email(w.db, w.x.rt.cfg, opportunity_id, contact_id, str(em["id"]), email, actor="test")
+        return {"found": True}
+    return lookup, calls
+
+
+def test_send_selected_finds_the_missing_address_then_sends_the_email(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    assert draft_of(db, w.x.oid)["recipient"] is None
+    client, cid, note = click(w, ["email"], monkeypatch=monkeypatch)
+    assert "1 sending" in note and "refused=0" in note
+    assert dr.active_approval(db, w.x.did) is not None and draft_of(db, w.x.oid)["recipient_bound"] is False
+    p = sb.progress(db, cid)
+    assert (p["total"], p["sent"], p["counts"]["finding"], p["finished"]) == (1, 0, 1, False)
+    assert (p["phase"], p["done"], p["of"], p["headline"]) == ("enriching", 0, 1, "Enriching emails: 0 of 1 checked")
+    html = client.get(f"/engine?campaign={cid}").text
+    assert 'aria-label="Enriching emails: 0 of 1 checked"' in html and ">Enriching<" in html and "data-busy" in html
+
+    lookup, calls = finds(w, f"sara.haddad@{DOMAIN}")
+    first = sb.run(db, sender_of(w), lookup, fullenrich_on=False)       # enriched, and every address is checked: sent
+    assert calls and first["looking"] == 1 and first["sent"] == 1
+    assert draft_of(db, w.x.oid)["recipient"] == f"sara.haddad@{DOMAIN}"
+    second = sb.run(db, sender_of(w), lookup, fullenrich_on=False)
+    assert second["sent"] == 0 and len(calls) == 1                      # looked up once, sent once
+    assert [o["status"] for o in db.all("SELECT status FROM outbox WHERE engine_draft_id=%s", (w.x.did,))] == ["DRY_RUN_RECORDED"]
+    p = sb.progress(db, cid)
+    assert (p["sent"], p["total"], p["percent"], p["finished"]) == (1, 1, 100, True)
+    html = client.get(f"/engine?campaign={cid}").text
+    assert "All 1 sent" in html and 'aria-label="All 1 sent"' in html and "data-busy" not in html
+
+
+def test_an_address_off_the_company_domain_is_never_used(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    _, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
+    lookup, _ = finds(w, "sara@gmail.com")
+    sb.run(db, sender_of(w), lookup, fullenrich_on=False)
+    assert draft_of(db, w.x.oid)["recipient"] is None and not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))
+
+
+def test_when_every_search_ends_without_an_address_it_says_so(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    _, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
+    contact = str(draft_of(db, w.x.oid)["contact_id"])
+
+    def nothing(opportunity_id, contact_id):
+        db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, provider, status, reason, detail) "
+               "VALUES (%s,%s,'reachhunt','not_found','Find email pressed','no LinkedIn member matched') "
+               "ON CONFLICT (contact_id, provider) DO UPDATE SET status='not_found'", (contact_id, opportunity_id))
+        return {}
+    sb.run(db, sender_of(w), nothing, fullenrich_on=False)
+    assert sb.progress(db, cid)["counts"]["failed"] == 0                   # searched once; the result is read next pass
+    sb.run(db, sender_of(w), nothing, fullenrich_on=False)
+    p = sb.progress(db, cid)
+    assert (p["counts"]["failed"], p["finished"]) == (1, True)
+    assert "no LinkedIn member matched" in p["items"][0]["detail"] and contact
+
+
+def test_fullenrich_gets_its_turn_before_giving_up(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    _, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
+    turns = []
+
+    def ended(opportunity_id, contact_id):
+        provider = "reachhunt" if not turns else "fullenrich"
+        turns.append(provider)
+        db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, provider, status, reason) "
+               "VALUES (%s,%s,%s,'not_found','Find email pressed')", (contact_id, opportunity_id, provider))
+        return {}
+    for _ in range(4):
+        sb.run(db, sender_of(w), ended, fullenrich_on=True)
+    assert turns == ["reachhunt", "fullenrich"] and sb.progress(db, cid)["counts"]["failed"] == 1
+
+
+def test_an_email_waiting_for_linkedin_is_queued_and_the_request_counted(db, policy, written, monkeypatch):
+    w = build(db, policy, written, approve=False)
+    _, cid, note = click(w, ["linkedin", "email"], monkeypatch=monkeypatch)
+    assert "refused=0" in note
+    items = {i["channel"]: i for i in db.all("SELECT * FROM engine_send_batch_items")}
+    assert items["email"]["outcome"] == "queued" and items["linkedin"]["outcome"] is None
+    p = sb.progress(db, cid)
+    assert (p["counts"]["waiting"], p["counts"]["sent"], p["total"]) == (1, 1, 2)       # the request went
+    assert li(db, w.x.oid)["state"] != "planned"
+
+
+def test_a_draft_changed_after_the_page_loaded_is_listed_as_not_sent(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    client, cid, note = click(w, ["email"], monkeypatch=monkeypatch, seen="0" * 64)
+    assert "1 not sent" in note and dr.active_approval(db, w.x.did) is None
+    p = sb.progress(db, cid)
+    assert p["counts"]["failed"] == 1 and "changed since you opened it" in p["items"][0]["detail"]
+    html = client.get(f"/engine?campaign={cid}").text
+    assert "Finished: 0 of 1 sent" in html and "Not sent" in html
+    csrf = html.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    client.post(f"/engine/campaigns/{cid}/send-progress/dismiss", data={"csrf": csrf, "batch": p["id"]})
+    assert sb.progress(db, cid) is None and client.get(f"/engine/campaigns/{cid}/send-progress").json() == {"batch": None}
+
+
+def test_nothing_is_sent_while_an_address_is_still_being_enriched(db, policy, written, monkeypatch):
+    """Enrich first, then send: while a search is still running for any email in the batch, the batch sends nothing."""
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    _, cid, _ = click(w, ["email"], monkeypatch=monkeypatch)
+    sent = []
+
+    def send(draft_id):
+        sent.append(draft_id)
+        return sender_of(w)(draft_id)
+
+    def slow(opportunity_id, contact_id):                                 # ReachHunt takes the lead and keeps looking
+        db.run("INSERT INTO engine_email_lookups(contact_id, opportunity_id, status, reason) VALUES (%s,%s,'finding','test')",
+               (contact_id, opportunity_id))
+        return {"found": False}
+    out = sb.run(db, send, slow, fullenrich_on=False)
+    assert out["looking"] == 1 and not sent
+    p = sb.progress(db, cid)
+    assert (p["phase"], p["headline"], p["counts"]["finding"]) == ("enriching", "Enriching emails: 0 of 1 checked", 1)
+    assert not sb.run(db, send, slow, fullenrich_on=False)["sent"] and not sent      # still searching: nothing goes
+
+    contact = draft_of(db, w.x.oid)["contact_id"]                         # the search finishes with a valid address
+    db.run("UPDATE engine_email_lookups SET status='found' WHERE contact_id=%s", (contact,))
+    em = db.one("INSERT INTO engine_contact_emails(contact_id, email, status, source, provider) "
+                "VALUES (%s,%s,'VALID','reachhunt','reachhunt') RETURNING id", (contact, f"sara.haddad@{DOMAIN}"))
+    dr.use_found_email(db, w.x.rt.cfg, str(w.x.oid), str(contact), str(em["id"]), f"sara.haddad@{DOMAIN}", actor="test")
+    assert sb.run(db, send, slow, fullenrich_on=False)["sent"] == 1 and len(sent) == 1
+    p = sb.progress(db, cid)
+    assert (p["phase"], p["done"], p["of"], p["finished"]) == ("done", 1, 1, True)

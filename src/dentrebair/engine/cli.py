@@ -146,6 +146,39 @@ def _outreach(db) -> dict | None:
     return run_outreach(db, cfg, rh, EngineSender(build_runtime(db=db), cfg, verifier=email_verifier()))
 
 
+def _send_batches(db) -> dict | None:
+    """D-135: send the emails of Send selected batches, finding an address first where there is none (every pass).
+    None when nothing is open."""
+    if db.one("SELECT 1 FROM engine_send_batch_items WHERE channel='email' AND outcome IS NULL LIMIT 1") is None:
+        return None
+    from dentrebair.engine import send_batches
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.email_lookup import find_now
+    from dentrebair.engine.runtime import email_verifier, fullenrich_provider, reachhunt_provider
+    from dentrebair.engine.sending import EngineSender, SendError
+    from dentrebair.orchestrator.runtime import build_runtime
+    cfg = EngineConfig.load(get_policy())
+    verifier = email_verifier()
+    sender = EngineSender(build_runtime(db=db), cfg, verifier=verifier)
+    rh, fe = reachhunt_provider(db=db), fullenrich_provider()
+
+    def send(draft_id: str) -> str:
+        p = sender.preview(draft_id)
+        rep = sender.send(draft_id, mailbox_id=str(p.mailbox["id"]), send_hash=p.send_hash, jurisdiction_ack=False,
+                          actor=send_batches.ACTOR)
+        if rep.status in ("BLOCKED", "LIMIT_REACHED", "DUPLICATE"):
+            raise SendError("not sent: " + (rep.detail or rep.status.lower()))
+        if rep.status == "FAILED":
+            raise SendError("not sent: the mail service refused it (" + (rep.detail or "")[:300] + ")")
+        return {"SENT": "sent", "DRY_RUN_RECORDED": "dry_run"}.get(rep.status, "unconfirmed")
+
+    def lookup(opportunity_id: str, contact_id: str) -> dict:
+        return find_now(db, cfg, rh, verifier, opportunity_id=opportunity_id, contact_id=contact_id,
+                        actor=send_batches.ACTOR, fe=fe)
+
+    return send_batches.run(db, send, lookup, fullenrich_on=fe is not None and cfg.buyers.fullenrich.enabled)
+
+
 def _followups(db) -> dict:
     """D-112: queue the writing of every email follow-up due within five minutes (the operator sends them). D-124: then
     send the ones the operator asked to go now, once written."""

@@ -208,6 +208,9 @@ class EngineLoop:
         if recovered:
             out.append(f"engine: recovered {len(recovered)} stale task(s)")
         out += self._run_tasks(run_one)
+        sent = ecli._send_batches(self.db)            # D-135: Send selected emails, each pass
+        if sent:
+            out.append("send batches " + json.dumps(sent, default=str))
         minutes = EngineConfig.load(get_policy()).linkedin.send.poll_minutes
         if now - self.last_linkedin >= minutes * 60:
             self.last_linkedin = now

@@ -129,3 +129,37 @@ document.addEventListener("change", function (e) {
   if (!name || !e.target.form) return;
   e.target.form.querySelectorAll('input[name="' + name + '"][data-done]').forEach(function (b) { b.checked = e.target.checked; });
 });
+
+// D-135: the Send selected ring fills as messages go. Every 5 seconds while the batch is busy; when it finishes the
+// page reloads once to show each company's result.
+(function () {
+  var box = document.querySelector("[data-send-progress][data-busy]");
+  if (!box || !window.fetch) return;
+  var phase = box.querySelector('[aria-current="step"]');
+  phase = phase ? phase.getAttribute("data-sp-phase") : null;
+  function tick() {
+    fetch(box.getAttribute("data-send-progress"), { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        var b = data && data.batch;
+        if (!b) return;
+        if (b.finished) { window.location.reload(); return; }
+        box.querySelector(".ring-fill").setAttribute("stroke-dasharray", b.percent + " 100");
+        var ring = box.querySelector(".send-ring");
+        ring.setAttribute("aria-valuenow", b.percent);
+        ring.setAttribute("aria-label", b.headline);
+        box.querySelector('[data-sp="count"]').textContent = b.done + "/" + b.of;
+        box.querySelector('[data-sp="unit"]').textContent = b.phase === "enriching" ? "checked" : "sent";
+        box.querySelector('[data-sp="headline"]').textContent = b.headline;
+        box.querySelector('[data-sp="summary"]').textContent = b.summary;
+        box.querySelectorAll("[data-sp-phase]").forEach(function (li) {
+          if (li.getAttribute("data-sp-phase") === b.phase) li.setAttribute("aria-current", "step");
+          else li.removeAttribute("aria-current");
+        });
+        if (b.phase !== phase) { phase = b.phase; window.location.reload(); return; }
+        setTimeout(tick, 5000);
+      })
+      .catch(function () { setTimeout(tick, 15000); });
+  }
+  setTimeout(tick, 5000);
+})();

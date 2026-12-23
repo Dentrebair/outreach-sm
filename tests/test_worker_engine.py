@@ -10,7 +10,7 @@ from dentrebair.engine import tasks
 
 def test_worker_runs_tasks_and_the_linkedin_steps_every_two_minutes(monkeypatch):
     queue = ["t1", "t2"]
-    calls = {"linkedin": 0}
+    calls = {"linkedin": 0, "batches": 0}
     rt = SimpleNamespace(budget=None, gateway=None, handlers={}, cfg=SimpleNamespace(lease_seconds=60, parallel_tasks=1))
     monkeypatch.setattr(ecli, "_runtime", lambda db: rt)
     monkeypatch.setattr(tasks, "recover_stale", lambda db, budget: [])
@@ -22,6 +22,11 @@ def test_worker_runs_tasks_and_the_linkedin_steps_every_two_minutes(monkeypatch)
     for name in ("_linkedin_checks", "_lookups", "_outreach", "_followups"):
         monkeypatch.setattr(ecli, name, step)
 
+    def batches(db):
+        calls["batches"] += 1
+        return None
+    monkeypatch.setattr(ecli, "_send_batches", batches)
+
     loop = cli.EngineLoop(db=None)
     first = loop.tick(now=10_000)
     assert [x for x in first if x.startswith("engine task")] == ["engine task t1 completed", "engine task t2 completed"]
@@ -31,6 +36,7 @@ def test_worker_runs_tasks_and_the_linkedin_steps_every_two_minutes(monkeypatch)
     assert "engine task t3 completed" in second and calls["linkedin"] == 8
     loop.tick(now=10_000 + 150)                                      # sooner than poll_minutes: tasks only
     assert calls["linkedin"] == 8
+    assert calls["batches"] == 3                                     # D-135: Send selected emails, every pass
 
 
 def test_the_worker_runs_tasks_side_by_side_and_never_one_twice(monkeypatch):
@@ -54,7 +60,7 @@ def test_the_worker_runs_tasks_side_by_side_and_never_one_twice(monkeypatch):
 
     monkeypatch.setattr(tasks, "run_one", run_one)
     monkeypatch.setattr(tasks, "recover_stale", lambda *a: [])
-    for name in ("_linkedin_checks", "_lookups", "_outreach", "_followups"):
+    for name in ("_linkedin_checks", "_lookups", "_outreach", "_followups", "_send_batches"):
         monkeypatch.setattr(ecli, name, lambda db: {})
     loop = cli.EngineLoop(db=None, max_tasks=8)
     loop.rt = SimpleNamespace(budget=None, gateway=None, handlers={}, cfg=SimpleNamespace(lease_seconds=60, parallel_tasks=4))

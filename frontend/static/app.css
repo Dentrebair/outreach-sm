@@ -731,3 +731,22 @@ details.how > ul { margin-top: var(--space-xs); }
 .fu-held { margin-top: var(--space-xl); }
 .fu-held > summary { cursor: pointer; font-weight: 600; }
 .fu-held table { margin-top: var(--space-s); }
+
+/* D-135: Send selected progress: a large ring of sent / total, what the rest wait on, one line per company */
+.send-progress { position: relative; display: flex; gap: var(--space-lg); align-items: flex-start; margin-block: var(--space-md); padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-paper-2); }
+.send-ring { position: relative; display: inline-grid; place-items: center; flex: none; width: 88px; height: 88px; }
+.send-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.send-ring circle { fill: none; stroke-width: 3.2; }
+.send-ring b { font-size: 1.15rem; font-variant-numeric: tabular-nums; line-height: 1; }
+.send-ring { align-content: center; }
+.send-ring small { font-size: 0.7rem; color: var(--color-ink-2); line-height: 1; margin-top: 2px; }
+.send-phases { display: flex; gap: var(--space-sm); margin: 0 0 var(--space-2xs); padding: 0; list-style: none; font-size: 0.8rem; color: var(--color-ink-2); }
+.send-phases li { padding: 1px var(--space-xs); border-radius: 999px; border: 1px solid var(--color-rule); }
+.send-phases li[aria-current="step"] { border-color: var(--color-info); color: var(--color-info); font-weight: 600; }
+.send-progress.done .ring-fill { stroke: var(--color-success); }
+.send-progress-text { min-width: 0; flex: 1; }
+.send-progress-text p { margin: 0 0 var(--space-2xs); }
+.send-items { margin: var(--space-xs) 0 0; padding: 0; list-style: none; display: grid; gap: var(--space-2xs); }
+.send-items li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs); }
+.send-co { font-weight: 600; }
+.send-dismiss { position: absolute; top: var(--space-xs); right: var(--space-xs); }

@@ -484,7 +484,19 @@ row (D-081); **Select all** and **Run selected** do the same for many (`POST /en
 D-078). Run tries every stopped step again, starts a company still waiting for its batch, and wakes the worker at
 once; it never sends. **Send selected** (D-131, `POST /engine/campaigns/{id}/send`) sends the ticked companies' drafts on
 the chosen channels (LinkedIn DM, Email or both) exactly as each draft page's Send would, using the content hashes
-rendered on the list page. A refused action returns to its page with the message at the top (D-081). A research stop is one
+rendered on the list page. D-135: the click approves those versions and records a send batch
+(`engine_send_batches` / `engine_send_batch_items`, `engine/send_batches.py`); the LinkedIn request goes as before
+(D-133, one by one), an email waiting for LinkedIn is queued per the wait setting, and every other email is handled by
+the worker on each pass (`send_batches.run`) in two phases per batch. **Enriching:** every email with no address is
+approved with its text bound (as on the LinkedIn route, D-063) and the worker runs Find email for the buyer
+(`find_now`: published address and patterns, then ReachHunt, then FullEnrich, at most two searches); an address is
+attached only when rated valid, on the company's domain and not suppressed, and when every search ended without one the
+item is "no address". Nothing in the batch is sent while any of its emails is still being looked up. **Sending:** then
+each email with an address goes through the normal sender. A large ring at the top of the list shows the phase:
+addresses checked / emails while enriching, then sent / total, with what the rest wait on and one line per company; it
+updates every 5 seconds while the batch is busy (`GET /engine/campaigns/{id}/send-progress`) and can be hidden once
+finished.
+A refused action returns to its page with the message at the top (D-081). A research stop is one
 short line; the model's longer reason is folded under **Why**.
 The trash icon beside the title deletes an uploaded list after one confirmation: its companies (those in no other
 list), research, drafts and tasks go, so the sheet can be uploaded again from scratch; spending rows stay, unlinked.

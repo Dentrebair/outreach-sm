@@ -19,7 +19,7 @@ def register(app: FastAPI, w: Web) -> None:
     (runtime, read_upload, operator, csrf, render, back, engine_cfg, engine_rt, limits_today, uid, fullenrich) = (
         w.runtime, w.read_upload, w.operator, w.csrf, w.render, w.back, w.engine_cfg, w.engine_rt,
         w.limits_today, w.uid, w.fullenrich)
-    outreach_deps, send_email = w.outreach_deps, w.send_email
+    outreach_deps, send_email, email_waits_for_linkedin = w.outreach_deps, w.send_email, w.email_waits_for_linkedin
 
     @app.get("/engine", response_class=HTMLResponse)
     def engine_home(request: Request, campaign: str | None = None, uploaded: str | None = None, ran: int = 0, deleted: int = 0, list_deleted: int = 0,
@@ -27,6 +27,7 @@ def register(app: FastAPI, w: Web) -> None:
                     email_note: str = "", sent: str = "", refused: int = 0, user: str = Depends(operator)):
         from dentrebair.engine.email_lookup import not_on_linkedin
         from dentrebair.engine.sales import metrics, rank
+        from dentrebair.engine.send_batches import progress as send_progress
         campaign = uid(campaign)
         db = runtime().db
         campaigns = db.all("SELECT k.id, k.name, k.status, k.config, k.created_at FROM engine_research_campaigns k "
@@ -56,7 +57,8 @@ def register(app: FastAPI, w: Web) -> None:
                       no_linkedin=len(not_on_linkedin(db, cid)) if cid and is_upload_campaign(camp) else 0,
                       fe_ready=fullenrich() is not None and engine_cfg().buyers.fullenrich.enabled,
                       sf=stage if stage in ("waiting", "working", "queued", "sent", "stopped") else "",
-                      batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None)
+                      batches=batches(db, engine_cfg(), cid) if is_upload_campaign(camp) else None,
+                      send_batch=send_progress(db, cid) if cid else None)
 
     @app.get("/engine/campaigns/{campaign_id}/progress")
     def engine_progress(campaign_id: str, ids: str = "", user: str = Depends(operator)):
@@ -243,13 +245,15 @@ def register(app: FastAPI, w: Web) -> None:
 
     @app.post("/engine/campaigns/{campaign_id}/send", dependencies=[Depends(csrf)])
     async def engine_send_selected(campaign_id: str, request: Request, user: str = Depends(operator)):
-        """D-131: Send selected on the list page. For each ticked company with drafts ready, the chosen channels go,
-        exactly as its draft page's Send would: the LinkedIn connection request with its note, and/or the email. The
-        drafts sent are the versions on the list page when it was loaded (their content hashes); one changed since is
-        refused. Already-sent parts are skipped; each refusal is listed by company."""
+        """D-131, D-135: Send selected on the list page. The click approves, for each ticked company with drafts ready,
+        the versions on the list page when it was loaded (their content hashes; one changed since is refused) and
+        records a batch. The LinkedIn request goes as on the draft page (one by one, D-133). Each email is sent by the
+        worker (send_batches.run): one with no address yet is looked up first (Find email), then sent. The list page
+        shows the batch's progress ring. Already-sent parts are skipped."""
         from urllib.parse import quote
         from dentrebair.api import presentable
         from dentrebair.engine import drafts as dr
+        from dentrebair.engine import send_batches as sb
         from dentrebair.engine.linkedin_send import QUEUED, run_outreach
         from dentrebair.engine.plain_errors import plain
         from dentrebair.engine.sending import SendError
@@ -261,8 +265,8 @@ def register(app: FastAPI, w: Web) -> None:
             raise HTTPException(400, "tick the companies to send to first")
         if not channels:
             raise HTTPException(400, "tick LinkedIn DM, Email or both")
-        done = {"linkedin": 0, "li_queued": 0, "email": 0, "dry_run": 0, "queued": 0, "unconfirmed": 0}
-        skipped, refused = 0, []
+        batch = sb.create(db, cid, list(channels), actor=user)
+        added, skipped, refused = 0, 0, 0
         rh = sender = None
         for s in board.statuses(db, cid, company_ids=ids):
             name = s.company["name"].split("|")[0].strip()
@@ -271,10 +275,14 @@ def register(app: FastAPI, w: Web) -> None:
                 skipped += 1
                 continue
             did, seen = str(d["id"]), str(form.get(f"seen_{s.company['id']}") or "")
+            oid = str(s.opportunity["id"])
+            item = lambda channel, outcome=None, detail=None: sb.add(db, batch, opportunity_id=oid, draft_id=did, company=name,
+                                                                      channel=channel, outcome=outcome, detail=detail)
             if "linkedin" in channels:
                 li = s.linkedin
                 if li is None or li["route"] != "linkedin":
-                    refused.append(f"{name}: not on LinkedIn")
+                    item("linkedin", "refused", "not on LinkedIn")
+                    refused += 1
                 elif li["state"] != "planned":
                     skipped += 1                                  # the request already went
                 else:
@@ -282,40 +290,51 @@ def register(app: FastAPI, w: Web) -> None:
                         dr.approve_seen(db, engine_cfg(), did, part="linkedin", seen=seen, actor=user)
                         if rh is None:
                             rh, sender = outreach_deps()
-                        stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=str(s.opportunity["id"]))
+                        stats = run_outreach(db, engine_cfg(), rh, sender, actor=user, opportunity_id=oid)
                         after = db.one("SELECT state, waiting_for FROM engine_linkedin_outreach WHERE id=%s", (li["id"],))
-                        if after["state"] == "planned" and (after["waiting_for"] or "").startswith(QUEUED):
-                            done["li_queued"] += 1                # D-133: it goes on its turn, 10 to 17 minutes apart
-                        elif stats.get("skipped") or after["state"] == "planned":
-                            refused.append(f"{name} (LinkedIn): " + presentable.prose(stats.get("skipped") or after["waiting_for"]
-                                                                                       or "not sent"))
+                        if stats.get("skipped") or (after["state"] == "planned" and not (after["waiting_for"] or "").startswith(QUEUED)):
+                            item("linkedin", "refused", presentable.prose(stats.get("skipped") or after["waiting_for"] or "not sent"))
+                            refused += 1
                         else:
-                            done["linkedin"] += 1
+                            item("linkedin")
+                            added += 1
                     except (dr.DraftError, SendError) as exc:
-                        refused.append(f"{name} (LinkedIn): {plain(str(exc)).removeprefix('not sent: ')}")
+                        item("linkedin", "refused", plain(str(exc)).removeprefix("not sent: "))
+                        refused += 1
             if "email" in channels:
                 if d["status"] == "sent":
                     skipped += 1
-                else:
-                    try:
-                        got = send_email(did, seen=seen, user=user)
-                        done["email" if got == "sent" else got] += 1
-                    except (dr.DraftError, SendError) as exc:
-                        refused.append(f"{name} (email): {plain(str(exc)).removeprefix('not sent: ')}")
-        words = {"linkedin": "LinkedIn request{s} sent", "li_queued": "LinkedIn request{s} queued, going one by one 10 to 17 minutes apart",
-                 "email": "email{s} sent",
-                 "dry_run": "email{s} recorded as a dry run (live sending is off)",
-                 "queued": "email{s} waiting for LinkedIn, as your wait setting says", "unconfirmed": "email{s} being confirmed"}
-        parts = [f"{n} " + words[k].format(s="" if n == 1 else "s") for k, n in done.items() if n]
-        if skipped:
-            parts.append(f"{skipped} skipped (already sent or no drafts yet)")
-        if refused:
-            parts.append(f"{len(refused)} not sent: " + ". ".join(refused))
-        note = (". ".join(parts) or "Nothing to send") + "."
-        if "linkedin" in channels or "email" in channels:
-            from dentrebair.cli import wake_worker
-            wake_worker()
-        return back(f"/engine?campaign={cid}&sent={quote(note[:600])}&refused={len(refused)}")
+                    continue
+                try:
+                    if email_waits_for_linkedin(db, d["opportunity_id"]):
+                        send_email(did, seen=seen, user=user)     # approved now; it goes after LinkedIn's turn
+                        item("email", "queued")
+                    else:
+                        dr.approve_seen(db, engine_cfg(), did, part="email", seen=seen, actor=user, find_later=True)
+                        item("email", None, None if d.get("recipient") else "finding the email address")
+                    added += 1
+                except (dr.DraftError, SendError) as exc:
+                    item("email", "refused", plain(str(exc)).removeprefix("not sent: "))
+                    refused += 1
+        parts = [f"{added} sending" if added else "", f"{skipped} skipped (already sent or no drafts yet)" if skipped else "",
+                 f"{refused} not sent (see the list below)" if refused else ""]
+        note = ". ".join(p for p in parts if p) or "Nothing to send"
+        from dentrebair.cli import wake_worker
+        wake_worker()
+        return back(f"/engine?campaign={cid}&sent={quote(note[:600] + '.')}&refused={refused}")
+
+    @app.get("/engine/campaigns/{campaign_id}/send-progress")
+    def engine_send_progress(campaign_id: str, user: str = Depends(operator)):
+        """D-135: the latest Send selected batch of the list, for its progress ring (polled while it is busy)."""
+        from dentrebair.engine import send_batches as sb
+        p = sb.progress(runtime().db, uid(campaign_id))
+        return {"batch": None} if p is None else {"batch": {**p, "created_at": p["created_at"].isoformat()}}
+
+    @app.post("/engine/campaigns/{campaign_id}/send-progress/dismiss", dependencies=[Depends(csrf)])
+    def engine_send_progress_dismiss(campaign_id: str, batch: str = Form(...), user: str = Depends(operator)):
+        from dentrebair.engine import send_batches as sb
+        sb.dismiss(runtime().db, uid(batch))
+        return back(f"/engine?campaign={uid(campaign_id)}")
 
     @app.post("/engine/campaigns/{campaign_id}/find-emails", dependencies=[Depends(csrf)])
     def engine_find_emails(campaign_id: str, user: str = Depends(operator)):

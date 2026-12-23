@@ -810,11 +810,13 @@ def recipient_problem(db: Database, draft: dict) -> str | None:
     return None
 
 
-def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part: str = "email") -> str:
+def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part: str = "email", find_later: bool = False) -> str:
     """Binds this exact version of one part. `email` (the default): recipient, subject, body, and the image when ticked;
     everything is rechecked first. D-063: a draft whose buyer is on the LinkedIn route may be approved before an
     address is known; the approval then binds the email text, and an address found later is attached under
-    `_attach_after_approval`'s rule. `linkedin`: the connection note and first message (`approve_linkedin`)."""
+    `_attach_after_approval`'s rule. `linkedin`: the connection note and first message (`approve_linkedin`).
+    D-135: `find_later` (Send selected on the list page) lets any draft without an address be approved the same way:
+    the text is bound, the worker looks the address up, and only an address attached under that same rule is sent to."""
     if part == "linkedin":
         return approve_linkedin(db, cfg, draft_id, actor=actor)
     if part != "email":
@@ -831,7 +833,7 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part:
         if found:
             raise DraftError("blocked: " + "; ".join(found))
         from dentrebair.engine.linkedin_texts import route
-        unbound = not row["recipient"] and route(db, row) is not None
+        unbound = not row["recipient"] and (find_later or route(db, row) is not None)
         why = None if unbound else recipient_problem(db, row)
         if why:
             raise DraftError(why)
@@ -928,7 +930,8 @@ def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
         audit(c, actor, "engine:draft_rejected", "engine_draft", draft_id, {"reason": reason[:500]})
 
 
-def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, seen: str, actor: str) -> None:
+def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, seen: str, actor: str,
+                 find_later: bool = False) -> None:
     """D-066 (operator, 2026-12-12): the review page has no Approve button; Send is the approval of the version on the
     operator's screen. `seen` is that version's content hash: a draft that changed since the page was opened (a
     regenerate finished, an edit in another tab) is refused, never approved unseen. An approval that still matches the
@@ -942,7 +945,7 @@ def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, s
     current = email_hash(row) if part == "email" else linkedin_hash(row)
     if ap and ap["content_hash"] == current and (part != "email" or row["status"] == DraftStatus.APPROVED):
         return
-    approve(db, cfg, draft_id, actor=actor, part=part)
+    approve(db, cfg, draft_id, actor=actor, part=part, find_later=find_later)
 
 
 def active_approval(db: Database, draft_id: str, part: str = "email") -> dict | None:
