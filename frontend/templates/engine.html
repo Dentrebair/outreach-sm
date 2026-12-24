@@ -23,7 +23,7 @@
 <div class="send-progress-text" data-sp-phase="{{ sb.phase }}">{% if sb.step %}<p class="send-step" data-sp="step">{{ sb.step }}</p>{% endif %}
 <h3 class="send-title" data-sp="title">{{ sb.title }}</h3>
 <ul class="send-points" data-sp="points">{% for p in sb.points %}<li>{{ p }}</li>{% endfor %}</ul>
-<details class="send-each"><summary>Show each company ({{ sb.total }})</summary><ul class="send-items">{% for it in sb['items'] %}<li><span class="send-co">{{ it.company }}</span> <span class="muted">{{ 'LinkedIn' if it.channel == 'linkedin' else 'Email' }}</span> {{ stage({'sent': 'done', 'failed': 'stopped', 'finding': 'working', 'sending': 'working', 'queued': 'queued', 'waiting': 'queued'}[it.state], {'sent': 'Sent', 'failed': 'Not sent', 'finding': 'Finding address', 'sending': 'Sending', 'queued': 'Queued', 'waiting': 'After LinkedIn'}[it.state]) }}{% if it.detail %} <span class="muted">{{ (it.detail)|prose }}</span>{% endif %}</li>{% endfor %}</ul></details></div>
+<details class="send-each"><summary>Show each company ({{ sb['items']|length }})</summary><ul class="send-items">{% for it in sb['items'] %}<li><span class="send-co">{{ it.company }}</span> <span class="muted">{{ 'LinkedIn' if it.channel == 'linkedin' else 'Email' }}</span> {{ stage({'sent': 'done', 'failed': 'stopped', 'finding': 'working', 'sending': 'working', 'queued': 'queued', 'waiting': 'queued', 'earlier': 'done'}[it.state], {'sent': 'Sent', 'failed': 'Not sent', 'finding': 'Finding address', 'sending': 'Sending', 'queued': 'Queued', 'waiting': 'After LinkedIn', 'earlier': 'Already done'}[it.state]) }}{% if it.detail %} <span class="muted">{{ (it.detail)|prose }}</span>{% endif %}</li>{% endfor %}</ul></details></div>
 {% if sb.finished %}<form method="post" action="/engine/campaigns/{{ cid }}/send-progress/dismiss" class="send-dismiss"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="batch" value="{{ sb.id }}"><button class="icon-btn" aria-label="Hide this progress" title="Hide">{{ icon('reject') }}</button></form>{% endif %}
 </section>{% endif %}</div>
 {% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
@@ -68,7 +68,10 @@
 <label class="check"><input type="checkbox" name="channels" value="linkedin" checked> LinkedIn DM</label>
 <p class="muted check-note">The connection request with its note</p>
 <label class="check"><input type="checkbox" name="channels" value="email" checked> Email</label>
-<p class="muted">Each goes exactly as its draft. Already sent ones are skipped.</p>
+<p class="muted">Each goes exactly as its draft. Anything already sent is listed with what happened, not sent again.</p>
+{% if country_rules.review %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1"> I checked the cold-email rules for {{ country_rules.review|join(', ') }}</label>
+<p class="muted check-note">Without this tick, emails to those countries are not sent.</p>{% endif %}
+{% if country_rules.block %}<p class="muted">{{ country_rules.block|join(', ') }}: blocked by your sending rules, never emailed.</p>{% endif %}
 <button formaction="/engine/campaigns/{{ cid }}/send" data-confirm="Send the chosen messages to every ticked company with drafts ready, exactly as drafted?">{{ icon('send') }} Send</button></div></details>
 {% if fe_ready and no_linkedin %}<button class="secondary" formaction="/engine/campaigns/{{ cid }}/find-emails" title="Search FullEnrich for the email of everyone here who is not on LinkedIn and has no address yet. 1 credit per email found.">{{ icon('search') }} Find emails ({{ no_linkedin }} not on LinkedIn)</button>{% endif %}
 <button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies? They move to Contacts, labelled sent or not sent, and work not yet sent stops.">{{ icon('delete') }} Delete selected</button></div>{% endif %}

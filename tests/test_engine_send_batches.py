@@ -251,3 +251,79 @@ def test_send_releases_a_held_search_and_moves_on_after_an_hour(db, policy, writ
     sb.run(db, sender_of(w), never, fullenrich_on=False, now=later)
     p = sb.progress(db, cid)
     assert p["finished"] and p["counts"]["failed"] == 1 and "no answer within 60 minutes" in p["items"][0]["detail"]
+
+
+# ---------------------------------------------------------------- D-140: nothing redone; one tick for the countries
+def test_sending_again_lists_what_was_already_done_and_redoes_nothing(db, policy, written, monkeypatch):
+    w = build(db, policy, written, approve=False)
+    monkeypatch.setattr("dentrebair.cli.wake_worker", lambda: None)
+    client, _, csrf = page(w)
+    d = db.one("SELECT campaign_id, company_id FROM engine_drafts WHERE id=%s", (w.x.did,))
+    cid, co = d["campaign_id"], d["company_id"]
+    seen = client.get(f"/engine?campaign={cid}").text.split(f'name="seen_{co}" value="', 1)[1].split('"', 1)[0]
+    form = {"csrf": csrf, "companies": str(co), "channels": ["linkedin", "email"], f"seen_{co}": seen}
+    client.post(f"/engine/campaigns/{cid}/send", data=form, follow_redirects=False)
+    tasks = db.one("SELECT count(*) AS n FROM engine_research_tasks")["n"]
+    state = li(db, w.x.oid)["state"]
+    r = client.post(f"/engine/campaigns/{cid}/send", data=form, follow_redirects=False)
+    note = unquote(r.headers["location"])
+    assert "2 already done earlier, nothing redone" in note and " sending" not in note, note
+    assert db.one("SELECT count(*) AS n FROM engine_research_tasks")["n"] == tasks and li(db, w.x.oid)["state"] == state
+    p = sb.progress(db, cid)
+    assert (p["counts"]["earlier"], p["total"], p["headline"]) == (2, 0, "Nothing new to send")
+    details = {i["channel"]: i["detail"] for i in p["items"]}
+    assert details["email"].startswith("already on its way from your Send")
+    assert "request" in details["linkedin"]
+    html = client.get(f"/engine?campaign={cid}").text
+    assert ">Already done<" in html and "already done before this Send" in html
+
+
+def test_a_company_with_no_drafts_is_named_with_what_to_do(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    monkeypatch.setattr("dentrebair.cli.wake_worker", lambda: None)
+    client, _, csrf = page(w)
+    d = db.one("SELECT campaign_id, company_id FROM engine_drafts WHERE id=%s", (w.x.did,))
+    db.run("UPDATE engine_drafts SET opportunity_id=opportunity_id WHERE id=%s", (w.x.did,))
+    db.run("DELETE FROM engine_draft_versions WHERE draft_id=%s", (w.x.did,))
+    db.run("DELETE FROM engine_draft_approvals WHERE draft_id=%s", (w.x.did,))
+    db.run("DELETE FROM engine_drafts WHERE id=%s", (w.x.did,))
+    r = client.post(f"/engine/campaigns/{d['campaign_id']}/send", follow_redirects=False,
+                    data={"csrf": csrf, "companies": str(d["company_id"]), "channels": "email"})
+    note = unquote(r.headers["location"])
+    assert "1 have no drafts yet, so nothing was sent to them" in note and "Press Run selected" in note and "refused=1" in note
+
+
+def test_one_tick_covers_a_review_country_and_is_kept_for_the_later_send(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    co = db.one("SELECT company_id FROM engine_drafts WHERE id=%s", (w.x.did,))["company_id"]
+    db.run("UPDATE engine_companies SET country='IE' WHERE id=%s", (co,))                 # Ireland: "review"
+    client, _, csrf = page(w)
+    cid = db.one("SELECT campaign_id FROM engine_drafts WHERE id=%s", (w.x.did,))["campaign_id"]
+    html = client.get(f"/engine?campaign={cid}").text
+    assert "I checked the cold-email rules for Ireland" in html and 'name="jurisdiction_ack"' in html
+    seen = html.split(f'name="seen_{co}" value="', 1)[1].split('"', 1)[0]
+    monkeypatch.setattr("dentrebair.cli.wake_worker", lambda: None)
+    client.post(f"/engine/campaigns/{cid}/send", follow_redirects=False,
+                data={"csrf": csrf, "companies": str(co), "channels": "email", f"seen_{co}": seen, "jurisdiction_ack": "1"})
+    ap = db.one("SELECT jurisdiction_ack FROM engine_draft_approvals WHERE draft_id=%s AND part='email' AND status='active'",
+                (w.x.did,))
+    assert ap["jurisdiction_ack"] is True
+    lookup, _ = finds(w, f"sara.haddad@{DOMAIN}")
+    assert sb.run(db, sender_of(w), lookup, fullenrich_on=False)["sent"] == 1                # the worker's send honours it
+
+
+def test_without_the_tick_a_review_country_is_not_sent(db, policy, written, monkeypatch):
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    co = db.one("SELECT company_id FROM engine_drafts WHERE id=%s", (w.x.did,))["company_id"]
+    db.run("UPDATE engine_companies SET country='IE' WHERE id=%s", (co,))
+    click(w, ["email"], monkeypatch=monkeypatch)
+    lookup, _ = finds(w, f"sara.haddad@{DOMAIN}")
+
+    def checked(draft_id):
+        p = w.s.preview(draft_id)
+        assert any(c.name == "jurisdiction_requirements" and not c.passed for c in p.checks)
+        return "refused"
+    sb.run(db, checked, lookup, fullenrich_on=False)
+    assert not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))

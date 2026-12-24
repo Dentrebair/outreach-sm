@@ -169,7 +169,7 @@
   {% if followup %}{% call fact('clock', 'Follow-ups') %}<dd class="events">{% for n, at in followup.sent %}<span class="event" title="Follow-up {{ n }} sent">{{ icon('send') }}{{ n }}: {{ at|when }}</span>{% endfor %}
     {% if followup.stopped %}{{ stage('stopped', 'Stopped', (followup.stopped)|prose) }}<span class="muted">{{ (followup.stopped)|prose }}</span>
     {% elif followup.next %}<a href="/followups">{{ stage('queued', 'Follow-up ' ~ followup.next) }}</a><span class="muted">due {{ followup.due|when }}</span>
-    {% elif not followup_conf.active %}<a href="/mailboxes#followups" class="muted">Off</a>
+    {% elif not followup_conf.active %}<a href="/followups#fu-settings" class="muted">Off</a>
     {% elif followup.first %}{{ stage('done', 'All sent') }}{% endif %}</dd>{% endcall %}{% endif %}
   {% call fact('words', 'Words') %}<dd class="{{ 'words-over' if words > max_words }}">{{ words }} of {{ max_words }} words{% if words > max_words %}<span class="visually-hidden">, over the limit</span>{% endif %}</dd>{% endcall %}
   {% if dry_run and open %}{% call fact('pause', 'Sending') %}<dd class="muted">Live sending is off: Send records a dry run and nothing leaves.</dd>{% endcall %}{% endif %}

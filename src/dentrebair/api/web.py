@@ -273,9 +273,9 @@ def build(app: FastAPI) -> Web:
             seen = r.db.one("SELECT content_hash FROM engine_drafts WHERE id=%s", (did,))["content_hash"]
         elif not row["recipient"] and not waits:
             raise SendError("not sent: there is no recipient yet; enter their address in the Send box")
-        dr.approve_seen(r.db, engine_cfg(), did, part="email", seen=seen, actor=user)
+        dr.approve_seen(r.db, engine_cfg(), did, part="email", seen=seen, actor=user, jurisdiction_ack=ack)
         if waits:
-            return "queued"
+            return "queued"                                # D-140: the tick goes with it, for the send after LinkedIn
         sender = EngineSender(r, engine_cfg(), verifier=email_verifier(r.settings, r.policy))
         p = sender.preview(did)
         rep = sender.send(did, mailbox_id=str(p.mailbox["id"]), send_hash=p.send_hash, jurisdiction_ack=ack, actor=user)

@@ -71,7 +71,13 @@ document.addEventListener("change", function (e) {
   function inUse(el) {
     var a = document.activeElement;
     if (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
-    return !!el.querySelector('input[type="checkbox"]:checked, textarea');
+    // D-140: only a field you changed (a tick, a typed edit) holds the section; untouched text boxes don't
+    return Array.prototype.some.call(el.querySelectorAll("input, textarea, select"), function (f) {
+      if (f.type === "checkbox" || f.type === "radio") return f.checked !== f.defaultChecked;
+      if (f.tagName === "SELECT") return Array.prototype.some.call(f.options, function (o) { return o.selected !== o.defaultSelected; });
+      if (f.type === "hidden") return false;
+      return f.value !== f.defaultValue;
+    });
   }
   function swap(el, fresh) {
     el.setAttribute("data-live", fresh.getAttribute("data-live") || "30");

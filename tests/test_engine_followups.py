@@ -172,8 +172,9 @@ def test_resaving_keeps_the_start(db):
 def test_the_controls_page_saves_the_days_and_prompts(db, policy, drafted):
     w = build(db, policy, drafted)
     client = TestClient(create_app(w.rt))
-    page = client.get("/mailboxes")
-    assert 'id="followups"' in page.text and 'name="prompt4"' in page.text and 'name="shared"' in page.text
+    assert 'id="fu-settings"' not in client.get("/mailboxes").text          # D-140: moved to Follow-ups
+    page = client.get("/followups")
+    assert 'id="fu-settings"' in page.text and 'name="prompt4"' in page.text and 'name="shared"' in page.text
     csrf = page.text.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     r = client.post("/followups/settings", data={"csrf": csrf, "day1": "2", "day2": "5", "day3": "off", "day4": "off",
                                                  "prompt1": "One (FIXTURE).", "prompt2": "Two (FIXTURE).", "prompt3": "", "prompt4": "",
@@ -182,7 +183,8 @@ def test_the_controls_page_saves_the_days_and_prompts(db, policy, drafted):
     conf = fu.settings(db)
     assert conf["active"] and [s.days for s in conf["steps"]] == [2, 5, None, None]
     assert [s.shared for s in conf["steps"]][:2] == [True, False] and conf["shared"] == "Rules (FIXTURE)."
-    assert "Follow-ups run for every sent email" in client.get("/mailboxes?saved=followups").text
+    assert r.headers["location"].startswith("/followups?saved=followups")
+    assert "Follow-ups run for every sent email" in client.get("/followups?saved=followups").text
 
 
 def test_the_follow_ups_page_sends_skips_and_rewrites(w):
@@ -258,7 +260,7 @@ def test_the_follow_ups_page_offers_send_now_and_send_all_now(w, monkeypatch):
     assert "Upcoming" in page and "Send all now (1)" in page and 'aria-label="Send follow-up 1 to' in page
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     r = client.post("/followups/send-now", data={"csrf": csrf, "draft": str(w.x.did)}, follow_redirects=False)
-    assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
+    assert r.status_code == 303 and "Going%3A%20the%20next%20follow-up%20to" in r.headers["location"]
     assert rows(w.db, w.x.did)[0]["send_now"] is True
     assert "sends when written" in client.get("/followups").text
 
@@ -329,15 +331,23 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
     assert fu.send_now(w.db, w.s, actor="operator", step=2) == {"writing": 0, "sending": 0}     # nobody is due follow-up 2
     client = TestClient(create_app(w.rt))
-    page = client.get("/mailboxes").text
+    page = client.get("/followups").text
     assert 'name="step" value="1"' in page and "Send now (1)" in page and 'name="step" value="2"' not in page
+    assert "Send now (0)" in page and "Nobody is due it yet" in page          # follow-ups 2 to 4 shown, greyed
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     r = client.post("/followups/send-now", data={"csrf": csrf, "step": "1", "day1": "3"}, follow_redirects=False)
-    assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
+    assert r.status_code == 303 and "Going%3A%20follow-up%201%20to%201%20person" in r.headers["location"]
     write_all(w)
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
     assert fu.due_counts(w.db, w.s) == {1: 0, 2: 1, 3: 0, 4: 0}                                # follow-up 2 is next now
+    # D-140: the page lists the follow-up that went, its number and time, and Upcoming says what went last
+    hist = fu.history(w.db, w.s.is_dry_run())
+    assert [h["step"] for h in hist] == [1] and hist[0]["sent_at"] is not None
+    page = client.get("/followups").text
+    sent_part = page.split('id="sent-head"', 1)[1]
+    assert "Follow-up 1" in sent_part and "data-local-time" in sent_part
+    assert "Last sent" in page and fu.last_sent(w.db, w.s.is_dry_run())[w.x.did]["step"] == 1
 
 
 # ---------------------------------------------------------------- D-130: Send now works with automatic follow-ups off
@@ -348,12 +358,12 @@ def test_send_now_works_with_automatic_follow_ups_off(w, monkeypatch):
     assert fu.settings(w.db)["active"] is False and fu.queue_due(w.db, w.s).get("off")      # nothing goes by itself
     assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
     client = TestClient(create_app(w.rt))
-    page = client.get("/mailboxes").text
+    page = client.get("/followups").text
     assert "Send now (1)" in page and 'name="step" value="1"' in page and "Turn follow-ups on" not in page
     assert "Send now only" in client.get("/followups").text
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     r = client.post("/followups/send-now", data={"csrf": csrf, "step": "1"}, follow_redirects=False)
-    assert r.status_code == 303 and "1%20follow-up%20going%20now" in r.headers["location"]
+    assert r.status_code == 303 and "Going%3A%20follow-up%201%20to%201%20person" in r.headers["location"]
     write_all(w)
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]

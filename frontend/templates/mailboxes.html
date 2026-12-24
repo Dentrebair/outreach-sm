@@ -38,39 +38,7 @@
     <p class="note">{% if email_wait == 0 %}Send on an email sends it at once, even while the LinkedIn request is waiting.{% else %}An email you sent waits {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for the request to be accepted, then {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for a reply to the first message. A reply on LinkedIn stops it.{% endif %}</p>
   </div>
 </div>
-{# D-112: up to 4 follow-ups, each a day (after the previous email) and a text; saving approves them #}
-<section id="followups" class="followups" aria-labelledby="fu-head">
-<h2 id="fu-head">Email follow-ups</h2>
-{% if saved == 'followups' %}<div class="banner good" role="status">{% if followups.active %}Saved. Follow-ups run for every sent email.{% else %}Saved. Follow-ups are off.{% endif %}</div>{% endif %}
-<ul class="points points-quiet">
-  <li>The AI writes each one 5 minutes before it's due, with the latest facts</li>
-  <li>It waits on <a href="/followups">Follow-ups</a> for your Send</li>
-  <li>Sent as a reply in the same thread</li>
-  <li>Stops on a reply, bounce or opt-out, or a LinkedIn reply</li>
-  <li>Emails sent earlier get follow-up 1 right away</li>
-  <li>The days only set the automatic follow-ups. Send now works any time, on or off</li>
-</ul>
-<form method="post" action="/followups/settings" class="fu-form"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label class="fu-text"><span class="fu-label">Rules for every follow-up</span>
-  <textarea name="shared" rows="3">{{ followups.shared }}</textarea></label>
-{% for st in followups.steps %}{% set n = loop.index %}<fieldset class="fu-step">
-  <legend>Follow-up {{ n }}</legend>
-  <div class="fu-now">{% if fu_due[n] %}<button formaction="/followups/send-now" formnovalidate name="step" value="{{ n }}"
-    data-confirm="Send follow-up {{ n }} now to all {{ fu_due[n] }} it's next for? The AI writes each from this prompt and the app sends it as soon as it's written. Save first if you changed the prompt.">{{ icon('send') }} Send now ({{ fu_due[n] }})</button>
-    <span class="muted">To everyone who has had {{ 'the first email' if n == 1 else 'follow-up ' ~ (n - 1) }} and not this one yet</span>
-    {% else %}<button type="button" disabled aria-describedby="fu-none-{{ n }}">{{ icon('send') }} Send now (0)</button>
-    <span class="muted" id="fu-none-{{ n }}">Nobody is due follow-up {{ n }} yet</span>{% endif %}</div>
-  <label class="fu-day"><span>Day</span><select name="day{{ n }}" aria-label="Follow-up {{ n }}: days after the previous email">
-    <option value="off"{{ ' selected' if st.days is none }}>Off</option>
-    {% for d in followup_days %}<option value="{{ d }}"{{ ' selected' if st.days == d }}>{{ d }}</option>{% endfor %}</select>
-    <span class="muted">days after the {{ 'first email' if n == 1 else 'follow-up ' ~ (n - 1) }}</span></label>
-  <label class="fu-text"><span class="visually-hidden">Follow-up {{ n }} prompt</span><textarea name="prompt{{ n }}" rows="3" placeholder="What this follow-up should do. Conditions go here too, e.g. if they accepted on LinkedIn, say so.">{{ st.prompt }}</textarea></label>
-  <label class="fu-check"><input type="checkbox" name="shared{{ n }}"{{ ' checked' if st.shared }}> Add the rules for every follow-up</label>
-</fieldset>{% endfor %}
-<div class="actions"><button>{{ icon('approve') }} Save</button>
-<span class="note">{% if followups.active %}On since {{ followups.started_at|when }}{% else %}Off{% endif %}</span></div>
-</form>
-</section>
+<p class="muted">Follow-up days, prompts and Send now are on <a href="/followups">Follow-ups</a>.</p>
 
 <details class="fold-inline tiles-note"><summary>What auto send also needs</summary>
 <ul class="points points-quiet">

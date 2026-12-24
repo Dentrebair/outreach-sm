@@ -26,3 +26,24 @@ def country_code(v: str | None) -> str | None:
     if len(v) == 2 and v.isalpha():
         return v.upper()
     return COUNTRY_CODES.get(v.lower())
+
+
+def country_name(code: str | None) -> str:
+    """D-140: a readable name for an ISO code (the first name listed for it), or the code itself."""
+    if not code:
+        return "no country given"
+    for name, c in COUNTRY_CODES.items():
+        if c == code.upper() and len(name) > 3:
+            return name.title().replace("Of", "of")
+    return code.upper()
+
+
+def send_rules(policy, countries) -> dict[str, list[str]]:
+    """D-140: of these country codes, the names needing the operator's tick ("review") and the blocked ones."""
+    from dentrebair.policies.jurisdiction import JurisdictionRule, rule_for
+    out: dict[str, list[str]] = {"review": [], "block": []}
+    for code in sorted({c for c in countries}, key=lambda c: (c is None, country_name(c))):
+        rule = rule_for(code, policy)
+        if rule in (JurisdictionRule.REVIEW, JurisdictionRule.BLOCK):
+            out[rule.value].append(country_name(code) if code else "companies with no country")
+    return out

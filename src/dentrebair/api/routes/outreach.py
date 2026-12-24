@@ -46,7 +46,8 @@ def register(app: FastAPI, w: Web) -> None:
         dry, since = EngineSender(runtime(), engine_cfg()).is_dry_run(), dash.since_for(period)
         ppl = dash.people(db, dry=dry, since=since, include_earlier=True)            # D-139: every email the database holds
         return render(request, "dashboard.html", people=ppl, unsent=dash.unsent(db), t=dash.totals(db, ppl, dry=dry, since=since), period=period, dry=dry,
-                      boxes=dash.per_mailbox(db, ppl, dry=dry, since=since), li_label=dash.DASH_LI)
+                      boxes=dash.per_mailbox(db, ppl, dry=dry, since=since), li_label=dash.DASH_LI,
+                      days=dash.per_day(db, dry=dry, since=since, tz=runtime().settings.sending_timezone))
 
     @app.post("/dashboard/send-emails", dependencies=[Depends(csrf)])
     async def dashboard_send_emails(request: Request, user: str = Depends(operator)):
@@ -88,18 +89,26 @@ def register(app: FastAPI, w: Web) -> None:
                  [f.get(f"shared{i}") == "on" for i in range(1, STEPS + 1)], str(f.get("shared", "")), actor=user)
         except FollowupError as exc:
             raise HTTPException(422, str(exc))
-        return back("/mailboxes?saved=followups#followups")
+        return back("/followups?saved=followups#fu-settings")
 
     @app.get("/followups", response_class=HTMLResponse)
     def followups_page(request: Request, user: str = Depends(operator)):
         """D-112: the follow-ups the AI wrote, waiting for the operator's Send."""
-        from dentrebair.engine.followups import body_hash, overview, ready, settings as fs
+        from dentrebair.engine.followups import (DAY_CHOICES, body_hash, due_counts, history, last_sent, overview, ready,
+                                                 settings as fs)
         from dentrebair.engine.sending import EngineSender
         db = runtime().db
+        sender = EngineSender(runtime(), engine_cfg())
+        dry = sender.is_dry_run()
         rows = [dict(r, seen=body_hash(r["body"] or ""), words=len((r["body"] or "").split())) for r in ready(db)]
-        later, held = overview(db, EngineSender(runtime(), engine_cfg()))
+        later, held = overview(db, sender)
+        last = last_sent(db, dry)
+        for u in later:
+            u["last"] = last.get(u["draft_id"])
+        # D-140: the days, prompts and per-step Send now live here (they were on Mailboxes & controls)
         return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"), later=later,
-                      held=held,
+                      held=held, sent_log=history(db, dry), followup_days=DAY_CHOICES, fu_due=due_counts(db, sender),
+                      saved=request.query_params.get("saved"),
                       all_now=len(later) + sum(1 for r in rows if r["status"] in ("ready", "writing", "failed") and not r["send_now"]),
                       due_now=sum(1 for r in rows if r["status"] == "ready" and r["due_at"] <= datetime.now(timezone.utc)))
 
@@ -142,8 +151,19 @@ def register(app: FastAPI, w: Web) -> None:
                           step=k)
         n = out["writing"] + out["sending"]
         wake_worker()
-        note = (f"{n} follow-up{'' if n == 1 else 's'} going now: the AI writes each and the app sends it, in a minute or two"
-                if n else "nothing to send now")
+        # D-140: say which follow-up, to whom, and where to see that it went
+        what = f"follow-up {k}" if k else "the next follow-up"
+        if draft:
+            who = runtime().db.one("SELECT ct.full_name, d.recipient FROM engine_drafts d LEFT JOIN engine_contacts ct "
+                                   "ON ct.id=d.contact_id WHERE d.id=%s", (uid(draft),))
+            whom = (who or {}).get("full_name") or (who or {}).get("recipient") or "this person"
+            note = (f"Going: {what} to {whom}. The AI writes it and the app sends it in a minute or two. It then shows "
+                    "under Sent follow-ups with the time it went" if n else
+                    f"Nothing new to send to {whom}: their next follow-up is already on its way, or none is due")
+        else:
+            note = (f"Going: {what} to {n} {'person' if n == 1 else 'people'}. The AI writes each and the app sends it in a "
+                    "minute or two. Each then shows under Sent follow-ups with the time it went" if n else
+                    f"Nothing new to send: {what} is already on its way or sent for everyone due it")
         return back(f"/followups?done={quote(note)}")
 
     @app.post("/followups/send-all", dependencies=[Depends(csrf)])

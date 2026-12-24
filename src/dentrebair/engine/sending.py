@@ -368,6 +368,10 @@ class EngineSender:
             return SendReport("BLOCKED", draft_id, detail=f"this person is written to from {assigned['address']}; reload")
         dry = self.is_dry_run()
         address_ok = self._check_address(draft, dry)
+        if not ack:                       # D-140: a tick given at Send, kept with the approval, covers a later send
+            ap = db.one("SELECT jurisdiction_ack FROM engine_draft_approvals WHERE draft_id=%s AND part='email' "
+                        "AND status='active'", (draft_id,))
+            ack = bool(ap and ap["jurisdiction_ack"])
         checks = self.checks(draft, mailbox, dry, send_hash=send_hash, jurisdiction_ack=ack, address_ok=address_ok)
         if not all(c.passed for c in checks):
             with db.tx() as c:

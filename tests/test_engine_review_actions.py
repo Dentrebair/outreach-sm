@@ -319,7 +319,7 @@ def test_send_selected_sends_linkedin_and_email_for_the_ticked_companies(db, pol
     assert li(db, w.x.oid)["state"] != "planned" and dr.active_approval(db, w.x.did) is not None   # the email is approved too
     r = client.post(f"/engine/campaigns/{cid}/send", data={**form, "channels": ["linkedin"], f"seen_{co}": seen},
                     follow_redirects=False)
-    assert "1 skipped" in unquote(r.headers["location"])                               # never twice
+    assert "1 already done earlier, nothing redone" in unquote(r.headers["location"])  # never twice (D-140: says so)
 
 
 def test_send_selected_needs_a_channel_and_a_company(db, policy, written):

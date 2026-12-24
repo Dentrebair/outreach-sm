@@ -187,9 +187,12 @@ def _li_state(db: Database, opportunity_id: str) -> tuple[str, str | None]:
 
 
 def item_state(db: Database, item: dict) -> tuple[str, str | None]:
-    """sent, failed, finding (an email address), sending, queued (a LinkedIn request on its turn) or waiting (an email
-    waiting for LinkedIn, per the wait setting); with a short detail."""
+    """sent, failed, finding (an email address), sending, queued (a LinkedIn request on its turn), waiting (an email
+    waiting for LinkedIn, per the wait setting) or earlier (D-140: done before this Send, nothing redone); with a short
+    detail."""
     o = item["outcome"]
+    if o == "earlier":
+        return "earlier", item["detail"]
     if item["channel"] == "email":
         if item["draft_status"] == "sent" or o in SENT_OUTCOMES:
             return "sent", ("recorded as a dry run (live sending is off)" if o == "dry_run" else
@@ -216,13 +219,13 @@ def progress(db: Database, campaign_id: str, *, now: dt.datetime | None = None) 
         return None
     items = db.all("SELECT i.*, d.status AS draft_status, d.recipient FROM engine_send_batch_items i "
                    "JOIN engine_drafts d ON d.id = i.draft_id WHERE i.batch_id=%s ORDER BY i.company_name, i.channel", (b["id"],))
-    counts = {"sent": 0, "failed": 0, "finding": 0, "sending": 0, "queued": 0, "waiting": 0}
+    counts = {"sent": 0, "failed": 0, "finding": 0, "sending": 0, "queued": 0, "waiting": 0, "earlier": 0}
     lines = []
     for it in items:
         state, detail = item_state(db, it)
         counts[state] += 1
         lines.append({"company": it["company_name"], "channel": it["channel"], "state": state, "detail": detail})
-    total = len(items)
+    total = len(items) - counts["earlier"]          # D-140: the ring counts what this Send started
     busy = counts["finding"] + counts["sending"] + counts["queued"]
     phase = "sending" if busy else "done"           # D-137: one phase; each email goes as soon as it has its address
     done, of = counts["sent"], total
@@ -240,6 +243,8 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def _headline(phase: str, done: int, of: int, sent: int, total: int) -> str:
+    if total == 0:
+        return "Nothing new to send"
     if phase == "sending":
         return f"Sending: {sent} of {total} sent"
     return f"All {total} sent" if sent == total else f"Finished: {sent} of {total} sent"
@@ -260,4 +265,6 @@ def _points(c: dict[str, int]) -> list[str]:
         bits.append(f"{_plural(c['waiting'], 'email', 'emails')} waiting for LinkedIn")
     if c["failed"]:
         bits.append(f"{c['failed']} not sent")
+    if c["earlier"]:
+        bits.append(f"{c['earlier']} already done before this Send, nothing redone (see each company)")
     return bits or ["Every message went."]

@@ -121,3 +121,27 @@ def test_emails_tied_to_no_draft_still_count_and_list(w):
     row = page.split("Omar@Old-Fixture.example", 1)[0].rsplit("<tr>", 1)[1]
     assert "From a deleted list" in row and "Interested" in row and "/engine/opportunities/" not in row
     assert ">Not used<" in page and 'class="num">1<' in page
+
+
+def test_the_dashboard_counts_each_day(w):
+    """D-140: By day: emails, follow-ups and replies per day in the sending time zone, newest first."""
+    turn_on(w.db, at=dt.datetime.now(dt.timezone.utc))
+    fu.queue_due(w.db, w.s)
+    write_all(w)
+    send_row(w, rows(w.db, w.x.did)[0])
+    msgid = outbox(w.db, w.x.did)[0]["provider_message_id"]
+    w.t.inbox.append(inbound(902, RECIPIENT, in_reply_to=msgid))
+    w.t.texts[902] = "Tell me more."
+    w.rt.llm = ScriptedGateway({"reply_classifier": {"label": "QUESTION", "meeting_requested": False, "summary": "Asks (FIXTURE)."}})
+    MailboxMonitor(w.rt).poll()
+    w.db.run("UPDATE outbox SET accepted_at = accepted_at - interval '3 days', created_at = created_at - interval '3 days' "
+             "WHERE engine_draft_id=%s AND engine_followup_step IS NULL", (w.x.did,))          # the first email went 3 days ago
+    tz = w.rt.settings.sending_timezone
+    days = dash.per_day(w.db, dry=False, tz=tz)
+    assert [(d["emails"], d["followups"], d["replies"]) for d in days] == [(0, 1, 1), (1, 0, 0)]
+    assert days[0]["day"] > days[1]["day"] and (days[0]["day"] - days[1]["day"]).days in (2, 3, 4)
+    week = dash.per_day(w.db, dry=False, tz=tz, since=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
+    assert [(d["emails"], d["followups"]) for d in week] == [(0, 1)]                     # the period filter applies
+    page = TestClient(create_app(w.rt)).get("/dashboard").text
+    by_day = page.split('id="days-head"', 1)[1].split("</section>", 1)[0]
+    assert "<th class=\"num\">Emails</th>" in by_day and by_day.count("<tr><td class=\"nowrap\">") == 2

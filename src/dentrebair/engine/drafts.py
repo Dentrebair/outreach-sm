@@ -810,7 +810,8 @@ def recipient_problem(db: Database, draft: dict) -> str | None:
     return None
 
 
-def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part: str = "email", find_later: bool = False) -> str:
+def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part: str = "email", find_later: bool = False,
+            jurisdiction_ack: bool = False) -> str:
     """Binds this exact version of one part. `email` (the default): recipient, subject, body, and the image when ticked;
     everything is rechecked first. D-063: a draft whose buyer is on the LinkedIn route may be approved before an
     address is known; the approval then binds the email text, and an address found later is attached under
@@ -848,8 +849,8 @@ def approve(db: Database, cfg: EngineConfig, draft_id: str, *, actor: str, part:
         h = email_hash({**row, "recipient_bound": not unbound})
         c.execute("UPDATE engine_draft_approvals SET status='invalidated', invalidated_reason='superseded' WHERE draft_id=%s "
                   "AND part='email' AND status='active'", (draft_id,))
-        aid = str(c.execute("INSERT INTO engine_draft_approvals(draft_id, part, content_hash, approved_by) "
-                            "VALUES (%s,'email',%s,%s) RETURNING id", (draft_id, h, actor)).fetchone()["id"])
+        aid = str(c.execute("INSERT INTO engine_draft_approvals(draft_id, part, content_hash, approved_by, jurisdiction_ack) "
+                            "VALUES (%s,'email',%s,%s,%s) RETURNING id", (draft_id, h, actor, jurisdiction_ack)).fetchone()["id"])
         c.execute("UPDATE engine_drafts SET status='approved', recipient_bound=%s, updated_at=now() WHERE id=%s",
                   (not unbound, draft_id))
         transition_opportunity(c, str(row["opportunity_id"]), OpportunityState.APPROVED, actor=actor)
@@ -931,11 +932,12 @@ def reject(db: Database, draft_id: str, *, actor: str, reason: str) -> None:
 
 
 def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, seen: str, actor: str,
-                 find_later: bool = False) -> None:
+                 find_later: bool = False, jurisdiction_ack: bool = False) -> None:
     """D-066 (operator, 2026-12-12): the review page has no Approve button; Send is the approval of the version on the
     operator's screen. `seen` is that version's content hash: a draft that changed since the page was opened (a
     regenerate finished, an edit in another tab) is refused, never approved unseen. An approval that still matches the
-    part's content is kept."""
+    part's content is kept. D-140: `jurisdiction_ack` (the operator's tick for a "review" country) is kept with the
+    email's approval, so a send made later by the worker is checked against it."""
     row = db.one("SELECT * FROM engine_drafts WHERE id=%s", (draft_id,))
     if row is None:
         raise DraftError("draft not found")
@@ -944,8 +946,11 @@ def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, s
     ap = active_approval(db, draft_id, part)
     current = email_hash(row) if part == "email" else linkedin_hash(row)
     if ap and ap["content_hash"] == current and (part != "email" or row["status"] == DraftStatus.APPROVED):
+        if part == "email" and jurisdiction_ack and not ap["jurisdiction_ack"]:
+            db.run("UPDATE engine_draft_approvals SET jurisdiction_ack=true WHERE id=%s", (ap["id"],))
         return
-    approve(db, cfg, draft_id, actor=actor, part=part, find_later=find_later)
+    approve(db, cfg, draft_id, actor=actor, part=part, find_later=find_later,
+            jurisdiction_ack=jurisdiction_ack and part == "email")
 
 
 def active_approval(db: Database, draft_id: str, part: str = "email") -> dict | None:

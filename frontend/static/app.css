@@ -678,12 +678,11 @@ details.how > ul { margin-top: var(--space-xs); }
 .sheet-flag.warn { padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card); background: var(--color-warn-wash); color: var(--color-ink); }
 .sheet-flag .points { margin-top: var(--space-2xs); }
 
-/* D-112: email follow-ups on Mailboxes & controls */
+/* D-112: email follow-ups (D-140: on the Follow-ups page) */
 .followups { margin-block: var(--space-xl); max-width: 48rem; }
 .fu-form { display: grid; gap: var(--space-md); }
 .fu-step { display: grid; gap: var(--space-xs); margin: 0; padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); }
 .fu-step legend { padding-inline: var(--space-2xs); font-weight: 600; }
-.fu-now { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .fu-day { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .fu-day select { width: auto; min-width: 5rem; }
 .fu-text { display: grid; gap: var(--space-2xs); }
@@ -760,3 +759,16 @@ details.how > ul { margin-top: var(--space-xs); }
 .send-items li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs); }
 .send-co { font-weight: 600; }
 .send-dismiss { position: absolute; top: var(--space-xs); right: var(--space-xs); }
+
+/* D-140: Send now per follow-up number, sent history, per-day dashboard */
+.fu-step-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--space-sm); margin: var(--space-md) 0 var(--space-lg); padding: 0; list-style: none; max-width: 64rem; }
+.fu-step-strip li { margin: 0; display: grid; gap: var(--space-2xs); align-content: start; padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); background: var(--color-cotton); }
+.fu-step-name { font-weight: 600; }
+.fu-step-strip form { display: grid; gap: var(--space-2xs); justify-items: start; margin-top: var(--space-2xs); }
+.fu-sent { margin-top: var(--space-xl); }
+.fu-sent h2 { margin-bottom: var(--space-xs); }
+#fu-settings h2 { margin-bottom: var(--space-xs); }
+.fu-sent .sub, .fu-later .sub { display: block; }
+.dash-days { margin-top: var(--space-xl); }
+.dash-days h2 { margin-bottom: var(--space-xs); }
+.check-note { margin-top: 0; }

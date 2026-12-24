@@ -145,6 +145,35 @@ def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None =
             "bounces": sum(1 for p in emailed if p["reply"] == "BOUNCE"), "opt_outs": sum(1 for p in ppl if p["reply"] == "OPT_OUT")}
 
 
+def per_day(db: Database, *, dry: bool, tz: str, since: datetime | None = None) -> list[dict]:
+    """D-140: what went out each day (in the sending time zone), newest first: first emails, follow-ups, LinkedIn
+    requests, replies and bounces. Only days with something in them."""
+    cond = "AND COALESCE(o.accepted_at, o.created_at) >= %(since)s" if since else ""
+    days: dict = {}
+
+    def row(day):
+        return days.setdefault(day, {"day": day, "emails": 0, "followups": 0, "linkedin": 0, "replies": 0, "bounced": 0})
+    for r in db.all("SELECT (COALESCE(o.accepted_at, o.created_at) AT TIME ZONE %(tz)s)::date AS day, "
+                    "count(*) FILTER (WHERE o.engine_followup_step IS NULL) AS emails, "
+                    "count(*) FILTER (WHERE o.engine_followup_step IS NOT NULL) AS followups, "
+                    "count(*) FILTER (WHERE o.status='BOUNCED') AS bounced "
+                    f"FROM outbox o WHERE o.dry_run=%(dry)s AND o.status = ANY(%(sent)s) {cond} GROUP BY 1",
+                    {"tz": tz, "dry": dry, "sent": list(SENT), "since": since}):
+        row(r["day"]).update(emails=r["emails"], followups=r["followups"], bounced=r["bounced"])
+    for r in db.all("SELECT (COALESCE(e.received_at, e.created_at) AT TIME ZONE %(tz)s)::date AS day, count(*) AS n "
+                    "FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE e.kind='REPLY' AND o.dry_run=%(dry)s "
+                    + ("AND COALESCE(e.received_at, e.created_at) >= %(since)s " if since else "") + "GROUP BY 1",
+                    {"tz": tz, "dry": dry, "since": since}):
+        row(r["day"])["replies"] = r["n"]
+    if not dry:
+        for r in db.all("SELECT (COALESCE(invited_at, inviting_at) AT TIME ZONE %(tz)s)::date AS day, count(*) AS n "
+                        "FROM engine_linkedin_outreach WHERE COALESCE(invited_at, inviting_at) IS NOT NULL "
+                        + ("AND COALESCE(invited_at, inviting_at) >= %(since)s " if since else "") + "GROUP BY 1",
+                        {"tz": tz, "since": since}):
+            row(r["day"])["linkedin"] = r["n"]
+    return sorted(days.values(), key=lambda d: d["day"], reverse=True)
+
+
 def per_mailbox(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None) -> list[dict]:
     """D-123: for each mailbox sent from, in the period: first emails, follow-ups, people who replied by email,
     bounces and opt-outs. Replies, bounces and opt-outs count people (each once), against the mailbox the email or

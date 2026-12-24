@@ -7,6 +7,14 @@
 <div id="live-dash" data-live="120">
 <p class="dash-line">{{ icon('linkedin') }}<span><b>{{ t.li_requests }}</b> LinkedIn requests, {{ t.li_accepted }} accepted</span>
 {{ icon('approve') }}<span><b>{{ t.interested }}</b> interested, {{ t.meetings }} meeting{{ '' if t.meetings == 1 else 's' }}</span></p>
+{# D-140: what went out each day; the latest two weeks shown, earlier days one click away #}
+{% macro day_row(d) %}<tr><td class="nowrap">{{ d.day.strftime('%a %d %b %Y') }}</td><td class="num">{{ d.emails }}</td><td class="num">{{ d.followups }}</td><td class="num">{{ d.linkedin }}</td><td class="num">{{ d.replies }}</td><td class="num">{{ d.bounced }}</td></tr>{% endmacro %}
+{% macro day_head() %}<thead><tr><th>Day</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">LinkedIn requests</th><th class="num">Replies</th><th class="num">Bounced</th></tr></thead>{% endmacro %}
+<section aria-labelledby="days-head" class="dash-days"><h2 id="days-head">By day</h2>
+{% if days %}<div class="table-scroll dash-table"><table>{{ day_head() }}<tbody>{% for d in days[:14] %}{{ day_row(d) }}{% endfor %}</tbody></table></div>
+{% if days|length > 14 %}<details class="fold-inline"><summary>Show {{ days|length - 14 }} earlier day{{ '' if days|length == 15 else 's' }}</summary>
+<div class="table-scroll dash-table"><table>{{ day_head() }}<tbody>{% for d in days[14:] %}{{ day_row(d) }}{% endfor %}</tbody></table></div></details>{% endif %}
+{% else %}<p class="empty">Nothing sent in this period.</p>{% endif %}</section>
 {% if boxes %}<section aria-labelledby="boxes-head" class="dash-boxes"><h2 id="boxes-head">By mailbox</h2>
 <div class="table-scroll dash-table"><table><thead><tr><th>Mailbox</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">Replies</th><th class="num">Reply rate</th><th class="num">Bounced</th><th class="num">Opted out</th></tr></thead><tbody>
 {% for b in boxes %}<tr><td><span class="box-addr">{{ icon('mail') }}{{ b.address }}</span>{% if b.status != 'ACTIVE' %}<span class="sub">{{ b.status|lower|first_upper }}</span>{% endif %}{% if b.by_hand %}<span class="sub">{{ b.by_hand }} sent by you</span>{% endif %}</td>

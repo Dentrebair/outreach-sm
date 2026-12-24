@@ -524,6 +524,24 @@ def upcoming(db: Database, sender, now: datetime | None = None) -> list[dict]:
     return overview(db, sender)[0]
 
 
+def history(db: Database, dry: bool, limit: int = 200) -> list[dict]:
+    """D-140: the follow-ups that went, newest first: whom, which number, when (its accepted time, else when queued)."""
+    return db.all("SELECT o.engine_draft_id AS draft_id, o.engine_followup_step AS step, o.status, o.recipient, "
+                  "COALESCE(o.accepted_at, o.created_at) AS sent_at, d.opportunity_id, co.name AS company, ct.full_name, ct.role "
+                  "FROM outbox o JOIN engine_drafts d ON d.id=o.engine_draft_id JOIN engine_companies co ON co.id=d.company_id "
+                  "LEFT JOIN engine_contacts ct ON ct.id=d.contact_id WHERE o.engine_followup_step IS NOT NULL AND o.dry_run=%s "
+                  "AND o.status = ANY(%s) ORDER BY 5 DESC LIMIT %s", (dry, list(DONE) + ["BOUNCED"], limit))
+
+
+def last_sent(db: Database, dry: bool) -> dict[str, dict]:
+    """D-140: per draft, the latest email that went (step None = the first email) and when."""
+    return {str(r["draft_id"]): r for r in db.all(
+        "SELECT DISTINCT ON (o.engine_draft_id) o.engine_draft_id AS draft_id, o.engine_followup_step AS step, "
+        "COALESCE(o.accepted_at, o.created_at) AS sent_at FROM outbox o WHERE o.engine_draft_id IS NOT NULL "
+        "AND o.dry_run=%s AND o.status = ANY(%s) ORDER BY o.engine_draft_id, COALESCE(o.accepted_at, o.created_at) DESC",
+        (dry, list(DONE) + ["BOUNCED"]))}
+
+
 def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, step: int | None = None) -> dict:
     """The operator's Send now: for one person (`draft_id`), for one follow-up number (`step`, D-128: follow-up N to
     everyone it is next for) or for everyone (Send all now). Every next follow-up not written yet is written at once from

@@ -1,13 +1,24 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Follow-ups{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Follow-ups</h1>
-<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Automatic follow-ups are off. Send now still sends. <a href="/mailboxes#followups">Days and prompts</a>{% endif %}</p></div>
+<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Automatic follow-ups are off. Send now still sends.{% endif %} <a href="#fu-settings">Days and prompts</a></p></div>
 {% if due_now %}<form method="post" action="/followups/send-all"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% for r in rows if r.status == 'ready' and r.due_at <= now %}<input type="hidden" name="fid" value="{{ r.id }}"><input type="hidden" name="seen_{{ r.id }}" value="{{ r.seen }}">{% endfor %}
 <button>{{ icon('send') }} Send all due ({{ due_now }})</button></form>{% endif %}
 {% if all_now %}<form method="post" action="/followups/send-now"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button class="{{ 'secondary' if due_now else '' }}" data-confirm="Send the next follow-up to all {{ all_now }} now, without waiting for their days? The AI writes each from your prompts and the app sends it as soon as it is written." title="Don't wait for the days: the AI writes each now and the app sends it">{{ icon('send') }} Send all now ({{ all_now }})</button></form>{% endif %}
 </header>
+<div data-live="30" id="live-fu">
+{# D-140: one Send now per follow-up number, always shown (greyed with the reason when nobody is due it) #}
+<section class="fu-steps" aria-labelledby="fu-steps-head"><h2 id="fu-steps-head" class="visually-hidden">Send a follow-up to everyone due it</h2>
+<ul class="fu-step-strip">{% for st in conf.steps %}{% set n = loop.index %}<li>
+  <span class="fu-step-name">Follow-up {{ n }}</span>
+  <span class="muted">{{ ('day ' ~ st.days ~ ' after ' ~ ('the first email' if n == 1 else 'follow-up ' ~ (n - 1))) if st.days else 'no automatic day' }}</span>
+  <form method="post" action="/followups/send-now"><input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if fu_due[n] %}<button name="step" value="{{ n }}" data-confirm="Send follow-up {{ n }} now to all {{ fu_due[n] }} it's next for? The AI writes each from its prompt and the app sends it as soon as it's written.">{{ icon('send') }} Send now ({{ fu_due[n] }})</button>
+  {% else %}<button type="button" disabled aria-describedby="fu-none-{{ n }}">{{ icon('send') }} Send now (0)</button>
+  <span class="muted" id="fu-none-{{ n }}">Nobody is due it yet</span>{% endif %}</form>
+</li>{% endfor %}</ul></section>
 {% if done %}<div class="banner good" role="status">{{ {'skipped': 'Skipped.', 'rewriting': 'Rewriting. Ready in a minute or two.'}.get(done, done|first_upper) }}</div>{% endif %}
 <div class="fu-list">
 {% for r in rows %}<article class="fu-card" aria-labelledby="fu-{{ r.id }}">
@@ -40,15 +51,54 @@
 </div>
 {% if later %}<section aria-labelledby="later-head" class="fu-later"><h2 id="later-head">Upcoming</h2>
 <p class="muted">Not written yet. Send now has the AI write it from your prompt and sends it straight away, without waiting for its day.</p>
-<div class="table-scroll"><table><thead><tr><th>Company</th><th>Person</th><th>Follow-up</th><th>Due</th><th><span class="visually-hidden">Send now</span></th></tr></thead><tbody>
+<div class="table-scroll"><table><thead><tr><th>Company</th><th>Person</th><th>Next</th><th>Last sent</th><th>Due</th><th><span class="visually-hidden">Send now</span></th></tr></thead><tbody>
 {% for u in later %}<tr><td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a></td>
-<td>{{ u.full_name or u.recipient }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td><td>{{ u.step }} of 4</td><td class="nowrap">{{ u.due_at|when if u.scheduled else 'Send now only' }}</td>
+<td>{{ u.full_name or u.recipient }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}</td><td class="nowrap">Follow-up {{ u.step }}</td>
+<td class="nowrap">{% if u.last %}{{ 'First email' if u.last.step is none else 'Follow-up ' ~ u.last.step }}<span class="sub"><time data-local-time datetime="{{ u.last.sent_at.isoformat() }}">{{ u.last.sent_at|when }}</time></span>{% else %}<span class="muted">Not known</span>{% endif %}</td>
+<td class="nowrap">{{ u.due_at|when if u.scheduled else 'Send now only' }}</td>
 <td><form method="post" action="/followups/send-now"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ u.draft_id }}">
 <button class="secondary" aria-label="Send follow-up {{ u.step }} to {{ u.full_name or u.recipient }} now">{{ icon('send') }} Send now</button></form></td></tr>{% endfor %}
 </tbody></table></div></section>{% endif %}
+{# D-140: every follow-up that went, with its number and the time it went #}
+<section aria-labelledby="sent-head" class="fu-sent"><h2 id="sent-head">Sent follow-ups</h2>
+{% if sent_log %}<div class="table-scroll"><table><thead><tr><th>Sent</th><th>Company</th><th>Person</th><th>Follow-up</th></tr></thead><tbody>
+{% for h in sent_log %}<tr><td class="nowrap"><time data-local-time datetime="{{ h.sent_at.isoformat() }}">{{ h.sent_at|when }}</time></td>
+<td><a href="/engine/opportunities/{{ h.opportunity_id }}">{{ (h.company or '').split('|')[0] }}</a></td>
+<td>{{ h.full_name or h.recipient }}{% if h.role %}<span class="sub">{{ h.role }}</span>{% endif %}</td>
+<td class="nowrap">Follow-up {{ h.step }}{% if h.status == 'BOUNCED' %} <span class="muted">(bounced)</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="empty">No follow-up has gone yet.</p>{% endif %}</section>
+</div>
 {% if held %}<details class="fu-held"><summary>No follow-up for {{ held|length }} {{ 'person' if held|length == 1 else 'people' }}</summary>
 <div class="table-scroll"><table><thead><tr><th>Company</th><th>Person</th><th>Why</th></tr></thead><tbody>
 {% for u in held %}<tr><td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a></td>
 <td>{{ u.full_name or u.recipient }}</td><td>{{ u.reason|first_upper }}</td></tr>{% endfor %}
 </tbody></table></div></details>{% endif %}
+{# D-112 / D-140: the days and prompts, moved here from Mailboxes & controls; saving approves them #}
+<section id="fu-settings" class="followups" aria-labelledby="fu-head">
+<h2 id="fu-head">Days and prompts</h2>
+{% if saved == 'followups' %}<div class="banner good" role="status">{% if conf.active %}Saved. Follow-ups run for every sent email.{% else %}Saved. Follow-ups are off.{% endif %}</div>{% endif %}
+<ul class="points points-quiet">
+  <li>The AI writes each one 5 minutes before it's due, with the latest facts</li>
+  <li>It waits above for your Send</li>
+  <li>Sent as a reply in the same thread</li>
+  <li>Stops on a reply, bounce or opt-out, or a LinkedIn reply</li>
+  <li>Emails sent earlier get follow-up 1 right away</li>
+  <li>The days only set the automatic follow-ups. Send now works any time, on or off</li>
+</ul>
+<form method="post" action="/followups/settings" class="fu-form"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label class="fu-text"><span class="fu-label">Rules for every follow-up</span>
+  <textarea name="shared" rows="3">{{ conf.shared }}</textarea></label>
+{% for st in conf.steps %}{% set n = loop.index %}<fieldset class="fu-step">
+  <legend>Follow-up {{ n }}</legend>
+  <label class="fu-day"><span>Day</span><select name="day{{ n }}" aria-label="Follow-up {{ n }}: days after the previous email">
+    <option value="off"{{ ' selected' if st.days is none }}>Off</option>
+    {% for d in followup_days %}<option value="{{ d }}"{{ ' selected' if st.days == d }}>{{ d }}</option>{% endfor %}</select>
+    <span class="muted">days after the {{ 'first email' if n == 1 else 'follow-up ' ~ (n - 1) }}</span></label>
+  <label class="fu-text"><span class="visually-hidden">Follow-up {{ n }} prompt</span><textarea name="prompt{{ n }}" rows="3" placeholder="What this follow-up should do. Conditions go here too, e.g. if they accepted on LinkedIn, say so.">{{ st.prompt }}</textarea></label>
+  <label class="fu-check"><input type="checkbox" name="shared{{ n }}"{{ ' checked' if st.shared }}> Add the rules for every follow-up</label>
+</fieldset>{% endfor %}
+<div class="actions"><button>{{ icon('approve') }} Save</button>
+<span class="note">{% if conf.active %}On since {{ conf.started_at|when }}{% else %}Off{% endif %}</span></div>
+</form>
+</section>
 {% endblock %}

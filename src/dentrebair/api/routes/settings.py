@@ -6,7 +6,6 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from dentrebair.execution import mailboxes as mbx
-from dentrebair.engine.followups import DAY_CHOICES as FOLLOWUP_DAYS, settings as followup_settings
 from dentrebair.telemetry import usage_report
 from dentrebair.api.web import Web
 
@@ -44,9 +43,7 @@ def register(app: FastAPI, w: Web) -> None:
 
     @app.get("/mailboxes", response_class=HTMLResponse)
     def mailboxes(request: Request, user: str = Depends(operator)):
-        from dentrebair.engine.followups import due_counts
         from dentrebair.engine.linkedin_send import EMAIL_WAIT_CHOICES, email_wait
-        from dentrebair.engine.sending import EngineSender
         r = runtime()
         mbx.sync_mailboxes(r)
         day = mbx.sending_day(r.settings.sending_timezone)
@@ -55,8 +52,6 @@ def register(app: FastAPI, w: Web) -> None:
         return render(request, "mailboxes.html", rows=rows, day=day, global_limit=r.settings.daily_global_email_limit,
                       global_live=sum(live.values()),
                       email_wait=email_wait(r.db, engine_cfg()), email_wait_choices=EMAIL_WAIT_CHOICES,
-                      followups=followup_settings(r.db), followup_days=FOLLOWUP_DAYS, saved=request.query_params.get("saved"),
-                      fu_due=due_counts(r.db, EngineSender(r, engine_cfg())),
                       suppressions=r.db.all("SELECT * FROM suppressions ORDER BY created_at DESC LIMIT 100"))
 
     @app.post("/mailboxes/{mid}/action", dependencies=[Depends(csrf)])
