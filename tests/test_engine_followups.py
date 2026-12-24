@@ -257,7 +257,7 @@ def test_the_follow_ups_page_offers_send_now_and_send_all_now(w, monkeypatch):
     turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
-    assert "Upcoming" in page and "Send all now (1)" in page and 'aria-label="Send follow-up 1 to' in page
+    assert "Send all now (1)" in page and 'aria-label="Send follow-up 1 to' in page     # D-141: ticked in its panel
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     r = client.post("/followups/send-now", data={"csrf": csrf, "draft": str(w.x.did)}, follow_redirects=False)
     assert r.status_code == 303 and "Going%3A%20the%20next%20follow-up%20to" in r.headers["location"]
@@ -323,7 +323,16 @@ def test_every_follow_up_card_offers_send_now(w):
     assert rows(w.db, w.x.did)[0]["status"] == "ready" and fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
 
 
-# ---------------------------------------------------------------- D-128: Send now per follow-up number
+def page_form(page: str, step: int, picks: list, days=("3", "4", "off", "off"), prompts=None) -> dict:
+    """The Follow-ups page's form as the browser sends it with Send to selected under follow-up `step` (D-141)."""
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    data = {"csrf": csrf, "step": str(step), "shared": "Be brief (FIXTURE).", f"pick{step}": [str(p) for p in picks]}
+    for i, (d, pr) in enumerate(zip(days, prompts or PROMPTS), 1):
+        data.update({f"day{i}": d, f"prompt{i}": pr, f"shared{i}": "on"})
+    return data
+
+
+# ---------------------------------------------------------------- D-128, D-141: follow-up N to the people ticked
 def test_send_now_for_one_follow_up_number(w, monkeypatch):
     from dentrebair import cli
     monkeypatch.setattr(cli, "wake_worker", lambda: None)
@@ -332,22 +341,33 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     assert fu.send_now(w.db, w.s, actor="operator", step=2) == {"writing": 0, "sending": 0}     # nobody is due follow-up 2
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
-    assert 'name="step" value="1"' in page and "Send now (1)" in page and 'name="step" value="2"' not in page
-    assert "Send now (0)" in page and "Nobody is due it yet" in page          # follow-ups 2 to 4 shown, greyed
-    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    r = client.post("/followups/send-now", data={"csrf": csrf, "step": "1", "day1": "3"}, follow_redirects=False)
+    panel1 = page.split('id="fu-step-1"', 1)[1].split("</section>", 1)[0]
+    assert 'name="prompt1"' in panel1 and f'name="pick1" value="{w.x.did}"' in panel1 and 'name="step" value="1"' in panel1
+    assert "First email" in panel1 and "Not written" in panel1                 # what went to them, and when
+    assert 'name="step" value="2"' not in page and "Nobody has follow-up 2 next yet" in page   # greyed, never hidden
+    # D-142: one follow-up shown at a time, picked from a dropdown that carries the counts
+    assert 'id="fu-step-1" data-step="1" aria-labelledby="fu-step-head-1">' in page            # the one due: shown
+    assert 'data-step="2" aria-labelledby="fu-step-head-2" hidden>' in page
+    assert '<option value="1" selected>Follow-up 1: 1 to send, 0 sent</option>' in page and "1</strong> first emails" in page
+    assert 'data-step="2" aria-labelledby="fu-step-head-2">' in client.get("/followups?step=2").text
+    r = client.post("/followups/send-selected", data=page_form(page, 1, []), follow_redirects=False)
+    assert "Tick%20the%20people" in r.headers["location"] and fu.due_counts(w.db, w.s)[1] == 1  # nothing without a tick
+    r = client.post("/followups/send-selected", data=page_form(page, 1, [w.x.did]), follow_redirects=False)
     assert r.status_code == 303 and "Going%3A%20follow-up%201%20to%201%20person" in r.headers["location"]
     write_all(w)
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
     assert fu.due_counts(w.db, w.s) == {1: 0, 2: 1, 3: 0, 4: 0}                                # follow-up 2 is next now
-    # D-140: the page lists the follow-up that went, its number and time, and Upcoming says what went last
+    # D-140, D-141: the page lists the follow-up that went with its time; the person moves to follow-up 2's panel
     hist = fu.history(w.db, w.s.is_dry_run())
     assert [h["step"] for h in hist] == [1] and hist[0]["sent_at"] is not None
     page = client.get("/followups").text
     sent_part = page.split('id="sent-head"', 1)[1]
     assert "Follow-up 1" in sent_part and "data-local-time" in sent_part
-    assert "Last sent" in page and fu.last_sent(w.db, w.s.is_dry_run())[w.x.did]["step"] == 1
+    assert '<option value="2" selected>Follow-up 2: 1 to send, 0 sent</option>' in page                # moved on by itself
+    assert "Follow-up 1: 0 to send, 1 sent" in page and "<strong>1</strong> follow-up 1" in page
+    panel2 = page.split('id="fu-step-2"', 1)[1].split("</section>", 1)[0]
+    assert f'name="pick2" value="{w.x.did}"' in panel2 and "First email" in panel2 and "Follow-up 1" in panel2
 
 
 # ---------------------------------------------------------------- D-130: Send now works with automatic follow-ups off
@@ -359,12 +379,22 @@ def test_send_now_works_with_automatic_follow_ups_off(w, monkeypatch):
     assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
-    assert "Send now (1)" in page and 'name="step" value="1"' in page and "Turn follow-ups on" not in page
-    assert "Send now only" in client.get("/followups").text
-    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    r = client.post("/followups/send-now", data={"csrf": csrf, "step": "1"}, follow_redirects=False)
+    assert 'name="step" value="1"' in page and "Turn follow-ups on" not in page and "no automatic day" in page
+    r = client.post("/followups/send-selected", data=page_form(page, 1, [w.x.did], days=("off",) * 4), follow_redirects=False)
     assert r.status_code == 303 and "Going%3A%20follow-up%201%20to%201%20person" in r.headers["location"]
     write_all(w)
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
     assert fu.due_counts(w.db, w.s)[2] == 1 and fu.queue_due(w.db, w.s).get("off")         # 2 waits for Send now too
+
+
+def test_send_to_selected_needs_a_prompt(w, monkeypatch):
+    """D-141: no prompt and no shared rules for that follow-up: nothing is written or sent; the page says why."""
+    from dentrebair import cli
+    monkeypatch.setattr(cli, "wake_worker", lambda: None)
+    turn_on(w.db, days=[None] * 4, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    client = TestClient(create_app(w.rt))
+    data = page_form(client.get("/followups").text, 1, [w.x.did], days=("off",) * 4, prompts=["", "", "", ""])
+    data.pop("shared1")
+    r = client.post("/followups/send-selected", data=data, follow_redirects=False)
+    assert "Write%20the%20prompt%20for%20follow-up%201" in r.headers["location"] and rows(w.db, w.x.did) == []

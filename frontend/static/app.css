@@ -680,7 +680,7 @@ details.how > ul { margin-top: var(--space-xs); }
 
 /* D-112: email follow-ups (D-140: on the Follow-ups page) */
 .followups { margin-block: var(--space-xl); max-width: 48rem; }
-.fu-form { display: grid; gap: var(--space-md); }
+.fu-form { display: grid; gap: var(--space-md); max-width: 64rem; margin-block: var(--space-md) var(--space-xl); }
 .fu-step { display: grid; gap: var(--space-xs); margin: 0; padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); }
 .fu-step legend { padding-inline: var(--space-2xs); font-weight: 600; }
 .fu-day { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
@@ -761,14 +761,27 @@ details.how > ul { margin-top: var(--space-xs); }
 .send-dismiss { position: absolute; top: var(--space-xs); right: var(--space-xs); }
 
 /* D-140: Send now per follow-up number, sent history, per-day dashboard */
-.fu-step-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--space-sm); margin: var(--space-md) 0 var(--space-lg); padding: 0; list-style: none; max-width: 64rem; }
-.fu-step-strip li { margin: 0; display: grid; gap: var(--space-2xs); align-content: start; padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); background: var(--color-cotton); }
-.fu-step-name { font-weight: 600; }
-.fu-step-strip form { display: grid; gap: var(--space-2xs); justify-items: start; margin-top: var(--space-2xs); }
 .fu-sent { margin-top: var(--space-xl); }
 .fu-sent h2 { margin-bottom: var(--space-xs); }
-#fu-settings h2 { margin-bottom: var(--space-xs); }
 .fu-sent .sub, .fu-later .sub { display: block; }
 .dash-days { margin-top: var(--space-xl); }
 .dash-days h2 { margin-bottom: var(--space-xs); }
 .check-note { margin-top: 0; }
+/* D-141: one panel per follow-up, with the people it's next for */
+.fu-step-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); }
+.fu-step h2 { margin: 0; font-size: var(--text-md); }
+.fu-step { background: var(--color-cotton); }
+.fu-people .pick { width: 2.5rem; }
+.fu-sent-line { display: block; }
+.fu-people .sub { display: block; }
+.fu-written { margin-top: var(--space-xl); }
+.fu-written h2 { margin-bottom: var(--space-2xs); }
+.fu-form textarea { min-height: 4.5rem; }
+/* D-142: one follow-up at a time; the counts above */
+.fu-step[hidden] { display: none; }
+.fu-counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2xs) var(--space-lg); color: var(--color-ink-2); }
+.fu-counts-head { font-weight: 600; color: var(--color-ink); }
+.fu-counts strong, .fu-step-count strong { color: var(--color-ink); font-variant-numeric: tabular-nums; }
+.fu-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
+.fu-pick select { width: auto; min-width: 20rem; }
+.fu-step-count { margin: 0; color: var(--color-ink-2); }

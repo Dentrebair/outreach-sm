@@ -72,7 +72,7 @@ document.addEventListener("change", function (e) {
     var a = document.activeElement;
     if (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
     // D-140: only a field you changed (a tick, a typed edit) holds the section; untouched text boxes don't
-    return Array.prototype.some.call(el.querySelectorAll("input, textarea, select"), function (f) {
+    return Array.prototype.some.call(el.querySelectorAll("input, textarea, select:not([data-step-select])"), function (f) {
       if (f.type === "checkbox" || f.type === "radio") return f.checked !== f.defaultChecked;
       if (f.tagName === "SELECT") return Array.prototype.some.call(f.options, function (o) { return o.selected !== o.defaultSelected; });
       if (f.type === "hidden") return false;
@@ -145,3 +145,16 @@ document.addEventListener("change", function (e) {
   e.target.form.querySelectorAll('input[name="' + name + '"][data-done]').forEach(function (b) { b.checked = e.target.checked; });
 });
 
+
+// D-142: the Follow-ups dropdown shows one follow-up; the choice stays in the address, so a refresh keeps it.
+document.addEventListener("change", function (e) {
+  if (!e.target.matches || !e.target.matches("[data-step-select]")) return;
+  var v = e.target.value;
+  document.querySelectorAll("section[data-step]").forEach(function (s) { s.hidden = s.getAttribute("data-step") !== v; });
+  e.target.querySelectorAll("option").forEach(function (o) { o.defaultSelected = o.value === v; });
+  if (window.history && window.URL) {
+    var u = new URL(window.location.href);
+    u.searchParams.set("step", v); u.searchParams.delete("done"); u.searchParams.delete("saved");
+    window.history.replaceState(null, "", u.toString());
+  }
+});

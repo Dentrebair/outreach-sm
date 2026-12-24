@@ -542,6 +542,47 @@ def last_sent(db: Database, dry: bool) -> dict[str, dict]:
         (dry, list(DONE) + ["BOUNCED"]))}
 
 
+def sends_by_draft(db: Database, dry: bool) -> dict[str, list[dict]]:
+    """D-141: per draft, every email that went, oldest first: step None for the first email, else the follow-up number,
+    with when it went."""
+    out: dict[str, list[dict]] = {}
+    for r in db.all("SELECT o.engine_draft_id AS draft_id, o.engine_followup_step AS step, o.status, "
+                    "COALESCE(o.accepted_at, o.created_at) AS sent_at FROM outbox o WHERE o.engine_draft_id IS NOT NULL "
+                    "AND o.dry_run=%s AND o.status = ANY(%s) ORDER BY 4", (dry, list(DONE) + ["BOUNCED"])):
+        out.setdefault(str(r["draft_id"]), []).append(r)
+    return out
+
+
+def sent_counts(db: Database, dry: bool) -> dict:
+    """D-142: how many emails went: key None for first emails (engine drafts only), else per follow-up number."""
+    out: dict = {None: 0, **{k: 0 for k in range(1, STEPS + 1)}}
+    for r in db.all("SELECT engine_followup_step AS step, count(*) AS n FROM outbox WHERE engine_draft_id IS NOT NULL "
+                    "AND dry_run=%s AND status = ANY(%s) GROUP BY 1", (dry, list(DONE) + ["BOUNCED"])):
+        out[r["step"]] = int(r["n"])
+    return out
+
+
+def by_step(db: Database, sender, rows: list[dict] | None = None) -> dict[int, list[dict]]:
+    """D-141: per follow-up number, everyone it is next for: not written yet (from the plan) or being written, written
+    or failed (from `rows`, the page's follow-ups), each with what was sent to them and when."""
+    dry = sender.is_dry_run()
+    sends = sends_by_draft(db, dry)
+    out: dict[int, list[dict]] = {k: [] for k in range(1, STEPS + 1)}
+    for u in upcoming(db, sender):
+        out[u["step"]].append({**u, "state": "not written", "sent": sends.get(u["draft_id"], [])})
+    for r in rows if rows is not None else ready(db):
+        did = str(r["draft_id"])
+        state = {"writing": "sending once written" if r["send_now"] else "being written",
+                 "ready": "written, waiting for you", "failed": "not written, the AI failed"}.get(r["status"], r["status"])
+        out[int(r["step"])].append({"draft_id": did, "opportunity_id": str(r["opportunity_id"]), "company": r["company"],
+                                    "full_name": r["full_name"], "role": r["role"], "recipient": r["recipient"],
+                                    "step": int(r["step"]), "due_at": r["due_at"], "scheduled": True, "state": state,
+                                    "going": bool(r["send_now"]), "sent": sends.get(did, [])})
+    for people in out.values():
+        people.sort(key=lambda u: ((u["company"] or "").lower(), u["full_name"] or ""))
+    return out
+
+
 def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, step: int | None = None) -> dict:
     """The operator's Send now: for one person (`draft_id`), for one follow-up number (`step`, D-128: follow-up N to
     everyone it is next for) or for everyone (Send all now). Every next follow-up not written yet is written at once from

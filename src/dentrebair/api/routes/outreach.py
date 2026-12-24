@@ -81,20 +81,59 @@ def register(app: FastAPI, w: Web) -> None:
     @app.post("/followups/settings", dependencies=[Depends(csrf)])
     async def followups_save(request: Request, user: str = Depends(operator)):
         """D-112: the follow-up days and prompts (each follow-up its own; the shared rules added where ticked)."""
-        from dentrebair.engine.followups import STEPS, FollowupError, save
+        from dentrebair.engine.followups import FollowupError
         f = await request.form()
         try:
-            days = [int(d) if (d := str(f.get(f"day{i}", ""))).isdigit() else None for i in range(1, STEPS + 1)]
-            save(runtime().db, days, [str(f.get(f"prompt{i}", "")) for i in range(1, STEPS + 1)],
-                 [f.get(f"shared{i}") == "on" for i in range(1, STEPS + 1)], str(f.get("shared", "")), actor=user)
+            _save_followups(f, user)
         except FollowupError as exc:
             raise HTTPException(422, str(exc))
-        return back("/followups?saved=followups#fu-settings")
+        show = str(f.get("show", ""))
+        return back("/followups?saved=followups" + (f"&step={show}" if show.isdigit() else ""))
+
+    def _save_followups(f, user: str) -> dict:
+        from dentrebair.engine.followups import STEPS, save
+        days = [int(d) if (d := str(f.get(f"day{i}", ""))).isdigit() else None for i in range(1, STEPS + 1)]
+        return save(runtime().db, days, [str(f.get(f"prompt{i}", "")) for i in range(1, STEPS + 1)],
+                    [f.get(f"shared{i}") == "on" for i in range(1, STEPS + 1)], str(f.get("shared", "")), actor=user)
+
+    @app.post("/followups/send-selected", dependencies=[Depends(csrf)])
+    async def followups_send_selected(request: Request, user: str = Depends(operator)):
+        """D-141: follow-up N to the people ticked under it. The days and prompts on the page are saved first, so the AI
+        writes from what is on screen; each goes as soon as it is written."""
+        from dentrebair.engine import followups as fu
+        from dentrebair.engine.sending import EngineSender
+        from dentrebair.cli import wake_worker
+        f = await request.form()
+        step = int(s) if (s := str(f.get("step", ""))).isdigit() and 1 <= int(s) <= fu.STEPS else None
+        if step is None:
+            raise HTTPException(400, "pick a follow-up")
+        picks = [uid(str(d)) for d in f.getlist(f"pick{step}")][:500]
+        if not picks:
+            return back(f"/followups?step={step}&done={quote(f'Tick the people to send follow-up {step} to first')}")
+        try:
+            conf = _save_followups(f, user)
+        except fu.FollowupError as exc:
+            return back(f"/followups?step={step}&done={quote(str(exc)[:300])}")
+        st = conf["steps"][step - 1]
+        if not st["prompt"] and not (st["shared"] and conf["shared"]):
+            return back(f"/followups?step={step}&done={quote(f'Write the prompt for follow-up {step} first, then send')}")
+        sender, n = EngineSender(runtime(), engine_cfg()), 0
+        for did in picks:
+            out = fu.send_now(runtime().db, sender, actor=user, draft_id=did, step=step)
+            n += out["writing"] + out["sending"]
+        wake_worker()
+        skipped = len(picks) - n
+        note = (f"Going: follow-up {step} to {n} {'person' if n == 1 else 'people'}. The AI writes each from its prompt and "
+                "the app sends it in a minute or two. Each then shows under Sent follow-ups with the time it went"
+                if n else f"Nothing new to send: follow-up {step} is already on its way or sent for the people ticked")
+        if n and skipped:
+            note += f". {skipped} ticked already had it on its way"
+        return back(f"/followups?step={step}&done={quote(note)}")
 
     @app.get("/followups", response_class=HTMLResponse)
     def followups_page(request: Request, user: str = Depends(operator)):
         """D-112: the follow-ups the AI wrote, waiting for the operator's Send."""
-        from dentrebair.engine.followups import (DAY_CHOICES, body_hash, due_counts, history, last_sent, overview, ready,
+        from dentrebair.engine.followups import (DAY_CHOICES, STEPS, body_hash, by_step, history, overview, ready, sent_counts,
                                                  settings as fs)
         from dentrebair.engine.sending import EngineSender
         db = runtime().db
@@ -102,12 +141,13 @@ def register(app: FastAPI, w: Web) -> None:
         dry = sender.is_dry_run()
         rows = [dict(r, seen=body_hash(r["body"] or ""), words=len((r["body"] or "").split())) for r in ready(db)]
         later, held = overview(db, sender)
-        last = last_sent(db, dry)
-        for u in later:
-            u["last"] = last.get(u["draft_id"])
-        # D-140: the days, prompts and per-step Send now live here (they were on Mailboxes & controls)
+        steps = by_step(db, sender, rows)
+        # D-142: one follow-up shown at a time, picked from a dropdown; by default the first one somebody is due
+        q = request.query_params.get("step", "")
+        show = int(q) if q.isdigit() and 1 <= int(q) <= STEPS else next((k for k in steps if steps[k]), 1)
         return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"), later=later,
-                      held=held, sent_log=history(db, dry), followup_days=DAY_CHOICES, fu_due=due_counts(db, sender),
+                      held=held, sent_log=history(db, dry), followup_days=DAY_CHOICES, steps=steps, show=show,
+                      counts=sent_counts(db, dry),
                       saved=request.query_params.get("saved"),
                       all_now=len(later) + sum(1 for r in rows if r["status"] in ("ready", "writing", "failed") and not r["send_now"]),
                       due_now=sum(1 for r in rows if r["status"] == "ready" and r["due_at"] <= datetime.now(timezone.utc)))
