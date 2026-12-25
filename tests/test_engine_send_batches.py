@@ -407,3 +407,32 @@ def test_without_the_tick_a_review_country_is_not_sent(db, policy, written, monk
         return "refused"
     sb.run(db, checked, lookup, fullenrich_on=False)
     assert not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))
+
+
+def test_the_email_lane_and_the_linkedin_lane_run_side_by_side(monkeypatch):
+    """D-144: in the web service a slow LinkedIn step never holds up Send selected emails, and the other way round."""
+    import threading
+    from dentrebair import cli
+    from dentrebair.engine import cli as ecli
+    from dentrebair.engine import tasks
+    linkedin_started, saw = threading.Event(), []
+    monkeypatch.setattr(tasks, "recover_stale", lambda *a: [])
+    monkeypatch.setattr(ecli, "_runtime", lambda db: type("R", (), {"budget": None})())
+    monkeypatch.setattr(ecli, "_send_waits", lambda db: None)
+
+    def batches(db):                        # the email lane waits for the LinkedIn lane to be running at the same time
+        saw.append(linkedin_started.wait(5))
+        return None
+
+    def outreach(db):
+        linkedin_started.set()
+        return {}
+    monkeypatch.setattr(ecli, "_send_batches", batches)
+    monkeypatch.setattr(ecli, "_outreach", outreach)
+    for name in ("_linkedin_checks", "_lookups", "_followups"):
+        monkeypatch.setattr(ecli, name, lambda db: {})
+    loop = cli.EngineLoop(db=None, background=True)
+    monkeypatch.setattr(loop, "_tasks", lambda run_one: [])
+    out = loop.tick(now=10_000.0)
+    assert saw == [True] and any(line.startswith("linkedin ") for line in out)
+

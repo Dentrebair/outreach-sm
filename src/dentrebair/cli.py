@@ -171,6 +171,7 @@ class EngineLoop:
         if background:
             from concurrent.futures import ThreadPoolExecutor
             self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dentrebair-tasks")
+            self._lanes = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dentrebair-lane")   # D-144
 
     def _run_tasks(self, run_one) -> list[str]:
         """D-079: up to cfg.parallel_tasks tasks at once, max_tasks in all. Claims use FOR UPDATE SKIP LOCKED and spending
@@ -238,18 +239,39 @@ class EngineLoop:
         if recovered:
             out.append(f"engine: recovered {len(recovered)} stale task(s)")
         out += self._tasks(run_one)
-        handed = ecli._send_waits(self.db)            # D-143: Send selected companies whose drafts are now written
-        if handed:
-            out.append("send waits " + json.dumps(handed, default=str))
-        sent = ecli._send_batches(self.db)            # D-135: Send selected emails, each pass
-        if sent:
-            out.append("send batches " + json.dumps(sent, default=str))
+
+        def email_lane() -> list[str]:
+            lines = []
+            handed = ecli._send_waits(self.db)        # D-143: Send selected companies whose drafts are now written
+            if handed:
+                lines.append("send waits " + json.dumps(handed, default=str))
+            sent = ecli._send_batches(self.db)        # D-135: Send selected emails, each pass
+            if sent:
+                lines.append("send batches " + json.dumps(sent, default=str))
+            return lines
+
+        def linkedin_lane() -> list[str]:
+            step = {"checks": ecli._linkedin_checks(self.db), "lookups": ecli._lookups(self.db), "outreach": ecli._outreach(self.db),
+                    "followups": ecli._followups(self.db)}
+            return ["linkedin " + json.dumps(step, default=str)]
+
+        lanes = [email_lane]
         minutes = EngineConfig.load(get_policy()).linkedin.send.poll_minutes
         if now - self.last_linkedin >= minutes * 60:
             self.last_linkedin = now
-            step = {"checks": ecli._linkedin_checks(self.db), "lookups": ecli._lookups(self.db), "outreach": ecli._outreach(self.db),
-                    "followups": ecli._followups(self.db)}
-            out.append("linkedin " + json.dumps(step, default=str))
+            lanes.append(linkedin_lane)
+        if self.background and len(lanes) > 1:
+            # D-144: the email lane and the LinkedIn lane side by side. Email sends take the send-counters lock and an
+            # idempotency key; a LinkedIn request takes its own lock and is read again under it (linkedin_send)
+            futures = [self._lanes.submit(lane) for lane in lanes]
+            for f in futures:
+                try:
+                    out += f.result()
+                except Exception as exc:  # noqa: BLE001  one lane's failure never stops the other
+                    out.append(f"engine lane error: {type(exc).__name__}: {exc}"[:300])
+        else:
+            for lane in lanes:
+                out += lane()
         return out
 
 

@@ -31,6 +31,8 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from dentrebair.engine import drafts as dr
@@ -77,8 +79,13 @@ def run_outreach(db: Database, cfg: EngineConfig, rh: Any, sender: Any, *, now: 
             step = {"planned": _planned, "inviting": _inviting, "invited": _invited, "accepted": _accepted,
                     "messaged": _messaged, "emailing": _emailing}[row["state"]]
             if row["state"] == "planned":            # D-133: one request at a time, so two callers never send back to back
-                with _REQUEST_LOCK:
-                    step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
+                with _one_request_at_a_time(db):
+                    # D-144: read again under the lock: another caller (the Send button, Send selected, the worker's
+                    # LinkedIn lane) may have sent this request since the list was read; never send it twice
+                    fresh = db.one("SELECT state, rh_campaign_id, lead_id FROM engine_linkedin_outreach WHERE id=%s", (row["id"],))
+                    if fresh is None or fresh["state"] != "planned":
+                        continue
+                    step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), {**row, **fresh})
             else:
                 step(Ctx(db, cfg, rh, sender, now, stats, actor, live, why_not), row)
         except Exception as exc:                     # one prospect's failure never stops the others
@@ -109,6 +116,15 @@ def email_wait(db: Database, cfg: Any) -> float:
 
 QUEUED = "Queued: "                          # D-133: the start of waiting_for while a request waits for its gap
 _REQUEST_LOCK = threading.Lock()             # the worker and the web routes run in one process (Railway)
+
+
+@contextmanager
+def _one_request_at_a_time(db: Database) -> Iterator[None]:
+    """D-144: the in-process lock, plus a database lock held for the step, so a second process (`dentrebair worker`)
+    waits too."""
+    with _REQUEST_LOCK, db.tx() as c:
+        c.execute("SELECT pg_advisory_xact_lock(hashtext('engine-linkedin-request'))")
+        yield
 
 
 def request_gap(cfg: Any, row_id: str) -> dt.timedelta:

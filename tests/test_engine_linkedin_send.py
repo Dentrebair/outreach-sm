@@ -490,3 +490,21 @@ def test_requests_go_one_by_one_10_to_17_minutes_apart(db, w):
     assert li(db, w.x.oid)["state"] == "planned"
     go(w, last + gap + dt.timedelta(seconds=1))
     assert li(db, w.x.oid)["state"] == "inviting"
+
+
+def test_a_request_sent_by_another_caller_meanwhile_is_not_sent_again(db, w, monkeypatch):
+    """D-144: the list of prospects is read before the request lock; the row is read again under it, so the worker's
+    LinkedIn lane and a Send button pressed at the same moment never send two requests."""
+    from contextlib import contextmanager
+    from dentrebair.engine import linkedin_send
+
+    @contextmanager
+    def meanwhile(db_):
+        db_.run("UPDATE engine_linkedin_outreach SET state='inviting', rh_campaign_id='camp-other' WHERE opportunity_id=%s",
+                (w.x.oid,))
+        yield
+
+    monkeypatch.setattr(linkedin_send, "_one_request_at_a_time", meanwhile)
+    s = go(w, MONDAY_10_DUBAI)
+    assert s["requests"] == 0 and not any(c[0] == "create_campaign" for c in w.rh.client.calls)
+    assert li(db, w.x.oid)["rh_campaign_id"] == "camp-other"
