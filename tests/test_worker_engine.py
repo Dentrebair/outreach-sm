@@ -26,6 +26,7 @@ def test_worker_runs_tasks_and_the_linkedin_steps_every_two_minutes(monkeypatch)
         calls["batches"] += 1
         return None
     monkeypatch.setattr(ecli, "_send_batches", batches)
+    monkeypatch.setattr(ecli, "_send_waits", lambda db: None)      # D-143
 
     loop = cli.EngineLoop(db=None)
     first = loop.tick(now=10_000)
@@ -60,7 +61,7 @@ def test_the_worker_runs_tasks_side_by_side_and_never_one_twice(monkeypatch):
 
     monkeypatch.setattr(tasks, "run_one", run_one)
     monkeypatch.setattr(tasks, "recover_stale", lambda *a: [])
-    for name in ("_linkedin_checks", "_lookups", "_outreach", "_followups", "_send_batches"):
+    for name in ("_linkedin_checks", "_lookups", "_outreach", "_followups", "_send_batches", "_send_waits"):
         monkeypatch.setattr(ecli, name, lambda db: {})
     loop = cli.EngineLoop(db=None, max_tasks=8)
     loop.rt = SimpleNamespace(budget=None, gateway=None, handlers={}, cfg=SimpleNamespace(lease_seconds=60, parallel_tasks=4))

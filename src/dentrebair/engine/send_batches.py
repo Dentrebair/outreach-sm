@@ -219,22 +219,35 @@ def progress(db: Database, campaign_id: str, *, now: dt.datetime | None = None) 
         return None
     items = db.all("SELECT i.*, d.status AS draft_status, d.recipient FROM engine_send_batch_items i "
                    "JOIN engine_drafts d ON d.id = i.draft_id WHERE i.batch_id=%s ORDER BY i.company_name, i.channel", (b["id"],))
-    counts = {"sent": 0, "failed": 0, "finding": 0, "sending": 0, "queued": 0, "waiting": 0, "earlier": 0}
+    counts = {"sent": 0, "failed": 0, "finding": 0, "sending": 0, "queued": 0, "waiting": 0, "earlier": 0, "drafting": 0}
     lines = []
     for it in items:
         state, detail = item_state(db, it)
         counts[state] += 1
         lines.append({"company": it["company_name"], "channel": it["channel"], "state": state, "detail": detail})
-    total = len(items) - counts["earlier"]          # D-140: the ring counts what this Send started
-    busy = counts["finding"] + counts["sending"] + counts["queued"]
+    # D-143: companies started by this Send, one line per channel until their drafts are written (then they are items)
+    drafting_companies = 0
+    for w in db.all("SELECT * FROM engine_send_batch_waits WHERE batch_id=%s AND outcome IS DISTINCT FROM 'handed' "
+                    "ORDER BY company_name", (b["id"],)):
+        state = "drafting" if w["outcome"] is None else "failed"
+        drafting_companies += state == "drafting"
+        for channel in sorted(b["channels"]):
+            counts[state] += 1
+            lines.append({"company": w["company_name"], "channel": channel, "state": state,
+                          "detail": ("writing drafts, then sent: " + w["detail"]) if state == "drafting" and w["detail"]
+                          else "writing drafts, then sent" if state == "drafting" else w["detail"]})
+    lines.sort(key=lambda x: (x["company"], x["channel"]))
+    total = len(lines) - counts["earlier"]          # D-140: the ring counts what this Send started
+    busy = counts["finding"] + counts["sending"] + counts["queued"] + counts["drafting"]
     phase = "sending" if busy else "done"           # D-137: one phase; each email goes as soon as it has its address
     done, of = counts["sent"], total
     return {"id": str(b["id"]), "total": total, "sent": counts["sent"], "counts": counts, "items": lines,
             "phase": phase, "done": done, "of": of, "percent": round(100 * done / of) if of else 0,
             "finished": busy == 0, "created_at": b["created_at"],
-            "headline": _headline(phase, done, of, counts["sent"], total), "points": _points(counts),
+            "headline": _headline(phase, done, of, counts["sent"], total), "points": _points(counts, drafting_companies),
             # D-136: what the panel shows; the counts themselves are in the ring, so the title does not repeat them
-            "title": ("Sending each email as its address is found" if counts["finding"] else "Sending") if busy
+            "title": ("Sending each email as its address is found" if counts["finding"] else
+                      "Writing drafts, then sending" if counts["drafting"] else "Sending") if busy
             else _headline(phase, done, of, counts["sent"], total), "step": None}
 
 
@@ -250,9 +263,11 @@ def _headline(phase: str, done: int, of: int, sent: int, total: int) -> str:
     return f"All {total} sent" if sent == total else f"Finished: {sent} of {total} sent"
 
 
-def _points(c: dict[str, int]) -> list[str]:
+def _points(c: dict[str, int], drafting: int = 0) -> list[str]:
     """D-136: one short point per kind of item, shown as a list."""
     bits = []
+    if drafting:
+        bits.append(f"{_plural(drafting, 'company', 'companies')} being drafted first, each sent as soon as its drafts are written")
     if c["finding"]:
         bits.append(f"{c['finding']} still searching for an address (up to an hour each)")
     if c["sending"]:

@@ -805,6 +805,9 @@ def move_to_contacts(db: Database, campaign_id: str, company_ids: list[str] | No
                               f"AND opportunity_id IN ({opps})", (campaign_id, ids)).rowcount
         c.execute(f"UPDATE engine_send_batch_items SET outcome='refused', detail='moved to Contacts before it went', "
                   f"updated_at=now() WHERE outcome IS NULL AND opportunity_id IN ({opps})", (campaign_id, ids))
+        c.execute("UPDATE engine_send_batch_waits w SET outcome='refused', detail='moved to Contacts before its drafts were "     # D-143
+                  "written', updated_at=now() FROM engine_send_batches b WHERE b.id = w.batch_id AND b.campaign_id=%s "
+                  "AND w.outcome IS NULL AND w.company_id = ANY(%s::uuid[])", (campaign_id, ids))
         left = c.execute("SELECT count(*) AS n FROM engine_campaign_companies WHERE campaign_id=%s AND moved_at IS NULL",
                          (campaign_id,)).fetchone()["n"]
         audit(c, actor, "engine:companies_moved", "engine_research_campaign", campaign_id,

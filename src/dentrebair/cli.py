@@ -96,7 +96,7 @@ class Worker:
         from dentrebair.execution.monitor import MailboxMonitor
         self.rt, self.where = rt, where
         self.sender, self.mon = _sender(rt), MailboxMonitor(rt)
-        self.engine = EngineLoop(rt.db)
+        self.engine = EngineLoop(rt.db, background=where == "web")
         self.last_health = 0.0
 
     def tick(self) -> list[str]:
@@ -164,8 +164,13 @@ class EngineLoop:
     `engine work`). Every engine.linkedin.send.poll_minutes (2, so every tick, D-080): LinkedIn checks, email lookups and
     outreach (as with `engine linkedin --loop`). The caller skips it under the emergency stop."""
 
-    def __init__(self, db, max_tasks: int = 25) -> None:
+    def __init__(self, db, max_tasks: int = 25, *, background: bool = False) -> None:
         self.db, self.max_tasks, self.rt, self.last_linkedin = db, max_tasks, None, 0.0
+        # D-143: in the web service the tasks run on their own thread, so sending never waits for a pass of tasks
+        self.background, self._pass = background, None
+        if background:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dentrebair-tasks")
 
     def _run_tasks(self, run_one) -> list[str]:
         """D-079: up to cfg.parallel_tasks tasks at once, max_tasks in all. Claims use FOR UPDATE SKIP LOCKED and spending
@@ -187,11 +192,36 @@ class EngineLoop:
                     return
                 with lock:
                     out.append(f"engine task {done[0]} {done[1].value}")
+                if self.background and self.db.one("SELECT 1 FROM engine_send_batch_waits WHERE outcome IS NULL LIMIT 1"):
+                    WAKE.set()                     # D-143: a company may now have its drafts; send it without waiting
 
         lanes = max(1, min(self.rt.cfg.parallel_tasks, self.max_tasks))
         with ThreadPoolExecutor(max_workers=lanes) as pool:
             for f in [pool.submit(lane, n) for n in range(lanes)]:
                 f.result()
+        return out
+
+    def _tasks(self, run_one) -> list[str]:
+        """A pass of tasks: inline, or (background) started on the task thread when the last pass has finished, whose
+        lines are reported then. A finished pass that ran tasks wakes the loop, so the next one starts at once."""
+        if not self.background:
+            return self._run_tasks(run_one)
+        out: list[str] = []
+        if self._pass is not None:
+            if not self._pass.done():
+                return out
+            try:
+                out = self._pass.result()
+            except Exception as exc:  # noqa: BLE001  a failed pass is reported, the next one still starts
+                out = [f"engine tasks error: {type(exc).__name__}: {exc}"[:300]]
+
+        def run() -> list[str]:
+            lines = self._run_tasks(run_one)
+            if lines:
+                WAKE.set()
+            return lines
+
+        self._pass = self._pool.submit(run)
         return out
 
     def tick(self, now: float | None = None) -> list[str]:
@@ -207,7 +237,10 @@ class EngineLoop:
         recovered = recover_stale(self.db, self.rt.budget)
         if recovered:
             out.append(f"engine: recovered {len(recovered)} stale task(s)")
-        out += self._run_tasks(run_one)
+        out += self._tasks(run_one)
+        handed = ecli._send_waits(self.db)            # D-143: Send selected companies whose drafts are now written
+        if handed:
+            out.append("send waits " + json.dumps(handed, default=str))
         sent = ecli._send_batches(self.db)            # D-135: Send selected emails, each pass
         if sent:
             out.append("send batches " + json.dumps(sent, default=str))

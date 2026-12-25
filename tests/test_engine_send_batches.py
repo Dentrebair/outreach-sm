@@ -278,19 +278,99 @@ def test_sending_again_lists_what_was_already_done_and_redoes_nothing(db, policy
     assert ">Already done<" in html and "already done before this Send" in html
 
 
-def test_a_company_with_no_drafts_is_named_with_what_to_do(db, policy, written, monkeypatch):
+def _no_draft(db, w):
+    """The company as it is before its drafts are written."""
+    db.run("DELETE FROM engine_draft_versions WHERE draft_id=%s", (w.x.did,))
+    db.run("DELETE FROM engine_draft_approvals WHERE draft_id=%s", (w.x.did,))
+    db.run("DELETE FROM engine_drafts WHERE id=%s", (w.x.did,))
+
+
+def _wait(db, w, channels):
+    """A Send selected click on the company before its drafts existed (D-143)."""
+    from dentrebair.engine import board
+    from dentrebair.engine import send_selected as ss
+    d = db.one("SELECT campaign_id, company_id FROM engine_opportunities WHERE id=%s", (w.x.oid,))
+    batch = sb.create(db, str(d["campaign_id"]), channels, actor="operator")
+    ss.wait_for_drafts(db, batch, board.statuses(db, d["campaign_id"], company_ids=[str(d["company_id"])])[0], ack=False)
+    return str(d["campaign_id"]), batch
+
+
+def no_outreach():
+    raise AssertionError("no LinkedIn request on the email channel")
+
+
+def test_send_selected_starts_a_company_with_no_drafts_and_sends_it_once_written(db, policy, written, monkeypatch):
+    """D-143 (was D-140's "no drafts yet, press Run selected"): the click starts the company and the worker sends it."""
     w = build(db, policy, written, live=False, approve=False)
     monkeypatch.setattr("dentrebair.cli.wake_worker", lambda: None)
     client, _, csrf = page(w)
     d = db.one("SELECT campaign_id, company_id FROM engine_drafts WHERE id=%s", (w.x.did,))
-    db.run("UPDATE engine_drafts SET opportunity_id=opportunity_id WHERE id=%s", (w.x.did,))
-    db.run("DELETE FROM engine_draft_versions WHERE draft_id=%s", (w.x.did,))
-    db.run("DELETE FROM engine_draft_approvals WHERE draft_id=%s", (w.x.did,))
-    db.run("DELETE FROM engine_drafts WHERE id=%s", (w.x.did,))
+    _no_draft(db, w)
     r = client.post(f"/engine/campaigns/{d['campaign_id']}/send", follow_redirects=False,
                     data={"csrf": csrf, "companies": str(d["company_id"]), "channels": "email"})
     note = unquote(r.headers["location"])
-    assert "1 have no drafts yet, so nothing was sent to them" in note and "Press Run selected" in note and "refused=1" in note
+    assert "1 had no drafts yet, so they started now and each is sent as soon as its drafts are written" in note
+    assert "refused=0" in note
+    wait = db.one("SELECT * FROM engine_send_batch_waits WHERE company_id=%s", (d["company_id"],))
+    assert wait["outcome"] is None
+    p = sb.progress(db, d["campaign_id"])
+    assert (p["counts"]["drafting"], p["finished"], p["title"]) == (1, False, "Writing drafts, then sending")
+    assert p["points"][0] == "1 company being drafted first, each sent as soon as its drafts are written"
+    html = client.get(f"/engine?campaign={d['campaign_id']}").text
+    assert ">Writing drafts<" in html and "Queued companies start now and are sent as soon as their drafts are written" in html
+
+
+def test_the_worker_sends_a_waiting_company_once_its_drafts_are_written(db, policy, written):
+    from dentrebair.engine.send_selected import advance_waits
+    w = build(db, policy, written, live=False, approve=False)
+    email_only(db, w)
+    cid, batch = _wait(db, w, ["email"])
+    assert advance_waits(db, w.x.rt.cfg, no_outreach) == {"handed": 1, "refused": 0, "drafting": 0}
+    assert db.one("SELECT outcome FROM engine_send_batch_waits WHERE batch_id=%s", (batch,))["outcome"] == "handed"
+    ap = dr.active_approval(db, w.x.did)
+    assert ap is not None and ap["approved_by"] == "operator"          # the click is the approval
+    item = db.one("SELECT outcome FROM engine_send_batch_items WHERE batch_id=%s AND channel='email'", (batch,))
+    assert item["outcome"] is None                                    # now an ordinary Send selected email
+    lookup, _ = finds(w, f"sara.haddad@{DOMAIN}")
+    assert sb.run(db, sender_of(w), lookup, fullenrich_on=False)["sent"] == 1
+    assert advance_waits(db, w.x.rt.cfg, no_outreach) is None         # nothing left waiting
+    assert sb.progress(db, cid)["sent"] == 1
+
+
+def test_a_company_not_drafted_within_a_day_is_listed_not_sent(db, policy, written):
+    from dentrebair.engine.send_selected import advance_waits
+    w = build(db, policy, written, live=False, approve=False)
+    _no_draft(db, w)
+    cid, batch = _wait(db, w, ["email"])
+    assert advance_waits(db, w.x.rt.cfg, no_outreach)["drafting"] == 1   # still being drafted: it keeps waiting
+    db.run("UPDATE engine_send_batch_waits SET created_at = now() - interval '25 hours' WHERE batch_id=%s", (batch,))
+    assert advance_waits(db, w.x.rt.cfg, no_outreach)["refused"] == 1
+    p = sb.progress(db, cid)
+    assert (p["counts"]["failed"], p["finished"]) == (1, True)
+    assert p["items"][0]["detail"] == "its drafts were not written within a day"
+
+
+def test_tasks_run_on_their_own_thread_so_sending_does_not_wait(db):
+    """D-143: in the web service a pass of tasks runs beside the rest of the worker pass."""
+    import threading
+    from dentrebair import cli
+    gate, calls = threading.Event(), []
+
+    def run_one(*a, **k):
+        if calls:
+            return None
+        calls.append(1)
+        gate.wait(5)
+        return ("t1", type("S", (), {"value": "completed"})())
+
+    loop = cli.EngineLoop(db, max_tasks=1, background=True)
+    loop.rt = type("R", (), {"gateway": None, "handlers": None, "cfg": type("C", (), {"parallel_tasks": 1, "lease_seconds": 60})()})()
+    assert loop._tasks(run_one) == []                 # returns while the task still runs
+    assert loop._tasks(run_one) == []                 # a pass still running is not started again
+    gate.set()
+    loop._pass.result(5)
+    assert loop._tasks(run_one) == ["engine task t1 completed"]   # reported on the next pass
+    loop._pass.result(5)
 
 
 def test_one_tick_covers_a_review_country_and_is_kept_for_the_later_send(db, policy, written, monkeypatch):

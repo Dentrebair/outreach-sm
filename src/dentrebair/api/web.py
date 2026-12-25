@@ -246,13 +246,9 @@ def build(app: FastAPI) -> Web:
             _404()
 
     def email_waits_for_linkedin(db, opportunity_id) -> bool:
-        """D-063: on the LinkedIn route the email goes only once LinkedIn got no answer in time. D-105: unless the
-        controls page says Send now."""
-        from dentrebair.engine.linkedin_send import BEFORE_EMAIL, email_wait
-        if email_wait(db, engine_cfg()) == 0:
-            return False
-        li = db.one("SELECT route, state FROM engine_linkedin_outreach WHERE opportunity_id=%s", (opportunity_id,))
-        return li is not None and li["route"] == "linkedin" and li["state"] in BEFORE_EMAIL
+        """D-063/D-105 (engine/send_selected.py)."""
+        from dentrebair.engine.send_selected import email_waits_for_linkedin as waits
+        return waits(db, engine_cfg(), opportunity_id)
 
     def send_email(did: str, *, seen: str, email: str = "", ack: bool = False, user: str) -> str:
         """Send on one draft's email (D-066): the version seen is approved, then sent, or queued on the LinkedIn route

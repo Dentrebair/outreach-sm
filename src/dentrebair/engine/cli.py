@@ -179,6 +179,29 @@ def _send_batches(db) -> dict | None:
     return send_batches.run(db, send, lookup, fullenrich_on=fe is not None and cfg.buyers.fullenrich.enabled)
 
 
+def _send_waits(db) -> dict | None:
+    """D-143: send every company Send selected started without drafts, once its drafts are written (every pass).
+    None when nothing waits."""
+    if db.one("SELECT 1 FROM engine_send_batch_waits WHERE outcome IS NULL LIMIT 1") is None:
+        return None
+    from dentrebair.engine.config import EngineConfig
+    from dentrebair.engine.runtime import email_verifier, reachhunt_provider
+    from dentrebair.engine.send_selected import advance_waits
+    from dentrebair.engine.sending import EngineSender, SendError
+    from dentrebair.orchestrator.runtime import build_runtime
+    cfg, deps = EngineConfig.load(get_policy()), []
+
+    def outreach():
+        if not deps:
+            rh = reachhunt_provider(db=db)
+            if rh is None:
+                raise SendError("not sent: ReachHunt is not configured, so nothing can go on LinkedIn")
+            deps.append((rh, EngineSender(build_runtime(db=db), cfg, verifier=email_verifier())))
+        return deps[0]
+
+    return advance_waits(db, cfg, outreach)
+
+
 def _followups(db) -> dict:
     """D-112: queue the writing of every email follow-up due within five minutes (the operator sends them). D-124: then
     send the ones the operator asked to go now, once written."""
