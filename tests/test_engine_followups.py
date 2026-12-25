@@ -24,6 +24,17 @@ PROMPTS = ["A gentle nudge (FIXTURE).", "If they accepted on LinkedIn, say so (F
 TEXT = "Hi Sara,\n\nBringing this back up in case it slipped by (FIXTURE).\n\nWorth a short look?"
 
 
+
+def due_counts(db, sender) -> dict[int, int]:
+    """Per follow-up number, how many people it is next for and not sent yet (was followups.due_counts, D-128; only
+    these tests read it since the Follow-ups page counts its own panels, D-141)."""
+    out = {k: 0 for k in range(1, fu.STEPS + 1)}
+    for u in fu.upcoming(db, sender):
+        out[u["step"]] += 1
+    for r in db.all("SELECT step, count(*) AS n FROM engine_followups WHERE status IN ('writing','ready','failed') GROUP BY step"):
+        out[int(r["step"])] += int(r["n"])
+    return out
+
 def wrote(body=TEXT, echo=None):
     def fn(user):
         did = re.search(r"^draft_id: (\S+)$", user, re.M).group(1)
@@ -337,7 +348,7 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     from dentrebair import cli
     monkeypatch.setattr(cli, "wake_worker", lambda: None)
     turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
-    assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
+    assert due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
     assert fu.send_now(w.db, w.s, actor="operator", step=2) == {"writing": 0, "sending": 0}     # nobody is due follow-up 2
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
@@ -351,13 +362,13 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     assert '<option value="1" selected>Follow-up 1: 1 to send, 0 sent</option>' in page and "1</strong> first emails" in page
     assert 'data-step="2" aria-labelledby="fu-step-head-2">' in client.get("/followups?step=2").text
     r = client.post("/followups/send-selected", data=page_form(page, 1, []), follow_redirects=False)
-    assert "Tick%20the%20people" in r.headers["location"] and fu.due_counts(w.db, w.s)[1] == 1  # nothing without a tick
+    assert "Tick%20the%20people" in r.headers["location"] and due_counts(w.db, w.s)[1] == 1  # nothing without a tick
     r = client.post("/followups/send-selected", data=page_form(page, 1, [w.x.did]), follow_redirects=False)
     assert r.status_code == 303 and "Going%3A%20follow-up%201%20to%201%20person" in r.headers["location"]
     write_all(w)
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
-    assert fu.due_counts(w.db, w.s) == {1: 0, 2: 1, 3: 0, 4: 0}                                # follow-up 2 is next now
+    assert due_counts(w.db, w.s) == {1: 0, 2: 1, 3: 0, 4: 0}                                # follow-up 2 is next now
     # D-140, D-141: the page lists the follow-up that went with its time; the person moves to follow-up 2's panel
     hist = fu.history(w.db, w.s.is_dry_run())
     assert [h["step"] for h in hist] == [1] and hist[0]["sent_at"] is not None
@@ -376,7 +387,7 @@ def test_send_now_works_with_automatic_follow_ups_off(w, monkeypatch):
     monkeypatch.setattr(cli, "wake_worker", lambda: None)
     fu.save(w.db, [None, None, None, None], PROMPTS, [True] * 4, "Be brief (FIXTURE).", actor="operator")   # all days Off
     assert fu.settings(w.db)["active"] is False and fu.queue_due(w.db, w.s).get("off")      # nothing goes by itself
-    assert fu.due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
+    assert due_counts(w.db, w.s) == {1: 1, 2: 0, 3: 0, 4: 0}
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
     assert 'name="step" value="1"' in page and "Turn follow-ups on" not in page and "no automatic day" in page
@@ -385,7 +396,7 @@ def test_send_now_works_with_automatic_follow_ups_off(w, monkeypatch):
     write_all(w)
     assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
-    assert fu.due_counts(w.db, w.s)[2] == 1 and fu.queue_due(w.db, w.s).get("off")         # 2 waits for Send now too
+    assert due_counts(w.db, w.s)[2] == 1 and fu.queue_due(w.db, w.s).get("off")         # 2 waits for Send now too
 
 
 def test_send_to_selected_needs_a_prompt(w, monkeypatch):

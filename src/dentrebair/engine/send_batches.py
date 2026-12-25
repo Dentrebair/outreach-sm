@@ -21,6 +21,7 @@ A draft edited, regenerated or rejected after the click is not sent: its approva
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Any, Callable
 
 from dentrebair.engine.email_lookup import ASKED, OPEN
@@ -165,9 +166,19 @@ def _no_address_detail(db: Database, contact_id: str) -> str:
     rows = db.all("SELECT provider, status, detail FROM engine_email_lookups WHERE contact_id=%s ORDER BY updated_at", (contact_id,))
     if not rows:
         return "no email address was found"
-    said = "; ".join(f"{r['provider'].replace('reachhunt', 'ReachHunt').replace('fullenrich', 'FullEnrich')}: "
-                     f"{(r['detail'] or r['status']).strip()[:140]}" for r in rows)
-    return f"no usable email address was found ({said})"
+    names = {"reachhunt": "ReachHunt", "fullenrich": "FullEnrich", "reacher": "Reacher"}
+    said = "; ".join(f"{names.get(r['provider'], r['provider'])}: {_short_reason(r['detail'] or r['status'])}" for r in rows)
+    return f"no email address found; {said}"
+
+
+def _short_reason(text: str) -> str:
+    """D-146: one search's answer in a few plain words, for the progress list (the draft page has it in full)."""
+    t = plain(str(text or "").strip())
+    rated = re.search(r"EmailStatus\s*=\s*'?([A-Za-z_]+)", t)
+    if rated:
+        return f"the address it found was rated {rated.group(1).lower().replace('_', ' ')}"
+    t = re.split(r"(?<=[a-z0-9)])\. ", t, maxsplit=1)[0].rstrip(". ")
+    return t if len(t) <= 90 else t[:90].rsplit(" ", 1)[0] + "…"
 
 
 # ---------------------------------------------------------------- the ring
@@ -240,30 +251,47 @@ def progress(db: Database, campaign_id: str, *, now: dt.datetime | None = None) 
     total = len(lines) - counts["earlier"]          # D-140: the ring counts what this Send started
     busy = counts["finding"] + counts["sending"] + counts["queued"] + counts["drafting"]
     phase = "sending" if busy else "done"           # D-137: one phase; each email goes as soon as it has its address
-    done, of = counts["sent"], total
+    done, of, failed = counts["sent"], total, counts["failed"]
+    why = _why_not_sent([x["detail"] for x in lines if x["state"] == "failed"])
+    # D-146: the ring fills with what went (green) and what will not go (red), so a finished batch is a full circle
     return {"id": str(b["id"]), "total": total, "sent": counts["sent"], "counts": counts, "items": lines,
-            "phase": phase, "done": done, "of": of, "percent": round(100 * done / of) if of else 0,
+            "phase": phase, "done": done, "of": of, "failed": failed,
+            "percent": round(100 * done / of) if of else 0, "fail_percent": round(100 * failed / of) if of else 0,
             "finished": busy == 0, "created_at": b["created_at"],
-            "headline": _headline(phase, done, of, counts["sent"], total), "points": _points(counts, drafting_companies),
+            "headline": _headline(phase, done, of, counts["sent"], total, failed),
+            "points": _points(counts, drafting_companies, why),
             # D-136: what the panel shows; the counts themselves are in the ring, so the title does not repeat them
             "title": ("Sending each email as its address is found" if counts["finding"] else
                       "Writing drafts, then sending" if counts["drafting"] else "Sending") if busy
-            else _headline(phase, done, of, counts["sent"], total), "step": None}
+            else _headline(phase, done, of, counts["sent"], total, failed), "step": None}
 
 
 def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def _headline(phase: str, done: int, of: int, sent: int, total: int) -> str:
+def _headline(phase: str, done: int, of: int, sent: int, total: int, failed: int = 0) -> str:
     if total == 0:
         return "Nothing new to send"
     if phase == "sending":
-        return f"Sending: {sent} of {total} sent"
-    return f"All {total} sent" if sent == total else f"Finished: {sent} of {total} sent"
+        return f"Sending: {sent} of {total} sent" + (f", {failed} not sent" if failed else "")
+    return f"All {total} sent" if sent == total else f"Finished: {sent} sent, {failed} not sent"
 
 
-def _points(c: dict[str, int], drafting: int = 0) -> list[str]:
+def _why_not_sent(details: list[str | None]) -> str:
+    """D-146: the reasons messages were not sent, counted, most common first ("15 not on LinkedIn, 9 no email")."""
+    kinds: dict[str, int] = {}
+    for d in details:
+        t = (d or "").lower()
+        kind = ("not on LinkedIn" if "not on linkedin" in t else
+                "no email address found" if "no email address" in t or "no usable email" in t else
+                "nobody to contact" if "nobody to contact" in t or "nobody suitable" in t else
+                "rejected by you" if "rejected" in t else "other reasons")
+        kinds[kind] = kinds.get(kind, 0) + 1
+    return ", ".join(f"{n} {k}" for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0] == "other reasons")))
+
+
+def _points(c: dict[str, int], drafting: int = 0, why: str = "") -> list[str]:
     """D-136: one short point per kind of item, shown as a list."""
     bits = []
     if drafting:
@@ -279,7 +307,7 @@ def _points(c: dict[str, int], drafting: int = 0) -> list[str]:
     if c["waiting"]:
         bits.append(f"{_plural(c['waiting'], 'email', 'emails')} waiting for LinkedIn")
     if c["failed"]:
-        bits.append(f"{c['failed']} not sent")
+        bits.append(f"{c['failed']} not sent" + (f": {why}" if why else ""))
     if c["earlier"]:
         bits.append(f"{c['earlier']} already done before this Send, nothing redone (see each company)")
     return bits or ["Every message went."]

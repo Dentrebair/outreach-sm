@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -81,8 +82,8 @@ def test_each_mailbox_shows_its_emails_follow_ups_and_replies(w):
     sent_from = w.db.one("SELECT m.address FROM outbox o JOIN mailboxes m ON m.id=o.mailbox_id WHERE o.engine_draft_id=%s "
                          "AND o.engine_followup_step IS NULL", (w.x.did,))["address"]
     assert (box["address"], box["emails"], box["followups"], box["replies"], box["reply_rate"]) == (sent_from, 1, 1, 1, 100)
-    page = TestClient(create_app(w.rt)).get("/dashboard").text
-    assert "By mailbox" in page and sent_from in page and 'id="live-dash" data-live="120"' in page   # D-138: in place
+    page = TestClient(create_app(w.rt)).get("/dashboard?view=mailbox").text          # D-145: picked in the View list
+    assert 'id="boxes-head">By mailbox' in page and sent_from in page and 'id="live-dash" data-live="120"' in page   # D-138: in place
     total = page.split("<tfoot>", 1)[1].split("</tfoot>", 1)[0]
     assert '<th scope="row">Total</th><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">100%</td>' in total
 
@@ -145,3 +146,40 @@ def test_the_dashboard_counts_each_day(w):
     page = TestClient(create_app(w.rt)).get("/dashboard").text
     by_day = page.split('id="days-head"', 1)[1].split("</section>", 1)[0]
     assert "<th class=\"num\">Emails</th>" in by_day and by_day.count("<tr><td class=\"nowrap\">") == 2
+
+
+def test_the_dates_picked_and_the_period_buttons_set_the_window():
+    """D-145: From / To (inclusive, in the sending time zone) win over the period buttons; one date shows that day."""
+    today = dt.date(2026, 12, 25)
+    w7 = dash.window(start="", end="", period="7", tz="Asia/Dubai", today=today)
+    assert (w7["start"], w7["end"], w7["period"]) == (dt.date(2026, 12, 19), today, "7")
+    one = dash.window(start="2026-12-21", end="2026-12-21", period="7", tz="Asia/Dubai", today=today)
+    assert one["period"] == "custom" and one["until"] - one["since"] == dt.timedelta(days=1)
+    assert one["since"].isoformat() == "2026-12-21T00:00:00+04:00"
+    flipped = dash.window(start="2026-12-24", end="2026-12-01", period="all", tz="Asia/Dubai", today=today)
+    assert (flipped["start"], flipped["end"]) == (dt.date(2026, 12, 1), dt.date(2026, 12, 24))
+    junk = dash.window(start="not a date", end="", period="bogus", tz="Asia/Dubai", today=today)
+    assert (junk["since"], junk["until"], junk["period"]) == (None, None, "all")
+
+
+def test_days_add_up_by_week_and_by_month():
+    day = lambda d, n: {"day": d, "emails": n, "followups": 1, "linkedin": 0, "replies": 0, "bounced": 0}   # noqa: E731
+    days = [day(dt.date(2027, 1, 2), 3), day(dt.date(2026, 12, 29), 2), day(dt.date(2026, 12, 27), 5)]   # Sat, Tue, Sun
+    weeks = dash.grouped(days, "week")
+    assert [(g["label"], g["emails"], g["followups"]) for g in weeks] == [
+        ("Week of Mon 28 Dec 2026", 5, 2), ("Week of Mon 21 Dec 2026", 5, 1)]
+    months = dash.grouped(days, "month")
+    assert [(g["label"], g["emails"]) for g in months] == [("January 2027", 3), ("December 2026", 7)]
+    assert dash.grouped(days, "day")[0]["label"] == "Sat 02 Jan 2027"
+
+
+def test_the_dashboard_page_shows_the_view_and_dates_chosen(w):
+    turn_on(w.db, at=dt.datetime.now(dt.timezone.utc))
+    client = TestClient(create_app(w.rt))
+    today = dt.datetime.now(ZoneInfo(w.rt.settings.sending_timezone)).date()
+    page = client.get(f"/dashboard?view=month&start={today.isoformat()}&end={today.isoformat()}").text
+    assert '<option value="month" selected>By month</option>' in page and f'name="start" value="{today.isoformat()}"' in page
+    assert f"Showing {today.strftime('%a %d %b %Y')}." in page and 'id="days-head">By month' in page and "<th>Month</th>" in page
+    assert today.strftime("%B %Y") in page and "Clear dates" in page
+    gone = client.get("/dashboard?start=2001-01-01&end=2001-01-02").text
+    assert "Nothing sent in these dates." in gone and "Showing Mon 01 Jan 2001 to Tue 02 Jan 2001." in gone

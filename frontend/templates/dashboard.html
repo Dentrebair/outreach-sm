@@ -1,25 +1,36 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Dashboard{% endblock %}
 {% block content %}
+{% macro day(d) %}{{ d.strftime('%a %d %b %Y') }}{% endmacro %}
 <header class="page-head"><div><h1>Dashboard</h1>
-<p class="page-sub">{% if dry %}Live sending is off: dry runs shown. {% endif %}Showing {{ {'7': 'the last 7 days', '30': 'the last 30 days', 'all': 'everything sent so far'}[period] }}. Updates by itself.</p></div>
-<nav class="dash-periods" aria-label="Period">{% for k, name in [('all', 'All'), ('30', '30 days'), ('7', '7 days')] %}<a href="/dashboard?period={{ k }}"{% if period == k %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
+<p class="page-sub">{% if dry %}Live sending is off: dry runs shown. {% endif %}Showing {% if win.period == 'custom' %}{% if win.start and win.end %}{% if win.start == win.end %}{{ day(win.start) }}{% else %}{{ day(win.start) }} to {{ day(win.end) }}{% endif %}{% elif win.start %}from {{ day(win.start) }}{% else %}up to {{ day(win.end) }}{% endif %}{% else %}{{ {'7': 'the last 7 days', '30': 'the last 30 days', 'all': 'everything sent so far'}[win.period] }}{% endif %}. Updates by itself.</p></div>
+<nav class="dash-periods" aria-label="Period">{% for k, name in [('all', 'All'), ('30', '30 days'), ('7', '7 days')] %}<a href="/dashboard?period={{ k }}&amp;view={{ view }}"{% if win.period == k %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
 </header>
+{# D-145: one breakdown, chosen here, and the dates for the whole page; one date in both boxes shows that day #}
+<form class="dash-filter" method="get" action="/dashboard" data-autosubmit aria-label="What the dashboard shows">
+<label>View <select name="view">{% for k, name in views.items() %}<option value="{{ k }}"{% if view == k %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>From <input type="date" name="start" value="{{ win.start or '' }}"></label>
+<label>To <input type="date" name="end" value="{{ win.end or '' }}"></label>
+<button class="secondary" type="submit">Show</button>
+{% if win.period == 'custom' %}<a href="/dashboard?view={{ view }}">Clear dates</a>{% endif %}
+</form>
 <div id="live-dash" data-live="120">
 <p class="dash-line">{{ icon('linkedin') }}<span><b>{{ t.li_requests }}</b> LinkedIn requests, {{ t.li_accepted }} accepted</span>
 {{ icon('approve') }}<span><b>{{ t.interested }}</b> interested, {{ t.meetings }} meeting{{ '' if t.meetings == 1 else 's' }}</span></p>
-{# D-140: what went out each day; the latest two weeks shown, earlier days one click away #}
-{% macro day_row(d) %}<tr><td class="nowrap">{{ d.day.strftime('%a %d %b %Y') }}</td><td class="num">{{ d.emails }}</td><td class="num">{{ d.followups }}</td><td class="num">{{ d.linkedin }}</td><td class="num">{{ d.replies }}</td><td class="num">{{ d.bounced }}</td></tr>{% endmacro %}
-{% macro day_head() %}<thead><tr><th>Day</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">LinkedIn requests</th><th class="num">Replies</th><th class="num">Bounced</th></tr></thead>{% endmacro %}
-<section aria-labelledby="days-head" class="dash-days"><h2 id="days-head">By day</h2>
-{% if days %}<div class="table-scroll dash-table"><table>{{ day_head() }}<tbody>{% for d in days[:14] %}{{ day_row(d) }}{% endfor %}</tbody></table></div>
-{% if days|length > 14 %}<details class="fold-inline"><summary>Show {{ days|length - 14 }} earlier day{{ '' if days|length == 15 else 's' }}</summary>
-<div class="table-scroll dash-table"><table>{{ day_head() }}<tbody>{% for d in days[14:] %}{{ day_row(d) }}{% endfor %}</tbody></table></div></details>{% endif %}
-{% else %}<p class="empty">Nothing sent in this period.</p>{% endif %}</section>
-{% if boxes %}<section aria-labelledby="boxes-head" class="dash-boxes"><h2 id="boxes-head">By mailbox</h2>
-<div class="table-scroll dash-table"><table><thead><tr><th>Mailbox</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">Replies</th><th class="num">Reply rate</th><th class="num">Bounced</th><th class="num">Opted out</th></tr></thead><tbody>
+{% if view == 'mailbox' %}<section aria-labelledby="boxes-head" class="dash-boxes"><h2 id="boxes-head">By mailbox</h2>
+{% if boxes %}<div class="table-scroll dash-table"><table><thead><tr><th>Mailbox</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">Replies</th><th class="num">Reply rate</th><th class="num">Bounced</th><th class="num">Opted out</th></tr></thead><tbody>
 {% for b in boxes %}<tr><td><span class="box-addr">{{ icon('mail') }}{{ b.address }}</span>{% if b.status != 'ACTIVE' %}<span class="sub">{{ b.status|lower|first_upper }}</span>{% endif %}{% if b.by_hand %}<span class="sub">{{ b.by_hand }} sent by you</span>{% endif %}</td>
 <td class="num">{{ b.emails }}</td><td class="num">{{ b.followups }}</td><td class="num">{{ b.replies }}</td><td class="num">{{ b.reply_rate }}%</td><td class="num">{{ b.bounces }}</td><td class="num">{{ b.opt_outs }}</td></tr>{% endfor %}
-</tbody>{% if boxes|length > 1 %}{% set e = boxes|sum(attribute='emails') %}{% set r = boxes|sum(attribute='replies') %}<tfoot><tr><th scope="row">Total</th><td class="num">{{ e }}</td><td class="num">{{ boxes|sum(attribute='followups') }}</td><td class="num">{{ r }}</td><td class="num">{{ (100 * r / e)|round|int if e else 0 }}%</td><td class="num">{{ boxes|sum(attribute='bounces') }}</td><td class="num">{{ boxes|sum(attribute='opt_outs') }}</td></tr></tfoot>{% endif %}</table></div></section>{% endif %}
+</tbody>{% if boxes|length > 1 %}{% set e = boxes|sum(attribute='emails') %}{% set r = boxes|sum(attribute='replies') %}<tfoot><tr><th scope="row">Total</th><td class="num">{{ e }}</td><td class="num">{{ boxes|sum(attribute='followups') }}</td><td class="num">{{ r }}</td><td class="num">{{ (100 * r / e)|round|int if e else 0 }}%</td><td class="num">{{ boxes|sum(attribute='bounces') }}</td><td class="num">{{ boxes|sum(attribute='opt_outs') }}</td></tr></tfoot>{% endif %}</table></div>
+{% else %}<p class="empty">No mailbox sent anything in these dates.</p>{% endif %}</section>
+{% else %}{% set unit = {'day': 'Day', 'week': 'Week', 'month': 'Month'}[view] %}
+{% macro period_row(d) %}<tr><td class="nowrap">{{ d.label }}</td><td class="num">{{ d.emails }}</td><td class="num">{{ d.followups }}</td><td class="num">{{ d.linkedin }}</td><td class="num">{{ d.replies }}</td><td class="num">{{ d.bounced }}</td></tr>{% endmacro %}
+{% macro period_head() %}<thead><tr><th>{{ unit }}</th><th class="num">Emails</th><th class="num">Follow-ups</th><th class="num">LinkedIn requests</th><th class="num">Replies</th><th class="num">Bounced</th></tr></thead>{% endmacro %}
+<section aria-labelledby="days-head" class="dash-days"><h2 id="days-head">{{ views[view] }}</h2>
+{% if rows %}<div class="table-scroll dash-table"><table>{{ period_head() }}<tbody>{% for d in rows[:14] %}{{ period_row(d) }}{% endfor %}</tbody>
+{% if rows|length > 1 %}<tfoot><tr><th scope="row">Total</th><td class="num">{{ rows|sum(attribute='emails') }}</td><td class="num">{{ rows|sum(attribute='followups') }}</td><td class="num">{{ rows|sum(attribute='linkedin') }}</td><td class="num">{{ rows|sum(attribute='replies') }}</td><td class="num">{{ rows|sum(attribute='bounced') }}</td></tr></tfoot>{% endif %}</table></div>
+{% if rows|length > 14 %}<details class="fold-inline"><summary>Show {{ rows|length - 14 }} earlier</summary>
+<div class="table-scroll dash-table"><table>{{ period_head() }}<tbody>{% for d in rows[14:] %}{{ period_row(d) }}{% endfor %}</tbody></table></div></details>{% endif %}
+{% else %}<p class="empty">Nothing sent in these dates.</p>{% endif %}</section>{% endif %}
 <h2 class="dash-people-head">Everyone contacted</h2>
 <div class="table-scroll dash-table"><table><thead><tr><th>Reply</th><th>Company</th><th>Person</th><th>Email</th><th class="num">Follow-ups</th><th>LinkedIn</th><th>Last</th></tr></thead><tbody>
 {% for p in people %}<tr>

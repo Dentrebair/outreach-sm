@@ -155,7 +155,8 @@ def test_a_draft_changed_after_the_page_loaded_is_listed_as_not_sent(db, policy,
     p = sb.progress(db, cid)
     assert p["counts"]["failed"] == 1 and "changed since you opened it" in p["items"][0]["detail"]
     html = client.get(f"/engine?campaign={cid}").text
-    assert "Finished: 0 of 1 sent" in html and "Not sent" in html
+    assert "Finished: 0 sent, 1 not sent" in html and "Not sent" in html          # D-146: was "0 of 1 sent"
+    assert (p["percent"], p["fail_percent"]) == (0, 100) and 'class="ring-fail"' in html   # the ring is full, in red
     csrf = html.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     client.post(f"/engine/campaigns/{cid}/send-progress/dismiss", data={"csrf": csrf, "batch": p["id"]})
     assert sb.progress(db, cid) is None and client.get(f"/engine/campaigns/{cid}/send-progress").json() == {"batch": None}
@@ -435,4 +436,19 @@ def test_the_email_lane_and_the_linkedin_lane_run_side_by_side(monkeypatch):
     monkeypatch.setattr(loop, "_tasks", lambda run_one: [])
     out = loop.tick(now=10_000.0)
     assert saw == [True] and any(line.startswith("linkedin ") for line in out)
+
+
+def test_the_reasons_messages_were_not_sent_are_counted_and_kept_short():
+    """D-146: the progress points say why, most common first; a long search answer is cut to a few plain words."""
+    why = sb._why_not_sent(["Not on LinkedIn", "not on LinkedIn", "no email address found; ReachHunt: x",
+                            "nobody to contact: nobody suitable found", "something odd"])
+    assert why == "2 not on LinkedIn, 1 no email address found, 1 nobody to contact, 1 other reasons"
+    assert sb._points({**dict.fromkeys(("sent", "finding", "sending", "queued", "waiting", "earlier"), 0), "failed": 2},
+                      0, "2 not on LinkedIn") == ["2 not sent: 2 not on LinkedIn"]
+    assert sb._short_reason("ReachHunt email finder. EmailStatus='invalid'") == "the address it found was rated invalid"
+    long = ("not found on LinkedIn: nobody with this name lists bluediamondengineering.co.uk as their company website, "
+            "so the search stopped there. More words.")
+    short = sb._short_reason(long)
+    assert short.endswith("…") and len(short) <= 91 and "More words" not in short
+    assert sb._headline("done", 12, 40, 12, 40, 28) == "Finished: 12 sent, 28 not sent"
 

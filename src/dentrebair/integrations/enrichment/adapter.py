@@ -115,6 +115,6 @@ class MockEnrichment(EnrichmentProvider):
         status = (EmailStatus.INVALID if "invalid" in low else EmailStatus.UNKNOWN if "unknown" in low
                   else EmailStatus.ACCEPT_ALL if "catchall" in low else EmailStatus.VALID)
         return EnrichmentResult(email=email, status=status, provider=self.name, is_mock=True,
-                                provider_ref="mock-" + hashlib.sha1(low.encode()).hexdigest()[:10], confidence=0.9,
+                                provider_ref="mock-" + hashlib.sha1(low.encode(), usedforsecurity=False).hexdigest()[:10], confidence=0.9,
                                 failure_reason=None if status == EmailStatus.VALID else f"mock {status.value}",
                                 checked_at=datetime.now(timezone.utc))

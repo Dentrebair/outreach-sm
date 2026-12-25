@@ -6,7 +6,7 @@ from datetime import date
 
 import httpx
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from dentrebair.agents.llm import OpenRouterGateway, WorkerFailed
 from dentrebair.integrations.hostinger.client import HostingerError, HostingerMailClient, SendRequest
@@ -18,6 +18,7 @@ from dentrebair.integrations.search.brave import BraveSearch
 from dentrebair.integrations.search.exa import ExaError, ExaSearch, split_sites
 from dentrebair.orchestrator.tools import RetryableToolError
 from dentrebair.orchestrator.budget import Budget
+from dentrebair.schemas.common import Strict
 
 
 # ---------------------------------------------------------------- Hostinger Mail API
@@ -303,18 +304,28 @@ def test_gateway_falls_back_when_provider_cannot_compile_schema(policy):
     assert [("response_format" in b, b["model"]) for b in bodies] == [(True, "anthropic/claude-sonnet-5.5"), (False, "anthropic/claude-sonnet-5.5")]
 
 
+class _Step(Strict):
+    """A nested schema with a field named like a JSON-schema keyword (was schemas.outreach.InfographicStep, removed)."""
+    title: str = Field(description="2-5 words")
+    caption: str = Field(max_length=80)
+
+
+class _Brief(Strict):
+    heading: str = Field(max_length=60)
+    steps: list[_Step] = Field(min_length=4, max_length=5)
+    score: int = Field(ge=1, le=5)
+
+
 def test_relaxed_schema_drops_grammar_heavy_constraints():
     from dentrebair.agents.llm import relax_schema
-    from dentrebair.schemas.outreach import InfographicBrief as SolutionDesign
-    text = json.dumps(relax_schema(SolutionDesign.model_json_schema()))
+    text = json.dumps(relax_schema(_Brief.model_json_schema()))
     assert '"minimum"' not in text and '"maximum"' not in text and '"properties"' in text and '"required"' in text
 
 
 def test_relaxed_schema_keeps_fields_named_like_keywords():
     from dentrebair.agents.llm import relax_schema
-    from dentrebair.schemas.outreach import InfographicBrief
-    relaxed = relax_schema(InfographicBrief.model_json_schema())
-    step = relaxed["$defs"]["InfographicStep"]
+    relaxed = relax_schema(_Brief.model_json_schema())
+    step = relaxed["$defs"]["_Step"]
     assert "title" in step["properties"] and "title" in step["required"]          # field kept, keyword "title" dropped
     assert "title" not in step and "maxLength" not in json.dumps(relaxed)
 

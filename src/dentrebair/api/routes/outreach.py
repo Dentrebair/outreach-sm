@@ -37,17 +37,22 @@ def register(app: FastAPI, w: Web) -> None:
                       q=q[:100], moved=moved)
 
     @app.get("/dashboard", response_class=HTMLResponse)
-    def dashboard_page(request: Request, period: str = "all", user: str = Depends(operator)):
-        """D-113: emails, follow-ups, LinkedIn and replies; everyone contacted, best reply first."""
+    def dashboard_page(request: Request, period: str = "all", view: str = "day", start: str = "", end: str = "",
+                       user: str = Depends(operator)):
+        """D-113: emails, follow-ups, LinkedIn and replies; everyone contacted, best reply first. D-145: one breakdown
+        (by day, week, month or mailbox) and a From / To date range for the whole page; the period buttons fill it."""
         from dentrebair.engine import dashboard as dash
         from dentrebair.engine.sending import EngineSender
-        db = runtime().db
-        period = period if period in dash.PERIODS else "all"          # D-139: everything by default
-        dry, since = EngineSender(runtime(), engine_cfg()).is_dry_run(), dash.since_for(period)
-        ppl = dash.people(db, dry=dry, since=since, include_earlier=True)            # D-139: every email the database holds
-        return render(request, "dashboard.html", people=ppl, unsent=dash.unsent(db), t=dash.totals(db, ppl, dry=dry, since=since), period=period, dry=dry,
-                      boxes=dash.per_mailbox(db, ppl, dry=dry, since=since), li_label=dash.DASH_LI,
-                      days=dash.per_day(db, dry=dry, since=since, tz=runtime().settings.sending_timezone))
+        db, tz = runtime().db, runtime().settings.sending_timezone
+        view = view if view in dash.VIEWS else "day"
+        win = dash.window(start=start, end=end, period=period, tz=tz)          # D-139: everything by default
+        dry, since, until = EngineSender(runtime(), engine_cfg()).is_dry_run(), win["since"], win["until"]
+        ppl = dash.people(db, dry=dry, since=since, until=until, include_earlier=True)   # D-139: every email the database holds
+        boxes = dash.per_mailbox(db, ppl, dry=dry, since=since, until=until) if view == "mailbox" else []
+        rows = [] if view == "mailbox" else dash.grouped(dash.per_day(db, dry=dry, tz=tz, since=since, until=until), view)
+        return render(request, "dashboard.html", people=ppl, unsent=dash.unsent(db),
+                      t=dash.totals(db, ppl, dry=dry, since=since, until=until), win=win, view=view, views=dash.VIEWS,
+                      dry=dry, boxes=boxes, rows=rows, li_label=dash.DASH_LI)
 
     @app.post("/dashboard/send-emails", dependencies=[Depends(csrf)])
     async def dashboard_send_emails(request: Request, user: str = Depends(operator)):

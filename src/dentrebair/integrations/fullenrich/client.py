@@ -25,7 +25,6 @@ from dentrebair.orchestrator.tools import RetryableToolError
 
 BASE_URL = "https://app.fullenrich.com/api/v2"
 IN_PROGRESS = "error.enrichment.in_progress"
-ENDED = ("FINISHED", "CANCELED", "CREDITS_INSUFFICIENT")
 # FullEnrich's rating -> the app's email status (engine_contact_emails.status)
 STATUS = {"DELIVERABLE": "VALID", "HIGH_PROBABILITY": "VALID", "CATCH_ALL": "ACCEPT_ALL", "INVALID": "INVALID",
           "INVALID_DOMAIN": "INVALID", "UNVERIFIED": "NOT_VERIFIED"}

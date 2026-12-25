@@ -3,7 +3,8 @@ person ranked by how their reply reads, using the label the reply classifier alr
 tracking). Live sends only, or dry runs only while live sending is off."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from dentrebair.persistence.db import Database
 
@@ -22,9 +23,59 @@ TONE = {"MEETING": "done", "POSITIVE": "done", "QUESTION": "working", "LINKEDIN"
         None: "todo"}
 
 
-def since_for(period: str) -> datetime | None:
-    days = PERIODS.get(period)
-    return datetime.now(timezone.utc) - timedelta(days=days) if days else None
+VIEWS = {"day": "By day", "week": "By week", "month": "By month", "mailbox": "By mailbox"}     # D-145
+
+
+def _date(text: str) -> date | None:
+    try:
+        return date.fromisoformat((text or "").strip()[:10])
+    except ValueError:
+        return None
+
+
+def window(*, start: str, end: str, period: str, tz: str, today: date | None = None) -> dict:
+    """D-145: the dates the Dashboard shows, in the sending time zone. Dates picked (From, To, both inclusive; one
+    alone is open on the other side) win over a period button (7 or 30 days, ending today; All: no limit). `since` and
+    `until` are the instants the queries use (`until` exclusive)."""
+    zone = ZoneInfo(tz)
+    today = today or datetime.now(zone).date()
+    a, b = _date(start), _date(end)
+    if a and b and a > b:
+        a, b = b, a
+    if a or b:
+        period = "custom"
+    elif PERIODS.get(period):
+        a, b = today - timedelta(days=PERIODS[period] - 1), today
+    else:
+        period = "all"
+    at = lambda d: datetime.combine(d, time.min, zone)            # noqa: E731
+    return {"start": a, "end": b, "period": period, "since": at(a) if a else None,
+            "until": at(b + timedelta(days=1)) if b else None}
+
+
+def _in(first: datetime | None, since: datetime | None, until: datetime | None) -> bool:
+    if not since and not until:
+        return True
+    return first is not None and (not since or first >= since) and (not until or first < until)
+
+
+def _between(column: str, since: datetime | None, until: datetime | None) -> str:
+    """SQL for `column` inside the window, with named parameters %(since)s and %(until)s."""
+    return (f" AND {column} >= %(since)s" if since else "") + (f" AND {column} < %(until)s" if until else "")
+
+
+def grouped(days: list[dict], by: str) -> list[dict]:
+    """D-145: per_day's rows added up by week (Monday first) or month, newest first, each with its label."""
+    if by not in ("week", "month"):
+        return [{**d, "label": d["day"].strftime("%a %d %b %Y")} for d in days]
+    out: dict = {}
+    for d in days:
+        key = d["day"] - timedelta(days=d["day"].weekday()) if by == "week" else d["day"].replace(day=1)
+        g = out.setdefault(key, {"day": key, "emails": 0, "followups": 0, "linkedin": 0, "replies": 0, "bounced": 0,
+                                 "label": f"Week of {key.strftime('%a %d %b %Y')}" if by == "week" else key.strftime("%B %Y")})
+        for k in ("emails", "followups", "linkedin", "replies", "bounced"):
+            g[k] += d[k]
+    return sorted(out.values(), key=lambda g: g["day"], reverse=True)
 
 
 def _best(events: list[dict], bounced: bool, li_state: str | None = None, li_replied_at: datetime | None = None):
@@ -88,7 +139,7 @@ def earlier(db: Database, *, dry: bool, known: set[str]) -> list[dict]:
 
 
 def people(db: Database, *, dry: bool, since: datetime | None = None, li_states: tuple = LI_CONTACTED,
-           include_earlier: bool = False) -> list[dict]:
+           include_earlier: bool = False, until: datetime | None = None) -> list[dict]:
     """Everyone contacted by email or LinkedIn, with what they got and how they answered, best reply first. D-139:
     `include_earlier` adds the emails tied to no draft of this app (`earlier`), for the Dashboard."""
     rows = db.all(
@@ -117,7 +168,7 @@ def people(db: Database, *, dry: bool, since: datetime | None = None, li_states:
     out = []
     for r in rows:
         first = r["emailed_at"] or r["invited_at"]
-        if since and (first is None or first < since):
+        if not _in(first, since, until):
             continue
         did = str(r["draft_id"])
         key, summary, at = _best(by_draft.get(did, []), did in bounced, r["li_state"], r["li_replied_at"])
@@ -125,16 +176,16 @@ def people(db: Database, *, dry: bool, since: datetime | None = None, li_states:
                     "summary": summary, "replied_at": at, "first_at": first})
     if include_earlier:
         known = {(r["recipient"] or "").lower() for r in rows if r["recipient"]}
-        out += [p for p in earlier(db, dry=dry, known=known) if not since or p["first_at"] >= since]
+        out += [p for p in earlier(db, dry=dry, known=known) if _in(p["first_at"], since, until)]
     out.sort(key=lambda p: (RANK.get(p["reply"], 6), -(p["replied_at"] or p["first_at"] or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
     return out
 
 
-def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None) -> dict:
-    cond, args = ("AND COALESCE(accepted_at, created_at) >= %s", (dry, list(SENT), since)) if since else ("", (dry, list(SENT)))
+def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None, until: datetime | None = None) -> dict:
     sent = db.one("SELECT count(*) FILTER (WHERE engine_followup_step IS NULL) AS emails, "
                   "count(*) FILTER (WHERE engine_followup_step IS NOT NULL) AS followups FROM outbox "
-                  f"WHERE dry_run=%s AND status = ANY(%s) {cond}", args)                # D-139: whichever app sent it
+                  "WHERE dry_run=%(dry)s AND status = ANY(%(sent)s)" + _between("COALESCE(accepted_at, created_at)", since, until),
+                  {"dry": dry, "sent": list(SENT), "since": since, "until": until})   # D-139: whichever app sent it
     emailed = [p for p in ppl if p["emailed_at"]]
     replied = [p for p in ppl if p["reply"] not in (None, "BOUNCE", "OPT_OUT")]
     return {"emails": sent["emails"], "followups": sent["followups"], "people": len(ppl),
@@ -145,10 +196,11 @@ def totals(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None =
             "bounces": sum(1 for p in emailed if p["reply"] == "BOUNCE"), "opt_outs": sum(1 for p in ppl if p["reply"] == "OPT_OUT")}
 
 
-def per_day(db: Database, *, dry: bool, tz: str, since: datetime | None = None) -> list[dict]:
+def per_day(db: Database, *, dry: bool, tz: str, since: datetime | None = None, until: datetime | None = None) -> list[dict]:
     """D-140: what went out each day (in the sending time zone), newest first: first emails, follow-ups, LinkedIn
-    requests, replies and bounces. Only days with something in them."""
-    cond = "AND COALESCE(o.accepted_at, o.created_at) >= %(since)s" if since else ""
+    requests, replies and bounces. Only days with something in them. D-145: `until` (exclusive) ends the window."""
+    cond = _between("COALESCE(o.accepted_at, o.created_at)", since, until)
+    p = {"tz": tz, "dry": dry, "sent": list(SENT), "since": since, "until": until}
     days: dict = {}
 
     def row(day):
@@ -157,33 +209,31 @@ def per_day(db: Database, *, dry: bool, tz: str, since: datetime | None = None) 
                     "count(*) FILTER (WHERE o.engine_followup_step IS NULL) AS emails, "
                     "count(*) FILTER (WHERE o.engine_followup_step IS NOT NULL) AS followups, "
                     "count(*) FILTER (WHERE o.status='BOUNCED') AS bounced "
-                    f"FROM outbox o WHERE o.dry_run=%(dry)s AND o.status = ANY(%(sent)s) {cond} GROUP BY 1",
-                    {"tz": tz, "dry": dry, "sent": list(SENT), "since": since}):
+                    f"FROM outbox o WHERE o.dry_run=%(dry)s AND o.status = ANY(%(sent)s) {cond} GROUP BY 1", p):
         row(r["day"]).update(emails=r["emails"], followups=r["followups"], bounced=r["bounced"])
     for r in db.all("SELECT (COALESCE(e.received_at, e.created_at) AT TIME ZONE %(tz)s)::date AS day, count(*) AS n "
                     "FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id WHERE e.kind='REPLY' AND o.dry_run=%(dry)s "
-                    + ("AND COALESCE(e.received_at, e.created_at) >= %(since)s " if since else "") + "GROUP BY 1",
-                    {"tz": tz, "dry": dry, "since": since}):
+                    + _between("COALESCE(e.received_at, e.created_at)", since, until) + " GROUP BY 1", p):
         row(r["day"])["replies"] = r["n"]
     if not dry:
         for r in db.all("SELECT (COALESCE(invited_at, inviting_at) AT TIME ZONE %(tz)s)::date AS day, count(*) AS n "
                         "FROM engine_linkedin_outreach WHERE COALESCE(invited_at, inviting_at) IS NOT NULL "
-                        + ("AND COALESCE(invited_at, inviting_at) >= %(since)s " if since else "") + "GROUP BY 1",
-                        {"tz": tz, "since": since}):
+                        + _between("COALESCE(invited_at, inviting_at)", since, until) + " GROUP BY 1", p):
             row(r["day"])["linkedin"] = r["n"]
     return sorted(days.values(), key=lambda d: d["day"], reverse=True)
 
 
-def per_mailbox(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None) -> list[dict]:
+def per_mailbox(db: Database, ppl: list[dict], *, dry: bool, since: datetime | None = None,
+                until: datetime | None = None) -> list[dict]:
     """D-123: for each mailbox sent from, in the period: first emails, follow-ups, people who replied by email,
     bounces and opt-outs. Replies, bounces and opt-outs count people (each once), against the mailbox the email or
     follow-up they answered went from; people are those the dashboard lists for the period."""
-    cond, args = ("AND COALESCE(o.accepted_at, o.created_at) >= %s", (dry, list(SENT), since)) if since else ("", (dry, list(SENT)))
     sent = {str(r["mailbox_id"]): r for r in db.all(
         "SELECT o.mailbox_id, count(*) FILTER (WHERE o.engine_followup_step IS NULL) AS emails, "
         "count(*) FILTER (WHERE o.engine_followup_step IS NOT NULL) AS followups, "
         "count(*) FILTER (WHERE o.manual) AS by_hand FROM outbox o "
-        f"WHERE o.dry_run=%s AND o.status = ANY(%s) {cond} GROUP BY o.mailbox_id", args)}      # D-139: whichever app sent it
+        "WHERE o.dry_run=%(dry)s AND o.status = ANY(%(sent)s)" + _between("COALESCE(o.accepted_at, o.created_at)", since, until)
+        + " GROUP BY o.mailbox_id", {"dry": dry, "sent": list(SENT), "since": since, "until": until})}   # D-139: whichever app sent it
     keys = [p.get("key") or str(p["draft_id"]) for p in ppl if p.get("emailed_at")]
     who = "COALESCE(o.engine_draft_id::text, 'r:' || lower(o.recipient))"      # a person, as `people` keys them
     answered: dict[str, dict[str, set]] = {}

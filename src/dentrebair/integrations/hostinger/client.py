@@ -82,7 +82,6 @@ class HostingerError(Exception):
         super().__init__(f"Hostinger Mail API {status} {code}: {message}")
 
 
-DEFINITE_FAILURES = {400, 401, 403, 404, 422}
 AMBIGUOUS_STATUSES = {500, 502, 504}
 
 

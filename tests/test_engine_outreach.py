@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from dentrebair.config import ROOT
 from dentrebair.engine import drafts as dr
 from dentrebair.engine import sales
-from dentrebair.engine.buyers import Person, PersonOut, check_person, choose_buyer
+from dentrebair.engine.buyers import Person, PersonOut, buyer_choice, check_person
 from dentrebair.engine.drafts import CheckContext, check_text
 from dentrebair.engine.enums import DraftStatus, Readiness
 from dentrebair.execution.suppression import suppress
@@ -78,10 +78,10 @@ def test_tasks_are_idempotent(db, outreach):
 def test_founder_is_not_chosen_when_someone_else_owns_the_outcome():
     def p(role, fit="owner_of_outcome"):
         return Person(role, role, "company_site", [], None, None, fit, "")
-    assert choose_buyer([p("Founder and CEO"), p("Operations Manager")]).role == "Operations Manager"
-    assert choose_buyer([p("Co-founder"), p("Sales Lead", "adjacent")]).role == "Co-founder"      # owner beats adjacent
-    assert choose_buyer([p("Chief Executive")]).role == "Chief Executive"                         # only when nobody else
-    assert choose_buyer([p("Driver", "unlikely")]) is None
+    assert buyer_choice([p("Founder and CEO"), p("Operations Manager")])[0].role == "Operations Manager"
+    assert buyer_choice([p("Co-founder"), p("Sales Lead", "adjacent")])[0].role == "Co-founder"      # owner beats adjacent
+    assert buyer_choice([p("Chief Executive")])[0].role == "Chief Executive"                         # only when nobody else
+    assert buyer_choice([p("Driver", "unlikely")])[0] is None
 
 
 # ================================================================ readiness (AT-38, AT-39)

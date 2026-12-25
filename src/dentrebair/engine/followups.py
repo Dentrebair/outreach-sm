@@ -617,18 +617,6 @@ def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, s
     return stats
 
 
-def due_counts(db: Database, sender) -> dict[int, int]:
-    """D-128: per follow-up number, how many people it is next for and not sent yet (D-129: marked-to-go ones included,
-    so the count and the button never vanish while that follow-up is still on its way)."""
-    out = {k: 0 for k in range(1, STEPS + 1)}
-    for u in upcoming(db, sender):
-        out[u["step"]] += 1
-    for r in db.all("SELECT step, count(*) AS n FROM engine_followups WHERE status IN ('writing','ready','failed') "
-                    "GROUP BY step"):
-        out[int(r["step"])] += int(r["n"])
-    return out
-
-
 def send_flagged(db: Database, sender) -> dict:
     """Send every follow-up the operator asked to go now, once it is written (the worker runs this every pass). One that
     fails a check, or is refused, stays on the page with the reason and waits for the operator's Send."""

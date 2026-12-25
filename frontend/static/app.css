@@ -701,6 +701,13 @@ details.how > ul { margin-top: var(--space-xs); }
 .dash-periods a { padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: var(--radius-input); color: var(--color-ink); text-decoration: none; }
 .dash-periods a[aria-current="page"] { background: var(--color-ink); color: var(--color-paper); border-color: var(--color-ink); }
 .dash-periods a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+/* D-145: View (by day, week, month or mailbox) and the From / To dates for the whole page */
+.dash-filter { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-sm) var(--space-md); margin: var(--space-sm) 0 0; }
+.dash-filter label { display: flex; flex-direction: column; gap: var(--space-2xs); color: var(--color-ink-2); }
+.dash-filter select, .dash-filter input[type="date"] { width: auto; min-width: 10rem; height: var(--control-h); box-sizing: border-box; padding-block: 0; }
+.dash-filter label, .dash-filter button { margin: 0; }
+.dash-filter > a { align-self: end; line-height: var(--control-h); }
+.dash-filter a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .dash-table { margin-top: var(--space-lg); }
 .dash-table .sub { display: block; }
 .link-btn { padding: 0; min-height: 0; background: none; border: 0; color: var(--color-accent-ink); text-decoration: underline; cursor: pointer; justify-self: start; }
@@ -753,6 +760,7 @@ details.how > ul { margin-top: var(--space-xs); }
 .send-each > summary { color: var(--color-info); min-height: auto; padding-block: var(--space-2xs); }
 .send-each > summary:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
 .send-progress.done .ring-fill { stroke: var(--color-success); }
+.ring-fail { stroke: var(--color-error); transition: stroke-dasharray 400ms ease-out, stroke-dashoffset 400ms ease-out; }   /* D-146: not sent */
 .send-progress-text { min-width: 0; flex: 1; }
 .send-progress-text p { margin: 0 0 var(--space-2xs); }
 .send-items { margin: var(--space-xs) 0 0; padding: 0; list-style: none; display: grid; gap: var(--space-2xs); }

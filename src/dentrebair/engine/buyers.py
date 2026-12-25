@@ -147,13 +147,9 @@ def from_upload(p: PersonOut, uploaded: list[dict], notes: list[str]) -> Person 
     return _uploaded_person(u, p.fit, p.relevance, p.closeness if p.closeness is not None and 1 <= p.closeness <= 5 else None)
 
 
-def choose_buyer(people: list[Person]) -> Person | None:
+def buyer_choice(people: list[Person]) -> tuple[Person | None, str]:
     """The owner of the affected outcome; a founder or chief executive only when nobody else owns it (CR-001 §13).
     Within a group, the role closest to the affected process wins, never the order the model listed people in (D-056)."""
-    return buyer_choice(people)[0]
-
-
-def buyer_choice(people: list[Person]) -> tuple[Person | None, str]:
     owners = [p for p in people if p.fit == "owner_of_outcome"]
     for label, group in (("owns the affected outcome", owners),
                          ("nobody named owns the outcome; closest adjacent role", [p for p in people if p.fit == "adjacent"])):

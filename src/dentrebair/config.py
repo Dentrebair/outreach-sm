@@ -49,11 +49,6 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://localhost/dentrebair"
 
-    # New pipeline providers (D-040, D-039). Sent as headers only, never in URLs.
-    apify_token: SecretStr | None = None
-    dataforseo_login: str | None = None
-    dataforseo_password: SecretStr | None = None
-
     # Email enrichment: disabled | reachhunt | mock (mock is for development and never eligible for live sending)
     enrichment_provider: str = "disabled"
     reachhunt_api_key: SecretStr | None = None
@@ -85,8 +80,6 @@ class Settings(BaseSettings):
     sending_timezone: str = "Asia/Kolkata"
     automation_threshold: float = MIN_AUTOMATION_THRESHOLD
 
-    max_research_cost_per_prospect: float = 1.50
-    max_campaign_cost: float = 40.0
 
     operator_username: str = "operator"
     operator_password_hash: str = ""   # D-065: set (from `dentrebair hash-password`) to serve the UI beyond this machine
