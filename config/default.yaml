@@ -1,18 +1,7 @@
 # Non-secret configuration. Secrets live in the environment (.env).
-# Keys listed under `protected_keys` cannot be changed by the learning loop.
-
-protected_keys:
-  - qualification.automation_threshold
-  - qualification.gates
-  - evidence
-  - contacts.eligible_verification_statuses
-  - contacts.max_verification_age_days
-  - sending
-  - permissions
-  - jurisdictions
-  - engine.budgets
 
 # Live provider contract tests (D-056): off unless DENTREBAIR_LIVE_TESTS=1; calls stop once this much is spent.
+
 live_tests:
   max_usd: 0.01
 
@@ -45,27 +34,11 @@ workers:
   reply_classifier:          {tier: light, max_tokens: 600}
 
 budgets:
-  per_prospect:
-    search_queries: 30                 # investigation (~20) + contact research (~7, incl. indexed LinkedIn profiles/posts); cached repeats are free
-    sources: 18
-    model_calls: 60                   # count guard; the USD cap (MAX_RESEARCH_COST_PER_PROSPECT) is the real limit
-    tokens: 400000
-    duration_seconds: 900
-    followup_iterations: 2
-  discovery:
-    search_queries: 30
-    model_calls: 40
-  retries: 2
-  parallel_discovery_workers: 4
   # Pre-call cost reservation uses OpenRouter's published pricing; this is used if pricing is unknown.
   fallback_cost_per_1k_tokens: 0.02
   search_cost_per_query: 0.017       # Exa: $7/1k auto searches + $1/1k highlighted pages (10 results)
 
-sourcing:
-  company_search: false         # D-088: the app never searches for companies (Maps or web discovery); lists are uploaded
-
 research:
-  max_source_chars: 20000
   max_fetch_bytes: 2000000
   fetch_timeout_seconds: 20
   user_agent: "DentrebairResearchBot/0.1 (+business research; respects robots.txt)"
@@ -73,95 +46,19 @@ research:
   # Never fetched directly (platform terms / access restrictions). Search snippets only.
   # trustpilot.com: robots.txt disallows all crawlers and pages return 403 (checked 2026-12-08).
   blocked_fetch_domains: ["linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com", "trustpilot.com"]
-  max_challenges_to_reconstruct: 2
   search_cache_days: 7
-  # Company research skips queries containing these (SMBs/MSMEs rarely appear in news, press or funding coverage),
-  # and drops near-repeats of a query already planned or run, before any search is paid for.
-  # A company researched in another campaign within this many days is not researched again (independent of the
-  # campaign's preferred evidence age, which only ranks companies).
-  reinvestigate_after_days: 365
-  skip_query_terms: ["news", "press release", "press", "funding", "investors", "raises", "acquisition"]
-
-evidence:
-  default_recency_days: 365
-  # Excerpts must appear verbatim (whitespace/case-normalised) in the retrieved source.
-  require_verified_excerpt: true
-  unverified_confidence_cap: 0.3
 
 qualification:
   automation_threshold: 50          # strict >; also overridable from env, never below 50
-  min_activities: 3
-  scopes_per_company: 2              # automation designs per company; with one reconstructed process the second is an
-                                     # alternative design for it. The best-qualifying design goes into the email.
-  gates:
-    - relevant_company
-    - meaningful_challenge
-    - sufficient_evidence
-    - understandable_process
-    - feasible_solution
-    - incremental_value
-    - automation_scope
-    - meaningful_outcome
-  algorithm_rubric:
-    # Each criterion scored 0-3 by the solution designer. A score above
-    # `max_score_without_evidence` requires at least one verified evidence reference.
-    criteria:
-      decision_complexity:     {weight: 1.0, min: 2}
-      frequency_scale:         {weight: 1.0, min: 2}
-      data_availability:       {weight: 1.0, min: 1}
-      measurable_objective:    {weight: 1.0, min: 2}
-      identifiable_constraints: {weight: 1.0, min: 1}
-      benefit_over_simpler:    {weight: 1.5, min: 2}
-    qualifying_total: 11.0
-    max_score_without_evidence: 1
-  redundancy_already_automated_fraction: 0.8   # activity treated as already automated above this
-  priority_weights: {scope: 0.5, evidence: 0.3, urgency: 0.2}
 
 contacts:
-  max_contacts_per_company: 4
-  max_enrichments_per_company: 2
-  # LinkedIn data comes only from the web search index (no LinkedIn API, linkedin.com never fetched).
-  max_activity_lookups: 2              # contacts per company whose indexed posts are searched (1 query each)
-  activity_relevance_min_terms: 2      # challenge keywords a post snippet must share to count as "relevant"
-  eligible_verification_statuses: ["VALID"]
-  max_verification_age_days: 30
-  allow_role_accounts: false
-  min_days_between_company_contacts: 30
   # Email finding, in order: (1) Reacher pattern guessing (EMAIL_FINDER=reacher), (2) ReachHunt email find.
   finder_max_candidates: 8             # address patterns tried per person (about 20 s each)
   finder_timeout_seconds: 90           # per address
-  finder_recheck_days: 30              # do not guess again for the same person within this window
-  reachhunt_auto_find: true            # start ReachHunt's email find through the API (no "Enrich email" click)
-  reachhunt_max_finds_per_day: 25      # each email found costs ReachHunt credits
-  reachhunt_find_settle_minutes: 3     # then read the lead to see whether its search ended without a result
-
-playbooks:
-  # Operator playbooks are written on the Playbooks page. A preview re-runs scope design and drafting on stored research.
-  preview_max_cost_usd: 0.6
-  preview_max_seconds: 600
 
 outreach:
   min_words: 80
   max_words: 130
-  max_revisions: 2
-  subject_max_chars: 80
-  banned_phrases:
-    - "hope this finds you well"
-    - "revolutionize"
-    - "revolutionise"
-    - "game-changer"
-    - "game changer"
-    - "cutting-edge"
-    - "cutting edge"
-    - "synergy"
-    - "10x"
-    - "guarantee"
-    - "leverage ai"
-    - "unlock the power"
-    - "i came across your profile"
-  evaluator_thresholds:
-    critical_min: 4      # factual_accuracy, evidence_relevance, problem_solution_alignment, existing_automation_awareness
-    other_min: 3
   # Signature under every email (a mailbox's own signature in the database overrides it). [[logo]] = the logo below.
   signature: |
     Deepak
@@ -188,8 +85,6 @@ outreach:
       padding_px: 12              # strip height = logo height + 2 x padding, logo right-aligned
 
 sending:
-  hard_max_per_mailbox: 20
-  hard_max_global: 60
   bounce_rate_pause_threshold: 0.05   # pause mailbox when hard-bounce rate over window exceeds this
   bounce_window_sends: 40
   consecutive_failures_pause: 3
@@ -205,6 +100,7 @@ sending:
 #   review  - operator must explicitly acknowledge at approval; AUTO_SEND blocked
 #   block   - never send
 # This is a conservative operating default, not legal advice. Have it reviewed.
+
 jurisdictions:
   default: review
   countries:
@@ -221,9 +117,9 @@ jurisdictions:
     SG: allow
 
 # Usage dashboard (/usage) and budget alerts. An alert is raised each time a service passes another step.
+
 monitoring:
   alert_step_percent: 10
-  reachhunt_credits_per_email_found: 20000   # ReachHunt docs; /credits/info reports the current price
   services:
     exa:
       budget_usd: 10            # your Exa credits; counted from the cost Exa reports on each search
@@ -231,6 +127,7 @@ monitoring:
     # OpenRouter and ReachHunt are measured against their live balances (no budget needed here).
 
 # New pipeline (src/dentrebair/engine, D-042, D-044). Budgets are copied onto each campaign when it is created.
+
 engine:
   budgets:
     company_usd: 0.25          # D-025
