@@ -118,7 +118,7 @@ def test_paste_check_and_start_through_the_pages(db, policy):
     cid = r.headers["location"].rsplit("/", 1)[1]
     check = client.get(r.headers["location"])
     assert check.status_code == 200 and "Alpha Fixture Trading" in check.text and "Lina Fixture" in check.text
-    assert "Beta Fixture Logistics" in check.text and "Nothing has started yet." in check.text
+    assert "Beta Fixture Logistics" in check.text and "ready to start" in check.text
     assert cid not in client.get("/engine").text                                      # a pending list is not a campaign yet
     r = client.post(f"/engine/paste/{cid}/start", data={"csrf": token, "name": "Gulf traders (FIXTURE)", "company_usd": "0.45"},
                     follow_redirects=False)

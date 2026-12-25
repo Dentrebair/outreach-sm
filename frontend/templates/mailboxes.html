@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import state, icon %}{% block title %}Mailboxes{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, icon, stage %}{% block title %}Mailboxes{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Mailboxes &amp; sending controls</h1></div></header>
 
@@ -35,7 +35,7 @@
     <span class="tile-label" id="ew-label">Email after a LinkedIn request</span>
     <form method="post" action="/controls" class="tile-row seg" role="group" aria-labelledby="ew-label"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="email_wait">
     {% for h in email_wait_choices %}<button name="hours" value="{{ h }}" class="{{ '' if email_wait == h else 'secondary' }}" aria-pressed="{{ 'true' if email_wait == h else 'false' }}">{{ 'Send now' if h == 0 else '1 hour' if h == 1 else h ~ ' hours' }}</button>{% endfor %}</form>
-    <p class="note">{% if email_wait == 0 %}Send on an email sends it at once, even while the LinkedIn request is waiting.{% else %}An email you sent waits {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for the request to be accepted, then {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for a reply to the first message. A reply on LinkedIn stops it.{% endif %}</p>
+    <p class="note">{% if email_wait == 0 %}Emails go as soon as you press Send.{% else %}Emails wait {{ '%g'|format(email_wait) }} {{ 'hour' if email_wait == 1 else 'hours' }} for LinkedIn. A LinkedIn reply stops them.{% endif %}</p>
   </div>
 </div>
 <p class="muted">Follow-up days, prompts and Send now are on <a href="/followups">Follow-ups</a>.</p>
@@ -55,7 +55,7 @@
 {% for m in rows %}<article class="mb-card">
   <h3>{{ m.address }}</h3>
   <p class="mb-badges">
-    <span class="badge {{ 'b-ok' if m.status == 'ACTIVE' else 'b-warn' }}">{{ state(m.status) }}</span>
+    {{ stage(m.status|tone, state(m.status)) }}
     <span class="badge {{ 'b-ok' if m.authorised else 'b-bad' }}">{{ 'Authorised' if m.authorised else 'Not authorised' }}</span>
     {% if m.health.ok %}<span class="badge b-ok">Healthy</span>{% elif m.health.reason %}<span class="badge b-bad">{{ (m.health.reason)|prose }}</span>{% endif %}
   </p>

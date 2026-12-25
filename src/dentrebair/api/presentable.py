@@ -71,3 +71,25 @@ def prose(value) -> str:
     text = plain(str(value or "").strip())             # D-111: a technical error in plain words first
     text = re.sub(r"\s*;\s*(\S)", lambda m: ". " + m.group(1).upper(), text).rstrip(";").strip()
     return text[:1].upper() + text[1:]
+
+
+# D-147: one colour per status everywhere a status is shown, as the `stage` macro's tones (green done, blue working,
+# amber waiting for you or them, red stopped, violet queued, grey not started). Unknown labels stay grey.
+_TONES = {
+    "done": {"sent", "accepted", "accepted by hostinger", "messaged", "replied", "active", "approved", "found", "emailed",
+             "positive", "interested", "meeting", "meeting requested", "delivered", "sent by you", "closed"},
+    "working": {"checking", "request going", "request sent", "writing", "sending", "reserved", "uncertain", "not confirmed yet",
+                "finding", "adding", "searching", "in progress"},
+    "waiting": {"ready", "ready to send", "no answer", "paused", "waiting", "needs you", "neutral", "out of office",
+                "auto reply", "question", "needs changes", "waiting for reachhunt", "referral", "ready for review", "blocked"},
+    "stopped": {"failed", "check failed", "stopped", "bounced", "bounce", "opt out", "opted out", "negative", "not interested",
+                "rejected", "deauthorised", "withdrawn", "error", "not written", "unsubscribe"},
+    "queued": {"queued"},
+}
+_TONE_OF = {label: tone for tone, labels in _TONES.items() for label in labels}
+
+
+def tone(label) -> str:
+    """'Request sent' -> 'working'; 'BOUNCED' -> 'stopped'; anything unknown -> 'todo' (grey)."""
+    key = re.sub(r"[_\s]+", " ", str(label or "")).strip().lower()
+    return _TONE_OF.get(key, "todo")

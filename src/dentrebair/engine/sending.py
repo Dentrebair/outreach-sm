@@ -590,29 +590,7 @@ def mark_sent_elsewhere(db, cfg: EngineConfig, draft_id: str, *, actor: str) -> 
         audit(c, actor, "engine:sent_elsewhere", "engine_draft", draft_id, {"hash": row["content_hash"]})
 
 
-# ---------------------------------------------------------------- FR-13 outcomes
-def record_outcome(db, opportunity_id: str, outcome: Outcome | str, *, actor: str, note: str | None = None,
-                   event_id: str | None = None) -> str:
-    outcome = Outcome(outcome)
-    with db.tx() as c:
-        opp = c.execute("SELECT state FROM engine_opportunities WHERE id=%s FOR UPDATE", (opportunity_id,)).fetchone()
-        if opp is None:
-            raise SendError("opportunity not found")
-        if opp["state"] not in (OpportunityState.SENT, OpportunityState.CLOSED):
-            raise SendError(f"an outcome is recorded after the email is sent; this opportunity is {opp['state']}")
-        if event_id and c.execute("SELECT 1 AS x FROM mailbox_events e JOIN outbox o ON o.id=e.outbox_id JOIN engine_drafts d "
-                                  "ON d.id=o.engine_draft_id WHERE e.id=%s AND d.opportunity_id=%s",
-                                  (event_id, opportunity_id)).fetchone() is None:
-            raise SendError("that reply belongs to another opportunity")
-        oid = str(c.execute("INSERT INTO engine_outcomes(opportunity_id, outcome, note, mailbox_event_id, recorded_by) "
-                            "VALUES (%s,%s,%s,%s,%s) RETURNING id",
-                            (opportunity_id, outcome.value, (note or "").strip()[:2000] or None, event_id, actor)).fetchone()["id"])
-        if opp["state"] == OpportunityState.SENT:
-            transition_opportunity(c, opportunity_id, OpportunityState.CLOSED, actor=actor)
-        audit(c, actor, "engine:outcome", "engine_opportunity", opportunity_id, {"outcome": outcome.value, "event": event_id})
-    return oid
-
-
+# ---------------------------------------------------------------- reply labels
 def suggested_outcome(event: dict) -> Outcome | None:
     """What a mailbox event suggests. The operator confirms or picks another; nothing is recorded automatically."""
     kind, label = event["kind"], event.get("classification")

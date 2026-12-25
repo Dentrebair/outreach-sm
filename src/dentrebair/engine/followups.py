@@ -15,12 +15,14 @@ Nothing more goes to a person who replied (by email or on LinkedIn), bounced, op
 opportunity is closed. The daily limits, the emergency stop and live sending apply as to any email."""
 from __future__ import annotations
 
+import calendar as month_grid
 import datetime as dt
 import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
@@ -581,6 +583,29 @@ def by_step(db: Database, sender, rows: list[dict] | None = None) -> dict[int, l
     for people in out.values():
         people.sort(key=lambda u: ((u["company"] or "").lower(), u["full_name"] or ""))
     return out
+
+
+def on_calendar(people: list[dict], tz: str) -> list[dict]:
+    """D-148: the days the email each person's next follow-up answers went (their latest send, in the sending time zone),
+    as month grids Monday to Sunday with how many people each day has. Sets `last_day` (ISO date, or "") on each person.
+    A day is a dict (date, day, label, count); a day outside the month is None."""
+    zone, per = ZoneInfo(tz), {}
+    for u in people:
+        last = max((x["sent_at"] for x in u.get("sent") or [] if x.get("sent_at")), default=None)
+        u["last_day"] = last.astimezone(zone).date().isoformat() if last else ""
+        if u["last_day"]:
+            per[u["last_day"]] = per.get(u["last_day"], 0) + 1
+    if not per:
+        return []
+    first, last_d = dt.date.fromisoformat(min(per)), dt.date.fromisoformat(max(per))
+    months, y, m = [], first.year, first.month
+    while (y, m) <= (last_d.year, last_d.month):
+        weeks = month_grid.Calendar(firstweekday=0).monthdatescalendar(y, m)
+        months.append({"label": dt.date(y, m, 1).strftime("%B %Y"), "weeks": [
+            [{"date": d.isoformat(), "day": d.day, "label": d.strftime("%a %d %b"), "count": per.get(d.isoformat(), 0)}
+             if d.month == m else None for d in week] for week in weeks]})
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return months
 
 
 def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, step: int | None = None) -> dict:

@@ -1,4 +1,4 @@
-"""Phase 5 acceptance tests: sales assessment, readiness, ranking, buyer discovery, drafts, review and export
+"""Phase 5 acceptance tests: sales assessment, readiness, ranking, buyer discovery, drafts, and review
 (AT-38 to AT-44, AT-62; D-052).
 
 Companies, pages, people and addresses are synthetic fixtures labelled "(FIXTURE)". Models are scripted, the email
@@ -6,8 +6,6 @@ verifier is a fake and nothing external is called. Nothing here sends.
 """
 from __future__ import annotations
 
-import csv
-import io
 import re
 from decimal import Decimal
 
@@ -287,7 +285,7 @@ def test_at43_model_may_not_claim_proof_it_does_not_have(db, outreach):
     assert x.tasks["draft"]["status"] != "completed" and "proof is true" in x.tasks["draft"]["last_error"]
 
 
-# ================================================================ review (AT-41, AT-44) and export
+# ================================================================ review (AT-41, AT-44)
 def test_at44_edit_after_approval_makes_a_new_version_and_voids_the_approval(db, drafted):
     x = drafted
     first = dr.approve(db, x.rt.cfg, x.did, actor="operator")
@@ -391,53 +389,23 @@ def test_at41_operator_supplied_recipient_is_labelled_and_voids_approval(db, out
     dr.approve(db, x.rt.cfg, did, actor="operator")
     r = dr.set_recipient(db, x.rt.cfg, did, email=f"ops@{DOMAIN}", actor="operator")
     assert dr.active_approval(db, did) is None and opp_row(db, x.oid)["state"] == "ready_for_review"
-    text, excluded = dr.export(db, x.rt.cfg, x.cid, actor="operator")
-    assert excluded == [] and len(list(csv.DictReader(io.StringIO(text)))) == 0          # not approved any more
     dr.approve(db, x.rt.cfg, did, actor="operator")
-    rows = list(csv.DictReader(io.StringIO(dr.export(db, x.rt.cfg, x.cid, actor="operator")[0])))
-    assert rows[0]["recipient_status"] == "operator-supplied (not verified)" and rows[0]["recipient"] == f"ops@{DOMAIN}"
+    assert draft_of(db, x.oid)["recipient"] == f"ops@{DOMAIN}" and dr.active_approval(db, did) is not None
 
 
-def test_suppression_is_rechecked_at_approval_and_export(db, drafted):
+def test_suppression_is_rechecked_at_approval(db, drafted):
     x = drafted
     dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    text, excluded = dr.export(db, x.rt.cfg, x.cid, actor="operator")
-    rows = list(csv.DictReader(io.StringIO(text)))
-    assert excluded == [] and rows[0]["recipient"] == f"s.haddad@{DOMAIN}" and rows[0]["recipient_status"] == "verified"
-    assert rows[0]["claims"].startswith("Quotes are prepared by hand (") and SITE in rows[0]["claims"]
     suppress(db, reason="unsubscribed (FIXTURE)", source="test", email=f"s.haddad@{DOMAIN}")
-    text, excluded = dr.export(db, x.rt.cfg, x.cid, actor="operator")
-    assert list(csv.DictReader(io.StringIO(text))) == [] and "suppression" in excluded[0]["reason"]
     dr.edit(db, x.rt.cfg, x.did, subject=SUBJECT, body=BODY_L1.replace("Glad", "Happy"), actor="operator")
     with pytest.raises(dr.DraftError, match="suppression"):
         dr.approve(db, x.rt.cfg, x.did, actor="operator")
 
 
-def test_claim_withdrawn_after_approval_blocks_export(db, drafted):
-    x = drafted
-    dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    db.run("UPDATE engine_claims SET contradicted=true WHERE company_id=%s", (x.co,))
-    text, excluded = dr.export(db, x.rt.cfg, x.cid, actor="operator")
-    assert "claims no longer approved: K1" in excluded[0]["reason"]
-
-
-def test_tampered_content_is_not_exported(db, drafted):
-    x = drafted
-    dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    db.run("UPDATE engine_drafts SET body=body || ' Extra.' WHERE id=%s", (x.did,))
-    assert dr.export(db, x.rt.cfg, x.cid, actor="operator")[1][0]["reason"] == "no approval for the current content"
-
-
-def test_export_escapes_spreadsheet_formulas(db, drafted):
+def test_a_link_that_is_not_the_cited_proof_blocks_the_draft(db, drafted):
     x = drafted
     dr.edit(db, x.rt.cfg, x.did, subject='=HYPERLINK("https://evil.example")', body=BODY_L1, actor="operator")
-    d = draft_of(db, x.oid)
-    assert d["status"] == "blocked"                                    # a link that is not the cited proof
-    dr.edit(db, x.rt.cfg, x.did, subject="=SUM(A)+cmd", body="@" + BODY_L1, actor="operator")
-    dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    rows = list(csv.DictReader(io.StringIO(dr.export(db, x.rt.cfg, x.cid, actor="operator")[0])))
-    assert rows[0]["subject"] == "'=SUM(A)+cmd" and rows[0]["body"].startswith("'@Hello")
-    assert [dr.cell(v) for v in ("-1", "+x", "\tx", "plain", None)] == ["'-1", "'+x", "'\tx", "plain", ""]
+    assert draft_of(db, x.oid)["status"] == "blocked"
 
 
 def test_reject_closes_the_opportunity_and_the_draft(db, drafted):
@@ -563,6 +531,4 @@ def test_web_actions_need_csrf_and_report_refusals(db, web):
     assert r.status_code == 409 and "urgency" in r.text and draft_of(db, x.oid)["status"] == "blocked"
     client.post(f"/engine/drafts/{x.did}/action", data={"action": "edit", "csrf": token, "subject": SUBJECT, "body": BODY_L1})
     dr.approve(db, x.rt.cfg, x.did, actor="operator")
-    r = client.get(f"/engine/export.csv?campaign={x.cid}")
-    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv") and r.headers["x-excluded-drafts"] == "0"
-    assert f"s.haddad@{DOMAIN}" in r.text
+    assert dr.active_approval(db, x.did) is not None

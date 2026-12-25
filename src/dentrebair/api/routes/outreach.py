@@ -1,7 +1,6 @@
 """After sending: Contacts (D-114), the dashboard (D-113, D-117) and email follow-ups (D-112)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -50,13 +49,14 @@ def register(app: FastAPI, w: Web) -> None:
         ppl = dash.people(db, dry=dry, since=since, until=until, include_earlier=True)   # D-139: every email the database holds
         boxes = dash.per_mailbox(db, ppl, dry=dry, since=since, until=until) if view == "mailbox" else []
         rows = [] if view == "mailbox" else dash.grouped(dash.per_day(db, dry=dry, tz=tz, since=since, until=until), view)
-        return render(request, "dashboard.html", people=ppl, unsent=dash.unsent(db),
+        return render(request, "dashboard.html", people=ppl,
                       t=dash.totals(db, ppl, dry=dry, since=since, until=until), win=win, view=view, views=dash.VIEWS,
                       dry=dry, boxes=boxes, rows=rows, li_label=dash.DASH_LI)
 
-    @app.post("/dashboard/send-emails", dependencies=[Depends(csrf)])
-    async def dashboard_send_emails(request: Request, user: str = Depends(operator)):
-        """D-117: Send on each ticked email, one after another, exactly as on its draft page; a summary comes back."""
+    @app.post("/sent/send-emails", dependencies=[Depends(csrf)])
+    async def sent_send_emails(request: Request, user: str = Depends(operator)):
+        """D-117, D-147: Send on each ticked email from the Sent page, one after another, exactly as on its draft page;
+        a summary comes back."""
         from dentrebair.engine.drafts import DraftError
         from dentrebair.engine.sending import SendError
         form = await request.form()
@@ -78,7 +78,7 @@ def register(app: FastAPI, w: Web) -> None:
         parts = [f"{n} {words[k]}" for k, n in done.items() if n] + \
             ([f"{len(refused)} not sent: " + ". ".join(refused)] if refused else [])
         nxt = str(form.get("next") or "")
-        resp = back(nxt if nxt and safe_next(nxt) == nxt else "/dashboard#not-emailed")
+        resp = back(nxt if nxt and safe_next(nxt) == nxt else "/sent?view=linkedin")
         resp.set_cookie("flash", quote((". ".join(parts) + ".")[:500]), max_age=60, httponly=True, samesite="strict",
                         secure=is_https(request))
         return resp
@@ -138,8 +138,8 @@ def register(app: FastAPI, w: Web) -> None:
     @app.get("/followups", response_class=HTMLResponse)
     def followups_page(request: Request, user: str = Depends(operator)):
         """D-112: the follow-ups the AI wrote, waiting for the operator's Send."""
-        from dentrebair.engine.followups import (DAY_CHOICES, STEPS, body_hash, by_step, history, overview, ready, sent_counts,
-                                                 settings as fs)
+        from dentrebair.engine.followups import (DAY_CHOICES, STEPS, body_hash, by_step, history, on_calendar, overview, ready,
+                                                 sent_counts, settings as fs)
         from dentrebair.engine.sending import EngineSender
         db = runtime().db
         sender = EngineSender(runtime(), engine_cfg())
@@ -147,15 +147,15 @@ def register(app: FastAPI, w: Web) -> None:
         rows = [dict(r, seen=body_hash(r["body"] or ""), words=len((r["body"] or "").split())) for r in ready(db)]
         later, held = overview(db, sender)
         steps = by_step(db, sender, rows)
+        cals = {n: on_calendar(people, runtime().settings.sending_timezone) for n, people in steps.items()}   # D-148
         # D-142: one follow-up shown at a time, picked from a dropdown; by default the first one somebody is due
         q = request.query_params.get("step", "")
         show = int(q) if q.isdigit() and 1 <= int(q) <= STEPS else next((k for k in steps if steps[k]), 1)
         return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"), later=later,
-                      held=held, sent_log=history(db, dry), followup_days=DAY_CHOICES, steps=steps, show=show,
+                      held=held, sent_log=history(db, dry), followup_days=DAY_CHOICES, steps=steps, show=show, cals=cals,
                       counts=sent_counts(db, dry),
                       saved=request.query_params.get("saved"),
-                      all_now=len(later) + sum(1 for r in rows if r["status"] in ("ready", "writing", "failed") and not r["send_now"]),
-                      due_now=sum(1 for r in rows if r["status"] == "ready" and r["due_at"] <= datetime.now(timezone.utc)))
+                      all_now=len(later) + sum(1 for r in rows if r["status"] in ("ready", "writing", "failed") and not r["send_now"]))
 
     @app.post("/followups/{fid}/action", dependencies=[Depends(csrf)])
     def followup_action(fid: str, action: str = Form(...), body: str = Form(""), seen: str = Form(""), subject: str | None = Form(None),
@@ -211,24 +211,3 @@ def register(app: FastAPI, w: Web) -> None:
                     f"Nothing new to send: {what} is already on its way or sent for everyone due it")
         return back(f"/followups?done={quote(note)}")
 
-    @app.post("/followups/send-all", dependencies=[Depends(csrf)])
-    async def followups_send_all(request: Request, user: str = Depends(operator)):
-        """Send every follow-up shown as due, each exactly as it was on the page (its seen hash)."""
-        from dentrebair.engine import followups as fu
-        from dentrebair.engine.sending import EngineSender
-        db, f = runtime().db, await request.form()
-        sender, sent, held = EngineSender(runtime(), engine_cfg()), 0, []
-        for fid in f.getlist("fid"):
-            row = db.one("SELECT body FROM engine_followups WHERE id=%s", (str(fid),))
-            try:
-                said = fu.send(db, sender, str(fid), body=(row or {}).get("body") or "", seen=str(f.get(f"seen_{fid}", "")), actor=user)
-                if said.startswith("not sent"):
-                    held.append(said)
-                    if "limit" in said:
-                        break
-                else:
-                    sent += 1
-            except fu.FollowupError as exc:
-                held.append(str(exc))
-        note = f"{sent} sent" + (f", {len(held)} held: {held[0]}" if held else "")
-        return back(f"/followups?done={quote(note)}")

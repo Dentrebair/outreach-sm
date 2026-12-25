@@ -227,7 +227,7 @@ def test_a_quote_found_on_its_page_becomes_the_offer_and_the_contact_step_starts
     assert uploads.note_for(db, res.campaign_id, co)["extra"] == {"Team size": "40"}
     st = board.statuses(db, res.campaign_id, co)[0]
     assert [s.name for s in st.steps] == ["Added", "Evidence checked", "Contact chosen", "Channel decided", "Drafts written", "Send"]
-    assert st.steps[1].detail == "1 pain point with evidence; offering: Quotes take days"
+    assert st.steps[1].detail == "1 pain point with evidence, offering: Quotes take days"
 
 
 def test_without_evidence_the_sheets_automation_is_offered_stating_no_company_fact(db):
@@ -279,7 +279,7 @@ def test_an_unchecked_pain_point_is_offered_as_a_question_rather_than_stopping(d
     assert not db.one("SELECT 1 AS x FROM engine_opportunity_claims WHERE opportunity_id=%s", (opp["id"],))
     assert db.one("SELECT state FROM engine_companies WHERE id=%s", (co,))["state"] == "researched"
     step = board.statuses(db, res.campaign_id, co)[0].steps[1]
-    assert (step.status, step.detail) == ("done", "no pain point has evidence; offering from your sheet: Quotes take days")
+    assert (step.status, step.detail) == ("done", "no pain point has evidence, offering from your sheet: Quotes take days")
     line = uploads.note_line(points)
     assert line.startswith("Operator's pain points and automation suggestions") and "a lead to check, not evidence" in line
 
@@ -296,7 +296,7 @@ def test_with_nothing_in_the_sheet_a_general_offer_is_drafted_from_the_companys_
     opp = db.one("SELECT * FROM engine_opportunities WHERE company_id=%s", (co,))
     assert (opp["sheet_offer"], opp["verdict"], opp["state"]) == ("general", "validation_first", "candidate")
     assert board.statuses(db, res.campaign_id, co)[0].steps[1].detail == \
-        "nothing specific in your sheet; the drafts offer an automation that fits their kind of business"
+        "nothing specific in your sheet, so the drafts offer a fitting automation"
     llm.responses["engine_draft"] = drafter(body=GENERAL_BODY, subject="Order questions at Beta Fixture", claims=())
     drain(db, rt)
     d = draft_of(db, opp["id"])
@@ -558,7 +558,7 @@ def test_the_pages_show_the_upload_board_and_company(db, policy):
     assert "Uploaded list.csv." in home.text and "Alpha Fixture" in home.text and "Quotes take days" in home.text
     assert "1 from your upload" in home.text and "of $0.45" in home.text
     assert 'class="list-name"' in home.text and "<span>Board (FIXTURE)</span>" in home.text      # D-110: the list in use, by name
-    assert "Export approved drafts as CSV" in home.text and "Export approved drafts (CSV)" not in home.text
+    assert "Export approved drafts" not in home.text                    # D-147: the CSV export is gone
     cid = r.headers["location"].split("campaign=")[1].split("&")[0]
     co = db.one("SELECT id FROM engine_companies WHERE canonical_domain='alpha-fixture.example'")["id"]
     page = client.get(f"/engine/companies/{co}?campaign={cid}")
@@ -745,7 +745,7 @@ def test_a_new_sheet_joins_the_open_list_after_its_unfinished_companies(db, poli
 
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine?campaign={first.campaign_id}&uploaded=1").text
-    assert "Uploaded list.csv, added to this list." in page and "Updated 1 already in this list with the new sheet: Co02 Fixture" in page
+    assert "Uploaded list.csv, added to this list." in page and "Updated 1 from the new sheet: Co02 Fixture" in page
     assert "Other lists" not in page and "Co09 Fixture" in page and "Co01 Fixture" in page
 
 

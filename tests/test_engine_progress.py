@@ -80,7 +80,7 @@ def test_a_possible_duplicate_waits_for_the_operator_who_settles_it(db, policy):
     db.run("UPDATE engine_companies SET identity_status='needs_review', identity_note='may be the same business as Beta Ltd' "
            "WHERE id=%s", (co,))
     s = next(x for x in board.statuses(db, cid) if str(x.company["id"]) == str(co))
-    assert s.current.status == "waiting" and s.finished and "buttons" in s.next_for_you
+    assert s.current.status == "waiting" and s.finished and "same business" in s.next_for_you
     client = TestClient(create_app(make_rt(db, make_settings(), policy)))
     page = client.get(f"/engine/companies/{co}?campaign={cid}")
     assert "What you need to do" in page.text and "A different business: research it" in page.text
@@ -121,10 +121,10 @@ def test_the_board_shows_the_list_progress_the_worker_and_what_to_do(db, policy)
            (cid,))
     home = client.get(f"/engine?campaign={cid}")
     assert "of 3 done" not in home.text and "Queue checked just now" in home.text
-    assert "a larger budget per company" in home.text
+    assert "a larger budget" in home.text
     page = client.get(f"/engine/companies/{db.one('SELECT id FROM engine_companies WHERE name=%s', ('Alpha Fixture',))['id']}"
                       f"?campaign={cid}")
-    assert "1 of 6 steps done" in page.text and "a larger budget per company" in page.text
+    assert "1 of 6 steps done" in page.text and "a larger budget" in page.text
 
 
 def test_country_and_website_are_optional_and_rows_without_a_website_group_by_name():
@@ -204,7 +204,7 @@ def test_nothing_to_offer_is_one_line_with_the_checks_folded(db, policy):
     db.run("UPDATE engine_companies SET state='rejected', termination_reason='insufficient_evidence' WHERE id=%s", (alpha,))
     step = research_step(db, cid, "Alpha Fixture")
     assert (step.status, step.detail) == ("stopped", "nothing to offer")
-    assert step.why == "Your pain points: 1 quote not on its page; and the sheet suggests no automation for this company"
+    assert step.why == "Your pain points: 1 quote not on its page. The sheet suggests no automation for this company"
     page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(f"/engine/companies/{alpha}?campaign={cid}")
     assert "<summary>Why</summary>" in page.text and "1 quote not on its page" in page.text
 

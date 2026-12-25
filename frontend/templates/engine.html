@@ -1,10 +1,10 @@
 {% extends "base.html" %}{% from "_ui.html" import state, icon, ring, stage %}{% block title %}Ranked opportunities{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Ranked opportunities</h1>
-<p class="page-sub">{% if board is not none %}Where each company stands. Open one for its steps.{% else %}Verified opportunities only, one row per company. Companies with evidence from the last 30 days come first.{% endif %}</p></div>
+<p class="page-sub">{% if board is not none %}Open a company to see its steps.{% else %}Verified opportunities, newest evidence first.{% endif %}</p></div>
 <div class="actions"><a class="btn" href="/engine/upload">Add companies</a>
 {% if cid %}<details class="delete-list"><summary aria-label="Delete this list" title="Delete this list">{{ icon('delete') }} Delete list</summary>
-<div class="delete-list-box"><p><b>Delete this list?</b> Every company moves to Contacts, labelled sent or not sent. Work not yet sent stops. Then you can upload the sheet again.</p>
+<div class="delete-list-box"><p><b>Delete this list?</b> Every company moves to Contacts. Unsent work stops. You can then upload the sheet again.</p>
 <form method="post" action="/engine/campaigns/{{ cid }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Delete the list</button></form></div></details>{% endif %}</div></header>
 
 {# D-110: only the list being worked on shows; the others wait in a small menu, where they can be opened and deleted #}
@@ -14,7 +14,7 @@
 <li><a href="/engine?campaign={{ c.id }}" title="{{ c.name }}">{{ c.name|list_label }}</a></li>{% endfor %}</ul></details>{% endif %}</div>{% endif %}
 
 {% if moved %}<div class="banner good" role="status">Moved {{ moved }} to <a href="/contacts">Contacts</a>.</div>{% endif %}
-{% if emails >= 0 %}<div class="banner {{ 'warn' if email_note else 'good' }}" role="status">{% if emails %}FullEnrich is searching for {{ emails }} email{{ '' if emails == 1 else 's' }}. Results show on each draft within about 10 minutes.{% else %}No email search started.{% endif %}{% if email_note %} {{ email_note|prose }}{% endif %}</div>{% endif %}
+{% if emails >= 0 %}<div class="banner {{ 'warn' if email_note else 'good' }}" role="status">{% if emails %}FullEnrich is searching for {{ emails }} email{{ '' if emails == 1 else 's' }}. Results show on each draft in about 10 minutes.{% else %}No email search started.{% endif %}{% if email_note %} {{ email_note|prose }}{% endif %}</div>{% endif %}
 {% if sent %}<div class="banner {{ 'warn' if refused else 'good' }}" role="status">{{ sent }}</div>{% endif %}
 {% set sb = send_batch %}<div id="live-send" data-live="{{ 10 if sb and not sb.finished else 60 }}">{% if sb %}{% set c = sb.counts %}
 {# D-135: the latest Send selected batch: a ring of sent / total, what the rest wait on, one line per company #}
@@ -26,10 +26,10 @@
 <details class="send-each"><summary>Show each company ({{ sb['items']|length }})</summary><ul class="send-items">{% for it in sb['items'] %}<li><span class="send-co">{{ it.company }}</span> <span class="muted">{{ 'LinkedIn' if it.channel == 'linkedin' else 'Email' }}</span> {{ stage({'sent': 'done', 'failed': 'stopped', 'finding': 'working', 'sending': 'working', 'queued': 'queued', 'waiting': 'queued', 'earlier': 'done', 'drafting': 'working'}[it.state], {'sent': 'Sent', 'failed': 'Not sent', 'finding': 'Finding address', 'sending': 'Sending', 'queued': 'Queued', 'waiting': 'After LinkedIn', 'earlier': 'Already done', 'drafting': 'Writing drafts'}[it.state]) }}{% if it.detail %} <span class="muted">{{ (it.detail)|prose }}</span>{% endif %}</li>{% endfor %}</ul></details></div>
 {% if sb.finished %}<form method="post" action="/engine/campaigns/{{ cid }}/send-progress/dismiss" class="send-dismiss"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="batch" value="{{ sb.id }}"><button class="icon-btn" aria-label="Hide this progress" title="Hide">{{ icon('reject') }}</button></form>{% endif %}
 </section>{% endif %}</div>
-{% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now. The board updates as each step finishes. Reload to see it.</div>{% endif %}
+{% if ran %}<div class="banner good" role="status">Running {{ ran }} compan{{ 'y' if ran == 1 else 'ies' }} now.</div>{% endif %}
 {% if upload and just_uploaded %}{% set r = upload.report %}<div class="banner" role="status"><p><b>{% if upload.filename == 'pasted.csv' %}Added from your pasted text{% else %}Uploaded {{ upload.filename }}{% endif %}{% if r.appended %}, added to this list{% endif %}.</b></p>
 <ul class="points"><li>{{ r.created|length }} new compan{{ 'y' if r.created|length == 1 else 'ies' }}{% if r.duplicate %}, {{ r.duplicate|length }} already known{% endif %}, {{ r.contacts }} contact{{ '' if r.contacts == 1 else 's' }}</li>
-{% if r.updated %}<li>Updated {{ r.updated|length }} already in this list with the new sheet: {{ r.updated|map(attribute='name')|join(', ')|truncate(160) }}</li>{% for u in r.updated if u.kept %}<li>{{ u.name }}: {{ u.kept }}</li>{% endfor %}{% endif %}
+{% if r.updated %}<li>Updated {{ r.updated|length }} from the new sheet: {{ r.updated|map(attribute='name')|join(', ')|truncate(160) }}</li>{% for u in r.updated if u.kept %}<li>{{ u.name }}: {{ u.kept }}</li>{% endfor %}{% endif %}
 {% for line, why in r.rejected %}<li>Row {{ line }}: {{ (why)|prose }}</li>{% endfor %}{% for w in r.warnings %}<li>{{ (w)|prose }}</li>{% endfor %}</ul></div>{% endif %}
 
 {% if board is not none %}
@@ -68,14 +68,14 @@
 <label class="check"><input type="checkbox" name="channels" value="linkedin" checked> LinkedIn DM</label>
 <p class="muted check-note">The connection request with its note</p>
 <label class="check"><input type="checkbox" name="channels" value="email" checked> Email</label>
-<p class="muted">Each goes exactly as its draft. Anything already sent is listed with what happened, not sent again.</p>
-<p class="muted">Queued companies start now and are sent as soon as their drafts are written, without waiting for you to read them.</p>
+<p class="muted">Each goes exactly as drafted. Nothing is sent twice.</p>
+<p class="muted">Queued companies are drafted first, then sent unread.</p>
 {% if country_rules.review %}<label class="check"><input type="checkbox" name="jurisdiction_ack" value="1"> I checked the cold-email rules for {{ country_rules.review|join(', ') }}</label>
 <p class="muted check-note">Without this tick, emails to those countries are not sent.</p>{% endif %}
 {% if country_rules.block %}<p class="muted">{{ country_rules.block|join(', ') }}: blocked by your sending rules, never emailed.</p>{% endif %}
-<button formaction="/engine/campaigns/{{ cid }}/send" data-confirm="Send the chosen messages to every ticked company, exactly as drafted? Queued ones are drafted first and sent unread.">{{ icon('send') }} Send</button></div></details>
-{% if fe_ready and no_linkedin %}<button class="secondary" formaction="/engine/campaigns/{{ cid }}/find-emails" title="Search FullEnrich for the email of everyone here who is not on LinkedIn and has no address yet. 1 credit per email found.">{{ icon('search') }} Find emails ({{ no_linkedin }} not on LinkedIn)</button>{% endif %}
-<button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies? They move to Contacts, labelled sent or not sent, and work not yet sent stops.">{{ icon('delete') }} Delete selected</button></div>{% endif %}
+<button formaction="/engine/campaigns/{{ cid }}/send" data-confirm="Send to every ticked company, exactly as drafted? Queued ones are drafted, then sent unread.">{{ icon('send') }} Send</button></div></details>
+{% if fe_ready and no_linkedin %}<button class="secondary" formaction="/engine/campaigns/{{ cid }}/find-emails" title="Find emails on FullEnrich for people not on LinkedIn with no address. 1 credit per email found.">{{ icon('search') }} Find emails ({{ no_linkedin }} not on LinkedIn)</button>{% endif %}
+<button class="danger" formaction="/engine/campaigns/{{ cid }}/companies/delete" data-confirm="Delete the ticked companies? They move to Contacts and unsent work stops.">{{ icon('delete') }} Delete selected</button></div>{% endif %}
 {% macro head() %}<thead><tr><th class="pick"><span class="visually-hidden">Select</span></th><th>Company</th><th>Contact</th><th>Channel</th><th>Stage</th><th>For you</th><th class="num">Cost</th><th class="pick"><span class="visually-hidden">Run or delete</span></th></tr></thead>{% endmacro %}
 {% macro row(s) %}{% set st = s.current %}{% set cname = s.company.name.split("|")[0].strip() %}
 <tr><td class="pick"><input type="checkbox" name="companies" value="{{ s.company.id }}" aria-label="Select {{ cname }}"{% if s.movable %} data-done="1"{% endif %}>{% if s.draft %}<input type="hidden" name="seen_{{ s.company.id }}" value="{{ s.draft.content_hash }}">{% endif %}</td><td class="co"><a href="/engine/companies/{{ s.company.id }}?campaign={{ cid }}">{{ cname }}</a>
@@ -86,7 +86,7 @@
 <span class="sub" data-steps="{{ s.company.id }}">{{ s.done_steps }}/{{ s.steps|length }} steps</span>{% endif %}</td>
 <td class="you">{% if s.no_contact %}<span class="muted">{{ (s.no_contact)|prose }}.</span>{% elif s.draft and s.draft.status != 'rejected' %}<a class="btn secondary" href="/engine/opportunities/{{ s.opportunity.id }}">Open drafts</a>{% elif not s.finished and (worker.stopped or not worker.alive) %}<span class="warn">Waiting for the worker</span>{% elif s.next_for_you.startswith('Nothing') %}<span class="muted">{{ (s.next_for_you)|prose }}</span>{% else %}{{ (s.next_for_you)|prose }}{% endif %}</td>
 <td class="num">${{ '%.2f' % s.cost_usd|float }}<span class="sub{{ ' warn' if s.at_budget }}">of ${{ '%.2f' % s.budget_usd|float }}</span></td>
-<td class="pick">{% if s.active %}{{ ring(s, cname) }}{% else %}<button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now, ahead of its batch' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button>{% endif %}
+<td class="pick">{% if s.active %}{{ ring(s, cname) }}{% else %}<button class="icon-btn" name="only" value="{{ s.company.id }}" aria-label="Run: {{ cname }}" title="{{ 'Try the stopped step again now' if s.runnable == 'retry' else 'Start it now' if s.runnable == 'start' else 'Run its next step now' }}">{{ icon('play') }}</button>{% endif %}
 <button class="icon-btn reject" formaction="/engine/campaigns/{{ cid }}/companies/delete" name="only" value="{{ s.company.id }}" aria-label="Delete: {{ cname }}" title="Delete: moves it to Contacts" data-confirm="Delete {{ cname }}? It moves to Contacts, labelled sent or not sent.">{{ icon('delete') }}</button></td></tr>{% endmacro %}
 {% set all_reachable = board|rejectattr('no_contact')|rejectattr('bucket', 'equalto', 'sent')|list %}{% set unreachable = board|selectattr('no_contact')|list %}
 {% set reachable = all_reachable|selectattr('bucket', 'equalto', sf)|list if sf else all_reachable %}
@@ -103,11 +103,10 @@
 </tbody></table></div></div>
 {{ pager() }}
 {% if unreachable %}<details class="no-contact"><summary><h3 id="no-contact">No contact found ({{ unreachable|length }})</h3></summary>
-<p class="note">No LinkedIn profile or email found. Add a contact to the sheet and upload again, or delete them.</p>
+<p class="note">No LinkedIn or email found. Add a contact to the sheet and upload again, or delete.</p>
 <div class="table-scroll"><table class="board">{{ head() }}<tbody>
 {% for s in unreachable %}{{ row(s) }}{% endfor %}
 </tbody></table></div></details>{% endif %}</form>
-{% if cid %}<p class="note"><a href="/engine/export.csv?campaign={{ cid }}">Export approved drafts as CSV</a></p>{% endif %}
 </section>
 {% else %}
 {% if m %}<dl class="stats">
@@ -131,7 +130,7 @@
 <td>{% if d %}{{ state(d.status) }}{% else %}<span class="muted">None</span>{% endif %}</td></tr>
 {% else %}<tr><td colspan="7" class="empty">{{ 'No verified opportunities in this campaign yet.' if cid else 'No research campaigns yet. Add companies to start one.' }}</td></tr>{% endfor %}
 </tbody></table></div>
-<p class="note">Score: 0.7 × best opportunity + 0.2 × screening + 0.1 × buyer access, over the parts that are known (coverage). Exporting does not send anything. It lists approved drafts after rechecking suppression and claims.</p>
+<p class="note">Score: 0.7 × best opportunity + 0.2 × screening + 0.1 × buyer access, over the known parts.</p>
 </section>
 {% endif %}
 {% endblock %}

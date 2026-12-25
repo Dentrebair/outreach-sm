@@ -318,7 +318,7 @@ def test_send_selected_starts_a_company_with_no_drafts_and_sends_it_once_written
     assert (p["counts"]["drafting"], p["finished"], p["title"]) == (1, False, "Writing drafts, then sending")
     assert p["points"][0] == "1 company being drafted first, each sent as soon as its drafts are written"
     html = client.get(f"/engine?campaign={d['campaign_id']}").text
-    assert ">Writing drafts<" in html and "Queued companies start now and are sent as soon as their drafts are written" in html
+    assert ">Writing drafts<" in html and "Queued companies are drafted first, then sent unread" in html
 
 
 def test_the_worker_sends_a_waiting_company_once_its_drafts_are_written(db, policy, written):

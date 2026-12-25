@@ -1,18 +1,15 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Follow-ups{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Follow-ups</h1>
-<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Automatic follow-ups are off. Send now still sends.{% endif %}</p></div>
-{% if due_now %}<form method="post" action="/followups/send-all"><input type="hidden" name="csrf" value="{{ csrf }}">
-{% for r in rows if r.status == 'ready' and r.due_at <= now %}<input type="hidden" name="fid" value="{{ r.id }}"><input type="hidden" name="seen_{{ r.id }}" value="{{ r.seen }}">{% endfor %}
-<button>{{ icon('send') }} Send all due ({{ due_now }})</button></form>{% endif %}
+<p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Automatic follow-ups off. Send now still works.{% endif %}</p></div>
 {% if all_now %}<form method="post" action="/followups/send-now"><input type="hidden" name="csrf" value="{{ csrf }}">
-<button class="{{ 'secondary' if due_now else '' }}" data-confirm="Send the next follow-up to all {{ all_now }} now, without waiting for their days? The AI writes each from your prompts and the app sends it as soon as it is written." title="Don't wait for the days: the AI writes each now and the app sends it">{{ icon('send') }} Send all now ({{ all_now }})</button></form>{% endif %}
+<button data-confirm="Send the next follow-up to all {{ all_now }} now? The AI writes each, then it sends." title="Write and send now">{{ icon('send') }} Send all now ({{ all_now }})</button></form>{% endif %}
 </header>
 {% if done %}<div class="banner good" role="status">{{ {'skipped': 'Skipped.', 'rewriting': 'Rewriting. Ready in a minute or two.'}.get(done, done|first_upper) }}</div>{% endif %}
 <div data-live="30" id="live-fu">
 {# D-141: one panel per follow-up: its day and prompt, and the people it's next for, each to tick and send #}
 <form method="post" action="/followups/settings" class="fu-form" id="fu-settings"><input type="hidden" name="csrf" value="{{ csrf }}">
-{% if saved == 'followups' %}<div class="banner good" role="status">{% if conf.active %}Saved. Follow-ups run for every sent email.{% else %}Saved. Automatic follow-ups are off. Send still works.{% endif %}</div>{% endif %}
+{% if saved == 'followups' %}<div class="banner good" role="status">{% if conf.active %}Saved. Follow-ups run for every sent email.{% else %}Saved. Automatic follow-ups off.{% endif %}</div>{% endif %}
 {# D-142: how many went, then one follow-up at a time, picked from the dropdown #}
 <div class="fu-counts" role="group" aria-label="Emails sent so far"><span class="fu-counts-head">Sent so far</span>
   <span><strong>{{ counts[none] }}</strong> first emails</span>
@@ -31,17 +28,23 @@
   <p class="fu-step-count"><strong>{{ people|length }}</strong> to send, <strong>{{ counts[n] }}</strong> sent so far</p>
   <label class="fu-text"><span class="fu-label">Prompt</span><textarea name="prompt{{ n }}" rows="3" placeholder="What this follow-up should do. Conditions go here too, e.g. if they accepted on LinkedIn, say so.">{{ st.prompt }}</textarea></label>
   <label class="fu-check"><input type="checkbox" name="shared{{ n }}"{{ ' checked' if st.shared }}> Add the rules for every follow-up</label>
+  {% if cals[n] %}<fieldset class="fu-cal" data-fu-cal><legend class="fu-label">Pick by the day their last email went</legend>
+  <div class="fu-cal-months">{% for mo in cals[n] %}<div class="fu-month"><p class="fu-month-name">{{ mo.label }}</p>
+  <table class="fu-cal-grid"><thead><tr>{% for d in ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] %}<th scope="col">{{ d }}</th>{% endfor %}</tr></thead><tbody>
+  {% for w in mo.weeks %}<tr>{% for c in w %}<td>{% if c and c.count %}<label class="fu-day-pick" title="{{ c.label }}: {{ c.count }} due follow-up {{ n }}"><input type="checkbox" data-cal-day="{{ c.date }}" aria-label="{{ c.label }}, {{ c.count }} {{ 'person' if c.count == 1 else 'people' }}"><span class="fu-day-num">{{ c.day }}</span><span class="fu-day-count">{{ c.count }}</span></label>{% elif c %}<span class="fu-day-empty">{{ c.day }}</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div>{% endfor %}</div>
+  <p class="muted" data-cal-note aria-live="polite">Pick days to list and tick the people emailed on them.</p></fieldset>{% endif %}
   {% if people %}<div class="table-scroll"><table class="fu-people"><thead><tr>
     <th class="pick"><label class="check"><input type="checkbox" data-select-all="pick{{ n }}" data-select-in="fu-step-{{ n }}" aria-label="Select everyone for follow-up {{ n }}"></label></th>
     <th>Company</th><th>Person</th><th>Sent so far</th><th>Follow-up {{ n }}</th></tr></thead><tbody>
-  {% for u in people %}<tr>
+  {% for u in people %}<tr data-day="{{ u.last_day }}">
     <td class="pick"><input type="checkbox" name="pick{{ n }}" value="{{ u.draft_id }}" aria-label="Send follow-up {{ n }} to {{ u.full_name or u.recipient }}"></td>
     <td><a href="/engine/opportunities/{{ u.opportunity_id }}">{{ (u.company or '').split('|')[0] }}</a></td>
     <td>{{ u.full_name or u.recipient }}{% if u.role %}<span class="sub">{{ u.role }}</span>{% endif %}<span class="sub">{{ u.recipient }}</span></td>
     <td class="nowrap">{% for x in u.sent %}<span class="fu-sent-line">{{ 'First email' if x.step is none else 'Follow-up ' ~ x.step }} <time data-local-time datetime="{{ x.sent_at.isoformat() }}">{{ x.sent_at|when }}</time>{% if x.status == 'BOUNCED' %} (bounced){% endif %}</span>{% else %}<span class="muted">Not known</span>{% endfor %}</td>
     <td class="nowrap">{{ u.state|first_upper }}<span class="sub">{{ ('due ' ~ (u.due_at|when)) if u.scheduled else 'no automatic day' }}</span></td>
   </tr>{% endfor %}</tbody></table></div>
-  <div class="fu-row"><button formaction="/followups/send-selected" name="step" value="{{ n }}" data-confirm="Send follow-up {{ n }} to the people ticked? The prompt above is saved first; the AI writes each and the app sends it as soon as it's written.">{{ icon('send') }} Send to selected</button>
+  <div class="fu-row"><button formaction="/followups/send-selected" name="step" value="{{ n }}" data-confirm="Send follow-up {{ n }} to the ticked people? The prompt is saved, the AI writes each, then it sends.">{{ icon('send') }} Send to selected</button>
     <span class="muted">{{ people|length }} {{ 'person' if people|length == 1 else 'people' }} {{ 'has' if people|length == 1 else 'have' }} follow-up {{ n }} next</span></div>
   {% else %}<div class="fu-row"><button type="button" disabled aria-describedby="fu-none-{{ n }}">{{ icon('send') }} Send to selected</button>
     <span class="muted" id="fu-none-{{ n }}">Nobody has follow-up {{ n }} next yet</span></div>{% endif %}
@@ -49,7 +52,7 @@
 <label class="fu-text"><span class="fu-label">Rules for every follow-up</span>
   <textarea name="shared" rows="2">{{ conf.shared }}</textarea></label>
 <ul class="points points-quiet">
-  <li>Send to selected saves the prompts on this page, then the AI writes each follow-up and the app sends it as a reply in the same thread</li>
+  <li>Send to selected saves the prompts, then each follow-up goes as a reply in the same thread</li>
   <li>The days only set automatic follow-ups. Send works any time, on or off</li>
   <li>Follow-ups stop on a reply, bounce or opt-out, or a LinkedIn reply</li>
 </ul>
@@ -68,7 +71,7 @@
     <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></div>
   {% if not r.own_subject %}<p class="muted">Re: {{ r.draft_subject }}</p>{% endif %}
   {% if r.status == 'writing' %}<form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
-    <button>{{ icon('send') }} Send now</button><span class="muted">{{ 'Going: it sends as soon as the AI has written it. Press again if it seems stuck.' if r.send_now else 'Sends as soon as the AI has written it.' }}</span></form>{% endif %}
+    <button>{{ icon('send') }} Send now</button><span class="muted">{{ 'Going once written. Press again if stuck.' if r.send_now else 'Sends once written.' }}</span></form>{% endif %}
   {% if r.status == 'failed' %}<p class="callout bad">{{ (r.error or 'The AI could not write it.')|prose }}</p>
   <form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
     <button>{{ icon('send') }} Send now</button><span class="muted">The AI writes it again and the app sends it when written.</span></form>

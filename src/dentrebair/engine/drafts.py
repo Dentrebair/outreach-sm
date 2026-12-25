@@ -17,10 +17,8 @@ approval and at export. Nothing here sends; sending is engine.sending (Phase 5b,
 """
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import hashlib
-import io
 import json
 import re
 from dataclasses import dataclass, field, replace as with_changes
@@ -955,51 +953,6 @@ def approve_seen(db: Database, cfg: EngineConfig, draft_id: str, *, part: str, s
 
 def active_approval(db: Database, draft_id: str, part: str = "email") -> dict | None:
     return db.one("SELECT * FROM engine_draft_approvals WHERE draft_id=%s AND part=%s AND status='active'", (draft_id, part))
-
-
-def cell(value: Any) -> str:
-    """Spreadsheet formula injection: a cell starting with = + - @ (or a control character) is executed by Excel and
-    Sheets. Drafts carry model and web text, so such cells are prefixed with an apostrophe."""
-    s = "" if value is None else str(value)
-    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
-
-
-EXPORT_FIELDS = ["company", "recipient", "recipient_status", "contact", "role", "readiness", "subject", "body", "claims", "proof",
-                 "approved_by", "approved_at", "content_hash"]
-
-
-def export(db: Database, cfg: EngineConfig, campaign_id: str, *, actor: str) -> tuple[str, list[dict]]:
-    """CSV of approved drafts whose approval matches their current content, after rechecking suppression and claims.
-    Returns (csv text, excluded drafts with the reason). Exporting does not send and does not change any state."""
-    rows, excluded = [], []
-    for dr in db.all("SELECT d.*, co.name AS company, ct.full_name, ct.role, em.status AS email_status, em.source AS email_source "
-                     "FROM engine_drafts d JOIN engine_companies co ON co.id=d.company_id LEFT JOIN engine_contacts ct ON ct.id=d.contact_id "
-                     "LEFT JOIN engine_contact_emails em ON em.id=d.contact_email_id "
-                     "WHERE d.campaign_id=%s AND d.status='approved' ORDER BY co.name", (campaign_id,)):
-        ap = active_approval(db, str(dr["id"]))
-        why = None
-        if ap is None or ap["content_hash"] != email_hash(dr) or \
-                draft_hash(dr) != dr["content_hash"]:
-            why = "no approval for the current content"
-        else:
-            why = recipient_problem(db, dr) or ("; ".join(problems(db, cfg, dr, part="email")) or None)
-        if why:
-            excluded.append({"company": dr["company"], "draft_id": str(dr["id"]), "reason": why})
-            continue
-        rows.append({"company": dr["company"], "recipient": dr["recipient"],
-                     "recipient_status": "verified" if dr["email_status"] == "VALID" else "operator-supplied (not verified)",
-                     "contact": dr["full_name"], "role": dr["role"], "readiness": dr["readiness"], "subject": dr["subject"],
-                     "body": dr["body"],
-                     "claims": " | ".join(f"{c['text']} ({', '.join(s['url'] for s in c['sources'])})" for c in dr["claims"]),
-                     "proof": " | ".join(p["url"] for p in dr["proof"]), "approved_by": ap["approved_by"],
-                     "approved_at": ap["created_at"].isoformat(), "content_hash": dr["content_hash"]})
-    buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=EXPORT_FIELDS)
-    w.writeheader()
-    w.writerows([{k: cell(v) for k, v in r.items()} for r in rows])
-    with db.tx() as c:
-        audit(c, actor, "engine:export", "engine_campaign", campaign_id, {"rows": len(rows), "excluded": excluded})
-    return buf.getvalue(), excluded
 
 
 def _value_line(economics: dict) -> str:

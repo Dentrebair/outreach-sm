@@ -146,7 +146,7 @@ def test_uploading_the_sheet_again_replaces_the_drafts_texts_and_their_approvals
     page = TestClient(create_app(make_rt(db, make_settings(), policy))).get(
         f"/engine?campaign={res.campaign_id}&uploaded=1").text
     assert "Uploaded list-v2.csv, added to this list." in page
-    assert "Updated 1 already in this list with the new sheet: Alpha Fixture" in page
+    assert "Updated 1 from the new sheet: Alpha Fixture" in page
 
 
 def test_what_has_already_gone_is_kept_when_the_sheet_is_uploaded_again(db):

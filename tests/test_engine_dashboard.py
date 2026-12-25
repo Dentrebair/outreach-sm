@@ -54,18 +54,6 @@ def test_the_dashboard_page(w):
     assert client.get("/dashboard?period=7").status_code == 200 and client.get("/dashboard?period=bogus").status_code == 200
 
 
-def test_usage_lists_each_engine_email_with_its_company_spend(w):
-    """Cleanup (D-118): Usage reads the engine's drafts and budget ledger, not the removed pipeline's messages."""
-    from dentrebair.telemetry import usage_report
-    rows = usage_report.per_email(w.rt)
-    assert [str(r["opportunity_id"]) for r in rows] == [str(w.x.oid)]
-    spent = w.db.one("SELECT COALESCE(SUM(amount),0) AS s FROM budget_ledger WHERE scope='engine' AND entry='actual' "
-                     "AND kind='cost_usd' AND engine_company_id=%s", (w.x.co,))["s"]
-    assert rows[0]["total_usd"] == spent and rows[0]["sends"] == 1
-    page = TestClient(create_app(w.rt)).get("/usage").text
-    assert f'href="/engine/opportunities/{w.x.oid}"' in page and "/messages/" not in page and "/prospects/" not in page
-
-
 def test_each_mailbox_shows_its_emails_follow_ups_and_replies(w):
     """D-123: the By mailbox table: emails, follow-ups and email replies, against the mailbox each went from."""
     turn_on(w.db, at=dt.datetime.now(dt.timezone.utc))

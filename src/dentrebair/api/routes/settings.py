@@ -20,13 +20,8 @@ def register(app: FastAPI, w: Web) -> None:
         r = runtime()
         if r.usage is not None:
             r.usage.check_all()                  # raise any alert a live balance has crossed since the worker last looked
-        emails = usage_report.per_email(r)
-        return render(request, "usage.html", services=usage_report.service_summary(r), emails=emails,
-                      misses=usage_report.per_company_without_email(r), mailboxes=usage_report.per_mailbox(r),
-                      daily=usage_report.daily_spend(r), alerts=usage_report.recent_alerts(r),
-                      step=r.policy.get("monitoring.alert_step_percent", 10),
-                      totals={"emails": len(emails), "usd": sum(float(e["total_usd"]) for e in emails),
-                              "sent": sum(1 for e in emails if e["sends"] and not e["dry"])})
+        # D-147: credits and spend per service, the alerts and Reset after top-up; per-mailbox counts live on the Dashboard
+        return render(request, "usage.html", services=usage_report.service_summary(r))
 
     @app.post("/usage/alerts/ack", dependencies=[Depends(csrf)])
     def usage_ack(request: Request, user: str = Depends(operator)):

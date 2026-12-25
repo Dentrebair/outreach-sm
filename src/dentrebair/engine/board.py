@@ -28,10 +28,9 @@ VERDICT_ORDER = {"supported": 0, "validation_first": 1, "insufficient_evidence":
 
 
 NOTHING = "Nothing: it moves on by itself."
-ACTIONS = {"stopped_budget": "Nothing more runs for this company. To go on, add it again in a new list with a larger budget "
-                             "per company.",
-           "failed": "Fix the cause shown if there is one (a missing key, say), then press Try again.",
-           "dead_letter": "Fix the cause shown if there is one (a missing key, say), then press Try again.",
+ACTIONS = {"stopped_budget": "Budget used up. Add it to a new list with a larger budget to go on.",
+           "failed": "Fix the cause shown, then press Try again.",
+           "dead_letter": "Fix the cause shown, then press Try again.",
            "needs_private_info": "Nothing: the public web does not show enough about this company.",
            "stopped_no_progress": "Nothing: there was nothing more to do.", "cancelled": "Nothing: it was cancelled."}
 RETRYABLE = ("failed", "dead_letter")
@@ -207,16 +206,15 @@ def _sheet_step(screened: Step, co: dict, opp: dict | None, pains: list[dict]) -
     if opp is not None:
         n = sum(1 for p in pains if p["kind"] == "pain_point" and p["status"] in EVIDENCED)
         step.status, step.action = "done", ""
-        step.detail = ("nothing specific in your sheet; the drafts offer an automation that fits their kind of business"
+        step.detail = ("nothing specific in your sheet, so the drafts offer a fitting automation"
                        if opp.get("sheet_offer") == "general" else
-                       f"no pain point has evidence; offering from your sheet: {opp['title']}"
+                       f"no pain point has evidence, offering from your sheet: {opp['title']}"
                        if opp.get("sheet_offer") == "automation" else
-                       f"{n} pain point{'s' if n != 1 else ''} with evidence; offering: {opp['title']}")
+                       f"{n} pain point{'s' if n != 1 else ''} with evidence, offering: {opp['title']}")
     elif co["state"] == "rejected":
         step.status, step.detail = "stopped", "nothing to offer"
-        step.why = "Your pain points: " + pain_summary(pains) + "; and the sheet suggests no automation for this company"
-        step.action = ("Open the company to see each pain point's check. Fix the quotes (copied word for word from the page) "
-                       "or links, or add an Automation row, then upload the list again.")
+        step.why = "Your pain points: " + pain_summary(pains) + ". The sheet suggests no automation for this company"
+        step.action = "Fix the quotes or links, or add an Automation row, then upload again."
     return step
 
 
@@ -336,7 +334,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opp: 
     elif co["identity_status"] != "confirmed":
         screened.status = "waiting"
         screened.detail = co["identity_note"] or "may be the same business as another company"
-        screened.action = "Say whether it is the same business as the one named: use the buttons on this company's page."
+        screened.action = "Confirm whether it is the same business, on its page."
     elif co["state"] == "rejected" and co["termination_reason"] == "duplicate":
         screened.status, screened.detail, screened.action = "stopped", "you marked it as the same business as another", NOTHING
     elif _task_step(screened, t.get("screen"), "checked", q):
@@ -384,7 +382,7 @@ def _status(db: Database, co: dict, note: dict | None, t: dict[str, dict], opp: 
         sent.status, sent.detail = "done", "; ".join(x for x in (li_sent, "email sent" if email_sent else None) if x)
     elif draft is not None and draft["status"] in ("ready", "approved", "blocked"):
         sent.status, sent.detail = "waiting", "your review"
-        sent.action = ("Open the drafts: the email fails a check, so edit it, then press Send." if draft["status"] == "blocked"
+        sent.action = ("The email fails a check. Edit it, then send." if draft["status"] == "blocked"
                        else "Open the drafts, read them and press Send.")
     steps = [added, _sheet_step(screened, co, opp, pains), contact, channel, drafted, sent]     # D-088: the sheet is the research
     for before, step in zip(steps, steps[1:]):

@@ -20,7 +20,7 @@ from dentrebair.config import ROOT
 from dentrebair.engine import drafts as dr
 from dentrebair.engine.enums import DraftStatus, Outcome
 from dentrebair.engine.config import EngineConfig
-from dentrebair.engine.sending import EngineSender, SendError, events_for, mark_sent_elsewhere, record_outcome, suggested_outcome
+from dentrebair.engine.sending import EngineSender, SendError, events_for, mark_sent_elsewhere, suggested_outcome
 from dentrebair.execution.mailboxes import authorise_mailbox, sending_day, sync_mailboxes
 from dentrebair.execution.monitor import MailboxMonitor
 from dentrebair.execution.suppression import is_suppressed, suppress
@@ -410,10 +410,6 @@ def test_a_reply_waits_on_the_opportunity_with_a_suggested_outcome(db, policy, d
     ev = events_for(db, w.x.did)
     assert [(e["kind"], e["classification"]) for e in ev] == [("REPLY", "POSITIVE")]
     assert suggested_outcome(ev[0]) == Outcome.MEETING and opp_row(db, w.x.oid)["state"] == "sent"   # nothing recorded by itself
-    record_outcome(db, w.x.oid, Outcome.MEETING, actor="operator", event_id=str(ev[0]["id"]))
-    assert opp_row(db, w.x.oid)["state"] == "closed"
-    record_outcome(db, w.x.oid, "pilot", actor="operator", note="started (FIXTURE)")
-    assert [r["outcome"] for r in db.all("SELECT outcome FROM engine_outcomes ORDER BY created_at")] == ["meeting", "pilot"]
 
 
 def test_an_opt_out_reply_suppresses_the_address(w):
@@ -434,20 +430,6 @@ def test_a_hard_bounce_marks_the_send_and_suppresses_the_address(w):
     assert MailboxMonitor(w.rt).poll()["bounces"] == 1
     assert outbox(w.db, w.x.did)[0]["status"] == "BOUNCED" and is_suppressed(w.db, email=RECIPIENT)
     assert suggested_outcome(events_for(w.db, w.x.did)[0]) == Outcome.BOUNCED
-
-
-def test_outcomes_need_a_sent_email_and_the_right_reply(w):
-    with pytest.raises(SendError, match="after the email is sent"):
-        record_outcome(w.db, w.x.oid, "no_response", actor="operator")
-    assert send(w).status == "SENT"
-    other = w.db.one("INSERT INTO mailbox_events(mailbox_id, folder, provider_uid, kind) SELECT id, 'INBOX', 1, 'REPLY' FROM mailboxes "
-                     "WHERE key='info' RETURNING id")["id"]
-    with pytest.raises(SendError, match="another opportunity"):
-        record_outcome(w.db, w.x.oid, "positive_response", actor="operator", event_id=str(other))
-    with pytest.raises(ValueError):
-        record_outcome(w.db, w.x.oid, "made_up", actor="operator")
-    record_outcome(w.db, w.x.oid, "no_response", actor="operator")
-    assert opp_row(w.db, w.x.oid)["state"] == "closed"
 
 
 def test_a_rejected_draft_keeps_its_status_when_approval_is_tried(db, drafted):
@@ -483,8 +465,4 @@ def test_web_send_step_dry_run_then_sent_elsewhere_and_outcome(db, policy, draft
                     follow_redirects=False)
     assert r.status_code == 303 and opp_row(db, w.x.oid)["state"] == "sent"
     page, token = csrf_of(client, f"/engine/opportunities/{w.x.oid}")
-    assert "Record the outcome" in page and 'class="rail"' not in page.split('id="email-head"', 1)[1].split("</section>", 1)[0]
-    r = client.post(f"/engine/opportunities/{w.x.oid}/outcome", data={"csrf": token, "outcome": "no_response", "note": ""},
-                    follow_redirects=False)
-    assert r.status_code == 303 and opp_row(db, w.x.oid)["state"] == "closed"
-    assert "No response" in client.get(f"/engine/opportunities/{w.x.oid}").text
+    assert 'class="rail"' not in page.split('id="email-head"', 1)[1].split("</section>", 1)[0]

@@ -63,27 +63,25 @@ def build(app: FastAPI) -> Web:
     templates.env.globals["app_version"] = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7]   # which commit is deployed
     templates.env.filters["first_upper"] = presentable.prose   # system text: a capital first, no semicolons (D-093)
     templates.env.filters["prose"] = presentable.prose
+    templates.env.filters["tone"] = presentable.tone      # D-147: a status label's colour
     templates.env.filters["plain"] = lambda v: re.sub(          # cash_cost_removed_per_month_usd -> cash cost removed per month (USD)
         r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).removesuffix("_usd").replace("_", " ") +
         (" (USD)" if m.group(0).endswith("_usd") else ""), str(v or ""))
     templates.env.globals["lookup_state"] = {"queued": "waiting to search", "adding": "matched on LinkedIn, being added",
                                              "finding": "searching for the email", "found": "found an address",
                                              "not_found": "no address found", "failed": "gave up"}
-    templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel
-        "queued": "checking LinkedIn (waiting to search)", "adding": "active on LinkedIn, being added to ReachHunt",
-        "email_only": "email", "failed": "email", "planned": "LinkedIn first, then email if no answer in time",
-        "inviting": "LinkedIn: waiting for ReachHunt to send the connection request", "invited": "LinkedIn: connection request sent",
-        "accepted": "LinkedIn: request accepted", "messaged": "LinkedIn: first message sent", "replied": "LinkedIn: replied",
-        "emailing": "LinkedIn got no answer: sending the email", "emailed": "email sent after LinkedIn",
-        "no_address": "LinkedIn got no answer and no email address was found", "withdrawn": "LinkedIn stopped"}
+    templates.env.globals["linkedin_state"] = {        # D-063: the buyer's channel (D-147: shorter)
+        "queued": "checking LinkedIn", "adding": "on LinkedIn, being added", "email_only": "email", "failed": "email",
+        "planned": "LinkedIn first, then email", "inviting": "request going to LinkedIn", "invited": "request sent",
+        "accepted": "request accepted", "messaged": "first message sent", "replied": "replied", "emailing": "no answer, emailing",
+        "emailed": "emailed after LinkedIn", "no_address": "no answer, no email found", "withdrawn": "stopped"}
     templates.env.globals["email_channel"] = {          # D-067: what the buyer's channel means for the email
-        "queued": "Not decided yet: checking whether they are active on LinkedIn",
-        "adding": "Not decided yet: checking whether they are active on LinkedIn",
-        "email_only": "Email only", "failed": "Email only", "planned": "LinkedIn first; email if no answer",
-        "inviting": "LinkedIn first; email if no answer", "invited": "LinkedIn first; email if no answer",
-        "accepted": "LinkedIn first; email if no answer", "messaged": "LinkedIn first; email if no answer",
-        "replied": "No email: they replied on LinkedIn", "emailing": "Email now: no answer on LinkedIn",
-        "emailed": "Emailed after LinkedIn", "no_address": "Email, but no address was found", "withdrawn": "Stopped"}
+        "queued": "Checking LinkedIn first", "adding": "Checking LinkedIn first", "email_only": "Email only", "failed": "Email only",
+        "planned": "LinkedIn first, email if no answer", "inviting": "LinkedIn first, email if no answer",
+        "invited": "LinkedIn first, email if no answer", "accepted": "LinkedIn first, email if no answer",
+        "messaged": "LinkedIn first, email if no answer", "replied": "No email: replied on LinkedIn",
+        "emailing": "Emailing: no answer on LinkedIn", "emailed": "Emailed after LinkedIn", "no_address": "No address found",
+        "withdrawn": "Stopped"}
     def runtime() -> Runtime:
         if app.state.rt is None:
             app.state.rt = build_runtime()

@@ -1,4 +1,4 @@
-"""One opportunity's drafts: review, Send, the LinkedIn and email actions, outcome and CSV export."""
+"""One opportunity's drafts: review, Send, the LinkedIn and email actions."""
 from __future__ import annotations
 
 import re
@@ -127,16 +127,13 @@ def register(app: FastAPI, w: Web) -> None:
         return {"email_html": out, "email_from": mailbox["address"], "email_error": None}
 
     def engine_send_context(db, draft: dict, opp: dict) -> dict:
-        """Phase 5b (D-053): the send record, replies and outcomes. The email as it would leave is `engine_email_view`."""
-        from dentrebair.engine.enums import Outcome
+        """Phase 5b (D-053): the send record and replies. The email as it would leave is `engine_email_view`."""
         from dentrebair.engine.sending import events_for, suggested_outcome
-        out = dict(sends=[], events=[], outcomes=[], outcome_choices=[o.value for o in Outcome], suggestion=None)
+        out = dict(sends=[], events=[])
         did = str(draft["id"])
         out["sends"] = db.all("SELECT o.*, mb.address AS mailbox FROM outbox o JOIN mailboxes mb ON mb.id=o.mailbox_id "
                               "WHERE o.engine_draft_id=%s ORDER BY o.created_at", (did,))
         out["events"] = [dict(e, suggested=suggested_outcome(e)) for e in events_for(db, did)]
-        out["outcomes"] = db.all("SELECT * FROM engine_outcomes WHERE opportunity_id=%s ORDER BY created_at", (opp["id"],))
-        out["suggestion"] = next((e["suggested"] for e in reversed(out["events"]) if e["suggested"]), None)
         return out
 
     def _shown_warnings(w: dict) -> dict:
@@ -160,20 +157,6 @@ def register(app: FastAPI, w: Web) -> None:
         except (dr.DraftError, SendError) as exc:
             raise HTTPException(409, str(exc))
         return back(page + ("?done=email_queued#email-head" if done == "queued" else "#email-head"))
-
-    @app.post("/engine/opportunities/{oid}/outcome", dependencies=[Depends(csrf)])
-    def engine_outcome(oid: str, outcome: str = Form(...), note: str = Form(""), event_id: str = Form(""), user: str = Depends(operator)):
-        from dentrebair.engine.sending import SendError, record_outcome
-        oid = uid(oid)
-        db = runtime().db
-        db.one("SELECT 1 AS x FROM engine_opportunities WHERE id=%s", (oid,)) or _404()
-        try:
-            record_outcome(db, oid, outcome, actor=user, note=note, event_id=uid(event_id) if event_id else None)
-        except ValueError:
-            raise HTTPException(422, "pick an outcome from the list")
-        except SendError as exc:
-            raise HTTPException(409, str(exc))
-        return back(f"/engine/opportunities/{oid}")
 
     @app.post("/engine/drafts/{did}/action", dependencies=[Depends(csrf)])
     def engine_draft_action(did: str, action: str = Form(...), subject: str | None = Form(None), body: str | None = Form(None),
@@ -289,13 +272,3 @@ def register(app: FastAPI, w: Web) -> None:
             raise HTTPException(409, str(exc))
         return back(f"/engine/opportunities/{row['opportunity_id']}")
 
-    @app.get("/engine/export.csv")
-    def engine_export(campaign: str, user: str = Depends(operator)):
-        from dentrebair.engine import drafts as dr
-        campaign = uid(campaign)
-        db = runtime().db
-        db.one("SELECT 1 AS x FROM engine_research_campaigns WHERE id=%s", (campaign,)) or _404()
-        text, excluded = dr.export(db, engine_cfg(), campaign, actor=user)
-        headers = {"Content-Disposition": f'attachment; filename="dentrebair-drafts-{campaign[:8]}.csv"',
-                   "X-Excluded-Drafts": str(len(excluded))}
-        return Response(text, media_type="text/csv; charset=utf-8", headers=headers)

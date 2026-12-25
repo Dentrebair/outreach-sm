@@ -218,7 +218,7 @@ def test_the_page_locks_the_linkedin_texts_once_the_request_has_gone(db, policy,
     client, html, csrf = page(w)
     client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "send_linkedin", "seen": seen_of(html)})
     html = client.get(f"/engine/opportunities/{w.x.oid}").text
-    assert "Waiting for ReachHunt" in html and "not sent it to LinkedIn yet" in html      # D-085: not Sent yet
+    assert "Waiting for ReachHunt" in html and "not on LinkedIn yet" in html      # D-085: not Sent yet
     assert "?edit=linkedin" not in html and 'aria-label="Regenerate the connection note only"' not in html
     now = dt.datetime.now(dt.timezone.utc)
     w.rh.client.target.update(nextActionAt=iso(now + dt.timedelta(hours=1)))
@@ -227,7 +227,7 @@ def test_the_page_locks_the_linkedin_texts_once_the_request_has_gone(db, policy,
     w.rh.client.target.update(invitedAt=iso(now), inviteState="pending")
     go(w, now + dt.timedelta(minutes=2))
     html = client.get(f"/engine/opportunities/{w.x.oid}").text
-    assert "ReachHunt holds the first message" in html and "Waiting for ReachHunt" not in html
+    assert "The first message goes when they accept" in html and "Waiting for ReachHunt" not in html
 
 
 def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, written):
@@ -236,7 +236,7 @@ def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, writ
     client, html, csrf = page(w)
     points = html.split('id="email-head"', 1)[1].split("</dl>", 1)[0]
     assert 'aria-label="Find email"' in points and "Words</span>" in points and "Version" not in points
-    assert "next mailbox in rotation" not in points and "LinkedIn first; email if no answer" in points
+    assert "next mailbox in rotation" not in points and "LinkedIn first, email if no answer" in points
     client.app.state.outreach_deps = lambda: (FakeReachHunt(), w.s)
     r = client.post(f"/engine/drafts/{w.x.did}/action", data={"csrf": csrf, "action": "find_email"}, follow_redirects=False)
     assert r.status_code == 303
@@ -261,39 +261,37 @@ def test_the_email_points_are_short_and_find_email_runs_at_once(db, policy, writ
     assert "Email search on FullEnrich" in html
 
 
-# ================================================================ D-117: emails not sent yet, sent from the dashboard
-def test_the_dashboard_lists_emails_not_sent_and_sends_the_ticked_ones(db, policy, written):
+# ================================================================ D-117, D-147: emails not sent yet, sent from the Sent page
+def test_send_emails_sends_the_ticked_ones_and_the_dashboard_has_no_send_list(db, policy, written):
     from dentrebair.engine import dashboard as dash
     w = build(db, policy, written, live=False, approve=False)
     client, html, csrf = page(w)
     [u] = dash.unsent(db)
     assert (str(u["draft_id"]), u["sendable"], u["why"]) == (str(w.x.did), False, "No address yet")
     board = client.get("/dashboard").text
-    assert "Not emailed yet" in board and "No address yet" in board and 'name="drafts"' not in board   # nothing to tick
+    assert "Not emailed yet" not in board and 'name="drafts"' not in board          # D-147: the Dashboard only reads
 
     dr.set_recipient(db, w.x.rt.cfg, w.x.did, email=f"sara.haddad@{DOMAIN}", actor="test")
     client.post("/controls", data={"csrf": csrf, "action": "email_wait", "hours": "0"})          # Send now
-    board = client.get("/dashboard").text
-    assert f'name="drafts" value="{w.x.did}"' in board and "Send selected" in board
-    seen = board.split(f'name="seen_{w.x.did}" value="', 1)[1].split('"', 1)[0]
-    r = client.post("/dashboard/send-emails", data={"csrf": csrf, "drafts": [str(w.x.did)], f"seen_{w.x.did}": seen},
+    seen = db.one("SELECT content_hash FROM engine_drafts WHERE id=%s", (w.x.did,))["content_hash"]
+    r = client.post("/sent/send-emails", data={"csrf": csrf, "drafts": [str(w.x.did)], f"seen_{w.x.did}": seen},
                     follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/dashboard#not-emailed"
-    assert "1 recorded as a dry run" in client.get("/dashboard").text
+    assert r.status_code == 303 and r.headers["location"] == "/sent?view=linkedin"
+    assert "1 recorded as a dry run" in client.get("/sent").text
     assert [o["status"] for o in db.all("SELECT status FROM outbox WHERE engine_draft_id=%s", (w.x.did,))] == ["DRY_RUN_RECORDED"]
 
 
-def test_a_changed_email_is_not_sent_from_the_dashboard_and_says_why(db, policy, written):
+def test_a_changed_email_is_not_sent_and_says_why(db, policy, written):
     w = build(db, policy, written, live=False, approve=False)
     client, html, csrf = page(w)
     dr.set_recipient(db, w.x.rt.cfg, w.x.did, email=f"sara.haddad@{DOMAIN}", actor="test")
     client.post("/controls", data={"csrf": csrf, "action": "email_wait", "hours": "0"})
-    r = client.post("/dashboard/send-emails", data={"csrf": csrf, "drafts": [str(w.x.did)], f"seen_{w.x.did}": "stale"},
+    r = client.post("/sent/send-emails", data={"csrf": csrf, "drafts": [str(w.x.did)], f"seen_{w.x.did}": "stale"},
                     follow_redirects=False)
     assert r.status_code == 303
-    page_after = client.get("/dashboard").text
+    page_after = client.get("/sent").text
     assert "1 not sent:" in page_after and "changed since you opened it" in page_after and not db.all("SELECT 1 FROM outbox WHERE engine_draft_id=%s", (w.x.did,))
-    assert client.post("/dashboard/send-emails", data={"csrf": csrf}, follow_redirects=False).status_code in (303, 422)
+    assert client.post("/sent/send-emails", data={"csrf": csrf}, follow_redirects=False).status_code in (303, 422)
 
 
 # ---------------------------------------------------------------- D-131: Send selected on the list page
@@ -345,13 +343,13 @@ def test_the_sent_page_switches_views_and_emails_the_linkedin_ones(db, policy, w
     page_li = client.get("/sent?view=linkedin").text
     assert "Select all not emailed (1)" in page_li and f'name="drafts" value="{w.x.did}"' in page_li
     seen = page_li.split(f'name="seen_{w.x.did}" value="', 1)[1].split('"', 1)[0]
-    r = client.post("/dashboard/send-emails", follow_redirects=False,
+    r = client.post("/sent/send-emails", follow_redirects=False,
                     data={"csrf": csrf, "drafts": str(w.x.did), f"seen_{w.x.did}": seen, "next": "/sent?view=linkedin"})
     assert r.status_code == 303 and r.headers["location"] == "/sent?view=linkedin"
     assert dr.active_approval(db, w.x.did) is not None                       # approved: it goes as the wait setting says
-    r = client.post("/dashboard/send-emails", follow_redirects=False,
+    r = client.post("/sent/send-emails", follow_redirects=False,
                     data={"csrf": csrf, "drafts": str(w.x.did), f"seen_{w.x.did}": seen, "next": "//evil.example/x"})
-    assert r.headers["location"] == "/dashboard#not-emailed"                  # never sent off-site
+    assert r.headers["location"] == "/sent?view=linkedin"                     # never sent off-site
     page_em = client.get("/sent?view=email").text
     assert 'href="/sent?view=email" aria-current="page"' in page_em and ("No emails sent yet" in page_em or "Follow-ups" in page_em)
 

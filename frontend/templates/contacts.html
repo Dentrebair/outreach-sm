@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% from "_ui.html" import icon, stage, in_link %}{% block title %}Contacts{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Contacts</h1>
-<p class="page-sub">Companies you deleted from Ranked opportunities, labelled sent or not sent. Follow-ups and replies carry on.</p></div>
+<p class="page-sub">Companies deleted from Ranked opportunities. Follow-ups and replies carry on.</p></div>
 <form method="get" action="/contacts" class="search" role="search"><label for="c-q" class="visually-hidden">Search contacts</label>
 <input id="c-q" type="search" name="q" value="{{ q }}" placeholder="Company, person or email"><button class="secondary">{{ icon('search') }} Search</button></form>
 </header>
@@ -13,6 +13,6 @@
   <td>{% if c.full_name %}<span class="person">{{ c.full_name }}{{ in_link(c.profile_url, c.full_name) }}</span><span class="sub">{{ c.role or '' }}</span>{% else %}<span class="muted">Nobody found</span>{% endif %}</td>
   <td>{{ c.recipient or '' }}{% if c.emailed_at %}<span class="sub">sent {{ c.emailed_at|when }}{% if c.emailed_by_hand %} by you{% endif %}</span>{% elif c.draft_status == 'rejected' %}<span class="sub">rejected</span>{% endif %}</td>
   <td class="num">{{ c.followups or '' }}</td>
-  <td class="nowrap">{{ c.li_label }}{% if c.sent_by_hand %}<span class="sub">by you</span>{% endif %}</td>
-</tr>{% else %}<tr><td colspan="6" class="empty">{{ 'No match.' if q else 'Nobody here yet. Delete a company or a list on Ranked opportunities and it moves here.' }}</td></tr>{% endfor %}</tbody></table></div>
+  <td class="nowrap">{% if c.li_label %}{{ stage(c.li_label|tone, c.li_label) }}{% endif %}{% if c.sent_by_hand %}<span class="sub">by you</span>{% endif %}</td>
+</tr>{% else %}<tr><td colspan="6" class="empty">{{ 'No match.' if q else 'Nobody here yet.' }}</td></tr>{% endfor %}</tbody></table></div>
 {% endblock %}

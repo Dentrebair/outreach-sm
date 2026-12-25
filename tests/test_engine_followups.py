@@ -204,15 +204,15 @@ def test_the_follow_ups_page_sends_skips_and_rewrites(w):
     write_all(w)
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
-    assert "slipped by (FIXTURE)" in page and "Send all due (1)" in page and 'aria-label="1 ready to send"' in page
+    assert "slipped by (FIXTURE)" in page and "Send all due" not in page and 'aria-label="1 ready to send"' in page
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     [row] = rows(w.db, w.x.did)
     r = client.post(f"/followups/{row['id']}/action", data={"csrf": csrf, "action": "regenerate"}, follow_redirects=False)
     assert r.status_code == 303 and rows(w.db, w.x.did)[0]["status"] == "writing"
     write_all(w)
-    r = client.post("/followups/send-all", data={"csrf": csrf, "fid": str(row["id"]), f"seen_{row['id']}": fu.body_hash(TEXT)},
+    r = client.post(f"/followups/{row['id']}/action", data={"csrf": csrf, "action": "send", "body": TEXT, "seen": fu.body_hash(TEXT)},
                     follow_redirects=False)
-    assert r.status_code == 303 and "1%20sent" in r.headers["location"]
+    assert r.status_code == 303
     assert [o["engine_followup_step"] for o in sent_followups(w.db, w.x.did)] == [1]
 
 
@@ -326,12 +326,37 @@ def test_every_follow_up_card_offers_send_now(w):
     [u] = fu.upcoming(w.db, w.s)
     fu.queue_text(w.db, w.db.one("SELECT * FROM engine_drafts WHERE id=%s", (w.x.did,)), 1, u["due_at"])
     page = TestClient(create_app(w.rt)).get("/followups").text
-    assert "Sends as soon as the AI has written it" in page and "Send all now (1)" in page
+    assert "Sends once written" in page and "Send all now (1)" in page
     w.db.run("UPDATE engine_research_tasks SET status='cancelled', termination_reason='campaign_not_running', finished_at=now() "
              "WHERE kind=%s", (fu.KIND,))                                                     # its task ended, no text
     assert fu.send_now(w.db, w.s, actor="operator", draft_id=str(w.x.did)) == {"writing": 0, "sending": 1}
     write_all(w)
     assert rows(w.db, w.x.did)[0]["status"] == "ready" and fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+
+
+# ---------------------------------------------------------------- D-148: pick follow-ups by the day the last email went
+def test_people_are_counted_by_the_day_their_last_email_went():
+    utc = dt.timezone.utc
+    people = [{"sent": [{"sent_at": dt.datetime(2026, 12, 20, 22, 0, tzinfo=utc)}]},          # 21 Dec in Kolkata
+              {"sent": [{"sent_at": dt.datetime(2026, 12, 21, 1, 0, tzinfo=utc)},
+                        {"sent_at": dt.datetime(2026, 12, 23, 5, 0, tzinfo=utc)}]},          # its follow-up 1 went on 23 Dec
+              {"sent": [{"sent_at": dt.datetime(2026, 12, 21, 9, 0, tzinfo=utc)}]},
+              {"sent": []}]
+    months = fu.on_calendar(people, "Asia/Kolkata")
+    assert [u["last_day"] for u in people] == ["2026-12-21", "2026-12-23", "2026-12-21", ""]
+    assert [m["label"] for m in months] == ["December 2026"]
+    days = {c["date"]: c["count"] for week in months[0]["weeks"] for c in week if c}
+    assert days["2026-12-21"] == 2 and days["2026-12-23"] == 1 and days["2026-12-22"] == 0 and len(days) == 31
+    assert all(len(week) == 7 for week in months[0]["weeks"]) and months[0]["weeks"][0][0] is None   # 1 Dec 2026 is a Tuesday
+    assert fu.on_calendar([{"sent": []}], "Asia/Kolkata") == []
+
+
+def test_the_follow_ups_page_shows_each_day_and_its_people(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    page = TestClient(create_app(w.rt)).get("/followups").text
+    went = outbox(w.db, w.x.did)[0]["accepted_at"].astimezone(fu.ZoneInfo(w.rt.settings.sending_timezone)).date().isoformat()
+    assert "Pick by the day their last email went" in page and f'data-cal-day="{went}"' in page
+    assert f'<tr data-day="{went}">' in page and '<span class="fu-day-count">1</span>' in page
 
 
 def page_form(page: str, step: int, picks: list, days=("3", "4", "off", "off"), prompts=None) -> dict:

@@ -120,7 +120,30 @@ document.addEventListener("change", function (e) {
   var name = e.target.getAttribute && e.target.getAttribute("data-select-all");
   if (!name || !e.target.form) return;
   var scope = document.getElementById(e.target.getAttribute("data-select-in") || "") || e.target.form;   // D-096: this page's rows
-  scope.querySelectorAll('input[name="' + name + '"]').forEach(function (b) { b.checked = e.target.checked; });
+  scope.querySelectorAll('input[name="' + name + '"]').forEach(function (b) {
+    if (!b.closest("tr[hidden]")) b.checked = e.target.checked;     // D-148: only the rows shown by the picked days
+  });
+});
+
+// D-148: picking days on a follow-up's calendar lists, and ticks, only the people whose last email went on them.
+document.addEventListener("change", function (e) {
+  var box = e.target.closest && e.target.closest("[data-cal-day]");
+  if (!box) return;
+  var cal = box.closest("[data-fu-cal]"), step = box.closest("[data-step]");
+  var picked = Array.prototype.filter.call(cal.querySelectorAll("[data-cal-day]"), function (b) { return b.checked; })
+    .map(function (b) { return b.getAttribute("data-cal-day"); });
+  var shown = 0;
+  step.querySelectorAll("tr[data-day]").forEach(function (tr) {
+    var on = !picked.length || picked.indexOf(tr.getAttribute("data-day")) !== -1;
+    tr.hidden = !on;
+    var tick = tr.querySelector('td.pick input[type="checkbox"]');
+    if (tick) tick.checked = picked.length > 0 && on;
+    if (on) shown++;
+  });
+  var note = cal.querySelector("[data-cal-note]");
+  if (note) note.textContent = picked.length
+    ? shown + (shown === 1 ? " person" : " people") + " ticked from " + picked.length + (picked.length === 1 ? " day" : " days")
+    : "Pick days to list and tick the people emailed on them.";
 });
 
 // D-090: a delete button asks first; Cancel keeps the form from being sent.
