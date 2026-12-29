@@ -11,7 +11,6 @@ RULES: list[tuple[str, str]] = [
     # OpenRouter (the model gateway)
     (r"OpenRouter error 401", "The OpenRouter key was refused (expired or wrong). Put a new key in OPENROUTER_API_KEY on Railway."),
     (r"OpenRouter error 402", "OpenRouter is out of credit. Add credit at openrouter.ai, then Run again."),
-    (r"OpenRouter error 403", "OpenRouter refused the request for this key. Check the key's limits at openrouter.ai."),
     (r"OpenRouter error 429", "OpenRouter is busy (rate limit). It is tried again on the next run."),
     (r"OpenRouter error (5\d\d|None)", "OpenRouter did not answer. It is tried again on the next run."),
     (r"OPENROUTER_API_KEY", "No OpenRouter key is set (OPENROUTER_API_KEY), so the AI steps cannot run."),
@@ -41,9 +40,18 @@ _COMPILED = [(re.compile(p, re.I), msg) for p, msg in RULES]
 _RH_OTHER = re.compile(r"ReachHunt \d{3}: (.+)", re.S)
 
 
+_OR_403 = re.compile(r"OpenRouter error 403:?\s*(.*)", re.S)
+
+
 def plain(text) -> str:
     """The plain version of a technical error; anything else unchanged."""
     s = re.sub(r"^(retryable|permanent): ", "", str(text or ""))
+    m = _OR_403.search(s)
+    if m:                                            # D-151: OpenRouter's own reason, since a 403 has several causes
+        why = m.group(1).strip().rstrip(".") or "no reason given"
+        hint = ("Raise or remove the key's credit limit at openrouter.ai, Settings, Keys" if "limit" in why.lower() else
+                "Check the key and your account settings at openrouter.ai")
+        return f"OpenRouter refused this key: {why}. {hint}."
     for rx, msg in _COMPILED:
         if rx.search(s):
             return msg

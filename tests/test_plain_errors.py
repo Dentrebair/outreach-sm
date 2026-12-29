@@ -23,3 +23,12 @@ def test_ordinary_text_is_left_alone_and_prose_still_tidies_it():
     assert plain(t) == t
     assert prose(t) == "Checking whether they are on LinkedIn. The step runs every 2 minutes"
     assert prose("failed: OpenRouter error 429: slow down").startswith("OpenRouter is busy")
+
+
+def test_an_openrouter_refusal_keeps_its_own_reason():
+    # D-151: a 403 has several causes (the key's credit limit, moderation, a region), so OpenRouter's words are kept
+    said = plain("engine_followups: no valid output after 2 attempts: anthropic/claude-haiku-5.5: OpenRouter error 403: "
+                 "Key limit exceeded (total limit).")
+    assert said == ("OpenRouter refused this key: Key limit exceeded (total limit). Raise or remove the key's credit limit "
+                    "at openrouter.ai, Settings, Keys.")
+    assert plain("OpenRouter error 403: ").startswith("OpenRouter refused this key: no reason given")
