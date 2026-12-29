@@ -76,7 +76,7 @@ def test_send_selected_finds_the_missing_address_then_sends_the_email(db, policy
     assert (p["phase"], p["done"], p["of"], p["headline"]) == ("sending", 0, 1, "Sending: 0 of 1 sent")   # D-137
     html = client.get(f"/engine?campaign={cid}").text
     assert 'aria-label="Sending: 0 of 1 sent"' in html and ">Finding address<" in html
-    assert 'id="live-send" data-live="10"' in html and "<details class=\"send-each\">" in html    # D-138: updates in place, closed
+    assert 'id="live-send" data-live="3"' in html and "<details class=\"send-each\">" in html    # D-138: updates in place, closed
 
     lookup, calls = finds(w, f"sara.haddad@{DOMAIN}")
     first = sb.run(db, sender_of(w), lookup, fullenrich_on=False)       # found: sent on the same pass
@@ -156,7 +156,7 @@ def test_a_draft_changed_after_the_page_loaded_is_listed_as_not_sent(db, policy,
     assert p["counts"]["failed"] == 1 and "changed since you opened it" in p["items"][0]["detail"]
     html = client.get(f"/engine?campaign={cid}").text
     assert "Finished: 0 sent, 1 not sent" in html and "Not sent" in html          # D-146: was "0 of 1 sent"
-    assert (p["percent"], p["fail_percent"]) == (0, 100) and 'class="ring-fail"' in html   # the ring is full, in red
+    assert (p["percent"], p["fail_percent"]) == (0, 100) and 'data-bar="send-failed" style="--s: 0.0000; --f: 1.0000"' in html  # D-150: the bar is full, in red
     csrf = html.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     client.post(f"/engine/campaigns/{cid}/send-progress/dismiss", data={"csrf": csrf, "batch": p["id"]})
     assert sb.progress(db, cid) is None and client.get(f"/engine/campaigns/{cid}/send-progress").json() == {"batch": None}

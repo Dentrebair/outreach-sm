@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import state, icon, ring, stage %}{% block title %}Ranked opportunities{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import state, icon, ring, stage, progress_bar %}{% block title %}Ranked opportunities{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Ranked opportunities</h1>
 <p class="page-sub">{% if board is not none %}Open a company to see its steps.{% else %}Verified opportunities, newest evidence first.{% endif %}</p></div>
@@ -16,12 +16,12 @@
 {% if moved %}<div class="banner good" role="status">Moved {{ moved }} to <a href="/contacts">Contacts</a>.</div>{% endif %}
 {% if emails >= 0 %}<div class="banner {{ 'warn' if email_note else 'good' }}" role="status">{% if emails %}FullEnrich is searching for {{ emails }} email{{ '' if emails == 1 else 's' }}. Results show on each draft in about 10 minutes.{% else %}No email search started.{% endif %}{% if email_note %} {{ email_note|prose }}{% endif %}</div>{% endif %}
 {% if sent %}<div class="banner {{ 'warn' if refused else 'good' }}" role="status">{{ sent }}</div>{% endif %}
-{% set sb = send_batch %}<div id="live-send" data-live="{{ 10 if sb and not sb.finished else 60 }}">{% if sb %}{% set c = sb.counts %}
-{# D-135: the latest Send selected batch: a ring of sent / total, what the rest wait on, one line per company #}
+{% set sb = send_batch %}<div id="live-send" data-live="{{ 3 if sb and not sb.finished else 60 }}">{% if sb %}{% set c = sb.counts %}
+{# D-135, D-150: the latest Send selected batch: the shared bar of sent and failed, what the rest wait on, each company #}
 <section class="send-progress{{ ' done' if sb.finished }}" aria-label="Send selected progress">
-<span class="send-ring" role="progressbar" aria-label="{{ sb.headline }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ [100, sb.percent + sb.fail_percent]|min }}"><svg viewBox="0 0 36 36" width="88" height="88" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.9"/><circle class="ring-fill" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="{{ sb.percent }} 100"/>{% if sb.fail_percent %}<circle class="ring-fail" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="{{ sb.fail_percent }} 100" stroke-dashoffset="-{{ sb.percent }}"/>{% endif %}</svg><b data-sp="count">{{ sb.done }}/{{ sb.of }}</b><small data-sp="unit">sent</small></span>
 <div class="send-progress-text" data-sp-phase="{{ sb.phase }}">{% if sb.step %}<p class="send-step" data-sp="step">{{ sb.step }}</p>{% endif %}
 <h3 class="send-title" data-sp="title">{{ sb.title }}</h3>
+{{ progress_bar('send', sb.total, sb.sent, sb.failed, sb.headline) }}
 <ul class="send-points" data-sp="points">{% for p in sb.points %}<li>{{ p }}</li>{% endfor %}</ul>
 <details class="send-each"><summary>Show each company ({{ sb['items']|length }})</summary><ul class="send-items">{% for it in sb['items'] %}<li><span class="send-co">{{ it.company }}</span> <span class="muted">{{ 'LinkedIn' if it.channel == 'linkedin' else 'Email' }}</span> {{ stage({'sent': 'done', 'failed': 'stopped', 'finding': 'working', 'sending': 'working', 'queued': 'queued', 'waiting': 'queued', 'earlier': 'done', 'drafting': 'working'}[it.state], {'sent': 'Sent', 'failed': 'Not sent', 'finding': 'Finding address', 'sending': 'Sending', 'queued': 'Queued', 'waiting': 'After LinkedIn', 'earlier': 'Already done', 'drafting': 'Writing drafts'}[it.state]) }}{% if it.detail %} <span class="muted">{{ (it.detail)|prose }}</span>{% endif %}</li>{% endfor %}</ul></details></div>
 {% if sb.finished %}<form method="post" action="/engine/campaigns/{{ cid }}/send-progress/dismiss" class="send-dismiss"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="batch" value="{{ sb.id }}"><button class="icon-btn" aria-label="Hide this progress" title="Hide">{{ icon('reject') }}</button></form>{% endif %}
@@ -34,7 +34,7 @@
 
 {% if board is not none %}
 {% set total = board|length %}{% set fin = board|selectattr('finished')|list|length %}
-<div id="live-status" data-live="{{ 10 if board|selectattr('active')|list else 30 }}">
+<div id="live-status" data-live="{{ 5 if board|selectattr('active')|list else 30 }}">
 {% include "_worker.html" %}
 {% if total and fin < total %}<section class="list-progress" aria-label="Progress">
 <div class="prog-row"><p class="prog-count"><b>{{ fin }}</b> of {{ total }} done{% if batches and batches.count > 1 %}, batch {{ batches.current }} of {{ batches.count }}{% endif %}</p>
@@ -98,7 +98,7 @@
 {% macro pager() %}{% if pages > 1 %}<nav class="pager" aria-label="Pages of companies">{% if pg > 1 %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg - 1 }}{% if sf %}&stage={{ sf }}{% endif %}">Previous</a>{% endif %}
 <span>Page {{ pg }} of {{ pages }}</span>
 {% if pg < pages %}<a class="btn secondary" href="/engine?campaign={{ cid }}&page={{ pg + 1 }}{% if sf %}&stage={{ sf }}{% endif %}">Next</a>{% endif %}</nav>{% endif %}{% endmacro %}
-<div id="live-board" data-live="{{ 10 if board|selectattr('active')|list else 30 }}"><div class="table-scroll"><table class="board" id="board-page">{{ head() }}<tbody>
+<div id="live-board" data-live="{{ 5 if board|selectattr('active')|list else 30 }}"><div class="table-scroll"><table class="board" id="board-page">{{ head() }}<tbody>
 {% for s in reachable[(pg - 1) * per_page : pg * per_page] %}{{ row(s) }}{% else %}<tr><td colspan="8" class="empty">{{ 'None at this stage.' if sf else 'Every company is in No contact found below.' if unreachable else 'No companies in this campaign.' }}</td></tr>{% endfor %}
 </tbody></table></div></div>
 {{ pager() }}

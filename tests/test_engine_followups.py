@@ -205,6 +205,9 @@ def test_the_follow_ups_page_sends_skips_and_rewrites(w):
     client = TestClient(create_app(w.rt))
     page = client.get("/followups").text
     assert "slipped by (FIXTURE)" in page and "Send all due" not in page and 'aria-label="1 ready to send"' in page
+    written = page.split('id="written-head"', 1)[1].split("</section>", 1)[0]          # D-149: closed rows, one opens
+    assert written.count('<details class="fu-card"') == 1 and "<details class=\"fu-card\" open" not in written
+    assert '<summary class="fu-head">' in written and "<article" not in written
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     [row] = rows(w.db, w.x.did)
     r = client.post(f"/followups/{row['id']}/action", data={"csrf": csrf, "action": "regenerate"}, follow_redirects=False)
@@ -381,10 +384,14 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     assert 'name="prompt1"' in panel1 and f'name="pick1" value="{w.x.did}"' in panel1 and 'name="step" value="1"' in panel1
     assert "First email" in panel1 and "Not written" in panel1                 # what went to them, and when
     assert 'name="step" value="2"' not in page and "Nobody has follow-up 2 next yet" in page   # greyed, never hidden
-    # D-142: one follow-up shown at a time, picked from a dropdown that carries the counts
+    # D-142, D-149: one follow-up shown at a time, picked from tiles that carry the chain of counts
     assert 'id="fu-step-1" data-step="1" aria-labelledby="fu-step-head-1">' in page            # the one due: shown
     assert 'data-step="2" aria-labelledby="fu-step-head-2" hidden>' in page
-    assert '<option value="1" selected>Follow-up 1: 1 to send, 0 sent</option>' in page and "1</strong> first emails" in page
+    tile1 = page.split('data-step-tab="1"', 1)[1].split("</a>", 1)[0]
+    assert 'aria-current="true"' in tile1 and "<strong>1</strong> to send" in tile1
+    assert "First email went to 1" in tile1 and "Follow-up 1 sent to 0" in tile1
+    tile2 = page.split('data-step-tab="2"', 1)[1].split("</a>", 1)[0]
+    assert "<strong>0</strong> to send" in tile2 and "Follow-up 1 went to 0" in tile2
     assert 'data-step="2" aria-labelledby="fu-step-head-2">' in client.get("/followups?step=2").text
     r = client.post("/followups/send-selected", data=page_form(page, 1, []), follow_redirects=False)
     assert "Tick%20the%20people" in r.headers["location"] and due_counts(w.db, w.s)[1] == 1  # nothing without a tick
@@ -400,8 +407,10 @@ def test_send_now_for_one_follow_up_number(w, monkeypatch):
     page = client.get("/followups").text
     sent_part = page.split('id="sent-head"', 1)[1]
     assert "Follow-up 1" in sent_part and "data-local-time" in sent_part
-    assert '<option value="2" selected>Follow-up 2: 1 to send, 0 sent</option>' in page                # moved on by itself
-    assert "Follow-up 1: 0 to send, 1 sent" in page and "<strong>1</strong> follow-up 1" in page
+    tile2 = page.split('data-step-tab="2"', 1)[1].split("</a>", 1)[0]                          # moved on by itself
+    assert 'aria-current="true"' in tile2 and "<strong>1</strong> to send" in tile2 and "Follow-up 1 went to 1" in tile2
+    tile1 = page.split('data-step-tab="1"', 1)[1].split("</a>", 1)[0]
+    assert "<strong>0</strong> to send" in tile1 and "Follow-up 1 sent to 1" in tile1
     panel2 = page.split('id="fu-step-2"', 1)[1].split("</section>", 1)[0]
     assert f'name="pick2" value="{w.x.did}"' in panel2 and "First email" in panel2 and "Follow-up 1" in panel2
 
@@ -434,3 +443,45 @@ def test_send_to_selected_needs_a_prompt(w, monkeypatch):
     data.pop("shared1")
     r = client.post("/followups/send-selected", data=data, follow_redirects=False)
     assert "Write%20the%20prompt%20for%20follow-up%201" in r.headers["location"] and rows(w.db, w.x.did) == []
+
+
+# ---------------------------------------------------------------- D-150: a Send shows a progress bar of what went
+def test_a_send_shows_a_progress_bar_of_what_went(w, monkeypatch):
+    from dentrebair import cli
+    monkeypatch.setattr(cli, "wake_worker", lambda: None)
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    client = TestClient(create_app(w.rt))
+    page = client.get("/followups").text
+    assert fu.batch_progress(w.db) is None and 'id="fu-progress-head"' not in page
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    client.post("/followups/send-now", data={"csrf": csrf, "draft": str(w.x.did)}, follow_redirects=False)
+    p = fu.batch_progress(w.db)
+    assert (p["total"], p["sent"], p["failed"], p["counts"]["writing"], p["finished"]) == (1, 0, 0, 1, False)
+    assert p["headline"] == "Sending follow-ups: 0 of 1 sent" and p["points"] == ["1 being written by the AI"]
+    page = client.get("/followups").text
+    bar = page.split('id="live-fu-progress"', 1)[1].split("</section>", 1)[0]
+    assert 'data-live="3"' in bar and 'role="progressbar"' in bar and 'aria-valuenow="0"' in bar   # refreshed every 3 seconds
+    assert 'data-bar="fu-sent" style="--s: 0.0000"' in bar and "<b>0</b> of 1 sent" in bar and "<b>1</b> to go" in bar
+    write_all(w)
+    assert fu.send_flagged(w.db, w.s) == {"sent": 1, "held": 0}
+    p = fu.batch_progress(w.db)
+    assert (p["sent"], p["failed"], p["finished"], p["headline"]) == (1, 0, True, "Follow-up sent")
+    bar = client.get("/followups").text.split('id="live-fu-progress"', 1)[1].split("</section>", 1)[0]
+    assert 'data-bar="fu-sent" style="--s: 1.0000"' in bar and 'aria-label="Close this progress bar"' in bar
+    client.post("/followups/progress/dismiss", data={"csrf": csrf, "batch": p["id"]})
+    assert fu.batch_progress(w.db) is None
+
+
+def test_the_progress_bar_counts_what_failed_and_says_why(w):
+    turn_on(w.db, at=outbox(w.db, w.x.did)[0]["accepted_at"] - dt.timedelta(hours=1))
+    touched: list = []
+    fu.send_now(w.db, w.s, actor="operator", step=1, touched=touched)
+    assert touched == [(str(w.x.did), 1)] and fu.start_batch(w.db, touched, actor="operator")
+    assert fu.start_batch(w.db, [], actor="operator") is None                  # a Send that set nothing going: no bar
+    w.db.run("UPDATE engine_followups SET status='failed', send_now=false, error='OpenRouter error 401: API key expired.' "
+             "WHERE draft_id=%s", (w.x.did,))
+    p = fu.batch_progress(w.db)
+    assert (p["sent"], p["failed"], p["finished"], p["headline"]) == (0, 1, True, "Finished: 0 sent, 1 failed")
+    assert p["failed_items"][0]["step"] == 1 and "API key expired" in p["failed_items"][0]["reason"]
+    page = TestClient(create_app(w.rt)).get("/followups").text
+    assert "Why 1 failed" in page and 'data-bar="fu-failed" style="--s: 0.0000; --f: 1.0000"' in page

@@ -608,11 +608,13 @@ def on_calendar(people: list[dict], tz: str) -> list[dict]:
     return months
 
 
-def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, step: int | None = None) -> dict:
+def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, step: int | None = None,
+             touched: list[tuple[str, int]] | None = None) -> dict:
     """The operator's Send now: for one person (`draft_id`), for one follow-up number (`step`, D-128: follow-up N to
     everyone it is next for) or for everyone (Send all now). Every next follow-up not written yet is written at once from
     the prompts and goes as soon as it is written; written ones waiting for Send go too; ones the AI failed to write, or
-    whose writing task ended without a text, are written again and go when written (D-126, D-127). Returns counts."""
+    whose writing task ended without a text, are written again and go when written (D-126, D-127). Returns counts;
+    D-150: each (draft, step) it set going is added to `touched`, for the progress bar."""
     stats = {"writing": 0, "sending": 0}
     who = "(%s::uuid IS NULL OR f.draft_id=%s::uuid) AND (%s::int IS NULL OR f.step=%s::int)"
     args = (draft_id, draft_id, step, step)
@@ -624,6 +626,8 @@ def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, s
         db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
                (actor, u["draft_id"], u["step"]))
         stats["writing"] += 1
+        if touched is not None:
+            touched.append((u["draft_id"], u["step"]))
     redo = db.all("SELECT f.draft_id, f.step, f.due_at, f.status, d.campaign_id, d.company_id FROM engine_followups f "
                   "JOIN engine_drafts d ON d.id=f.draft_id WHERE " + who + " AND (f.status='failed' OR (f.status='writing' "
                   "AND NOT EXISTS (SELECT 1 FROM engine_research_tasks t WHERE t.kind=%s AND t.status IN ('queued','running') "
@@ -635,11 +639,90 @@ def send_now(db: Database, sender, *, actor: str, draft_id: str | None = None, s
             db.run("UPDATE engine_followups SET send_now=true, requested_by=%s WHERE draft_id=%s AND step=%s",
                    (actor, f["draft_id"], f["step"]))
             stats["writing"] += 1
-    stats["sending"] = db.run("UPDATE engine_followups f SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
-                              "WHERE f.status IN ('ready','writing') AND NOT f.send_now AND " + who, (actor,) + args) or 0
+            if touched is not None:
+                touched.append((str(f["draft_id"]), f["step"]))
+    flagged = db.all("UPDATE engine_followups f SET send_now=true, requested_by=%s, error=NULL, updated_at=now() "
+                     "WHERE f.status IN ('ready','writing') AND NOT f.send_now AND " + who + " RETURNING f.draft_id, f.step",
+                     (actor,) + args)
+    stats["sending"] = len(flagged)
+    if touched is not None:
+        touched.extend((str(r["draft_id"]), r["step"]) for r in flagged)
     with db.tx() as c:
         audit(c, actor, "engine:followup_send_now", "engine_draft", draft_id or (f"step {step}" if step else "all"), stats)
     return stats
+
+
+# ---------------------------------------------------------------- D-150: the progress bar of a Send
+SHOW_BATCH_FOR = timedelta(days=3)
+
+
+def start_batch(db: Database, items: list[tuple[str, int]], *, actor: str) -> str | None:
+    """Remember what one Send set going, so the page can show how much of it went. None when it set nothing going."""
+    items = list(dict.fromkeys((str(d), int(k)) for d, k in items))
+    if not items:
+        return None
+    with db.tx() as c:
+        bid = str(c.execute("INSERT INTO engine_followup_batches(created_by) VALUES (%s) RETURNING id", (actor,)).fetchone()["id"])
+        for d, k in items:
+            c.execute("INSERT INTO engine_followup_batch_items(batch_id, draft_id, step) VALUES (%s,%s,%s) "
+                      "ON CONFLICT DO NOTHING", (bid, d, k))
+    return bid
+
+
+def dismiss_batch(db: Database, batch_id: str) -> None:
+    db.run("UPDATE engine_followup_batches SET dismissed_at=now() WHERE id=%s", (batch_id,))
+
+
+def _item_state(row: dict) -> tuple[str, str | None]:
+    """sent, failed, writing (the AI is writing it) or sending (written, goes on the worker's next pass)."""
+    st = row["status"]
+    if st == "sent":
+        return "sent", None
+    if st is None:
+        return "failed", "it was not started"
+    if st in ("failed", "skipped"):
+        return "failed", row["error"] or ("skipped" if st == "skipped" else "the AI could not write it")
+    if st == "writing":
+        return "writing", None
+    if not row["send_now"]:
+        return "failed", row["error"] or "it waits for your Send"
+    return "sending", row["error"] if row["error"] and "limit" in row["error"] else None
+
+
+def batch_progress(db: Database, *, now: datetime | None = None) -> dict[str, Any] | None:
+    """The latest follow-up Send not closed, from the last three days: sent and failed of the total, for the bar."""
+    now = now or datetime.now(timezone.utc)
+    b = db.one("SELECT * FROM engine_followup_batches WHERE dismissed_at IS NULL AND created_at > %s ORDER BY created_at DESC "
+               "LIMIT 1", (now - SHOW_BATCH_FOR,))
+    if b is None:
+        return None
+    rows = db.all("SELECT i.step, f.status, f.error, f.send_now, co.name AS company, ct.full_name, d.recipient "
+                  "FROM engine_followup_batch_items i JOIN engine_drafts d ON d.id=i.draft_id "
+                  "JOIN engine_companies co ON co.id=d.company_id LEFT JOIN engine_contacts ct ON ct.id=d.contact_id "
+                  "LEFT JOIN engine_followups f ON f.draft_id=i.draft_id AND f.step=i.step WHERE i.batch_id=%s "
+                  "ORDER BY co.name, i.step", (b["id"],))
+    counts = {"sent": 0, "failed": 0, "writing": 0, "sending": 0}
+    failed, held = [], 0
+    for r in rows:
+        state, detail = _item_state(r)
+        counts[state] += 1
+        held += state == "sending" and bool(detail)
+        if state == "failed":
+            failed.append({"company": (r["company"] or "").split("|")[0].strip(), "person": r["full_name"] or r["recipient"],
+                           "step": r["step"], "reason": detail})
+    total, busy = len(rows), counts["writing"] + counts["sending"]
+    sent, nfail = counts["sent"], counts["failed"]
+    if busy:
+        headline = f"Sending follow-ups: {sent} of {total} sent" + (f", {nfail} failed" if nfail else "")
+    else:
+        headline = (("Follow-up sent" if total == 1 else f"All {total} follow-ups sent") if sent == total
+                    else f"Finished: {sent} sent, {nfail} failed")
+    points = [p for p in (
+        f"{counts['writing']} being written by the AI" if counts["writing"] else "",
+        f"{counts['sending'] - held} sending now" if counts["sending"] - held else "",
+        f"{held} wait for tomorrow: today's email limit is reached" if held else "") if p]
+    return {"id": str(b["id"]), "total": total, "sent": sent, "failed": nfail, "counts": counts, "finished": busy == 0,
+            "headline": headline, "points": points, "failed_items": failed, "created_at": b["created_at"]}
 
 
 def send_flagged(db: Database, sender) -> dict:

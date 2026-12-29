@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "_ui.html" import icon, stage %}{% block title %}Follow-ups{% endblock %}
+{% extends "base.html" %}{% from "_ui.html" import icon, stage, progress_bar %}{% block title %}Follow-ups{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Follow-ups</h1>
 <p class="page-sub">{% if conf.active %}Written by the AI. Read, edit if needed, send.{% else %}Automatic follow-ups off. Send now still works.{% endif %}</p></div>
@@ -6,18 +6,28 @@
 <button data-confirm="Send the next follow-up to all {{ all_now }} now? The AI writes each, then it sends." title="Write and send now">{{ icon('send') }} Send all now ({{ all_now }})</button></form>{% endif %}
 </header>
 {% if done %}<div class="banner good" role="status">{{ {'skipped': 'Skipped.', 'rewriting': 'Rewriting. Ready in a minute or two.'}.get(done, done|first_upper) }}</div>{% endif %}
+{% set p = progress %}<div id="live-fu-progress" data-live="{{ 3 if p and not p.finished else 60 }}">{% if p %}
+{# D-150: the latest Send: how many went and how many failed, live #}
+<section class="send-bar{{ ' done' if p.finished }}" aria-labelledby="fu-progress-head">
+<div class="send-bar-head"><h2 id="fu-progress-head" aria-live="polite">{{ p.headline }}</h2>
+{% if p.finished %}<form method="post" action="/followups/progress/dismiss"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="batch" value="{{ p.id }}"><button class="icon-btn" aria-label="Close this progress bar" title="Close">{{ icon('reject') }}</button></form>{% endif %}</div>
+{{ progress_bar('fu', p.total, p.sent, p.failed, p.headline) }}
+{% if p.points %}<ul class="points points-quiet">{% for x in p.points %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+{% if p.failed_items %}<details class="send-bar-failed"><summary>Why {{ p.failed }} failed</summary><ul class="points">
+{% for f in p.failed_items %}<li><b>{{ f.company }}</b>, {{ f.person }}, follow-up {{ f.step }}: {{ (f.reason or '')|prose }}</li>{% endfor %}</ul></details>{% endif %}
+</section>{% endif %}</div>
 <div data-live="30" id="live-fu">
 {# D-141: one panel per follow-up: its day and prompt, and the people it's next for, each to tick and send #}
 <form method="post" action="/followups/settings" class="fu-form" id="fu-settings"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if saved == 'followups' %}<div class="banner good" role="status">{% if conf.active %}Saved. Follow-ups run for every sent email.{% else %}Saved. Automatic follow-ups off.{% endif %}</div>{% endif %}
-{# D-142: how many went, then one follow-up at a time, picked from the dropdown #}
-<div class="fu-counts" role="group" aria-label="Emails sent so far"><span class="fu-counts-head">Sent so far</span>
-  <span><strong>{{ counts[none] }}</strong> first emails</span>
-  {% for k in range(1, 5) %}<span><strong>{{ counts[k] }}</strong> follow-up {{ k }}</span>{% endfor %}</div>
-<div class="fu-pick"><label for="fu-show" class="fu-label">Show</label>
-  <select id="fu-show" name="show" data-step-select>
-  {% for st in conf.steps %}{% set n = loop.index %}<option value="{{ n }}"{{ ' selected' if n == show }}>Follow-up {{ n }}: {{ steps[n]|length }} to send, {{ counts[n] }} sent</option>{% endfor %}
-  </select></div>
+{# D-149: one tile per follow-up: who is due it now, how many got the email before it, how many got it. A tile opens it. #}
+<nav class="fu-tiles" aria-label="Follow-ups">
+{% for st in conf.steps %}{% set n = loop.index %}<a class="fu-tile" href="?step={{ n }}" data-step-tab="{{ n }}"{% if n == show %} aria-current="true"{% endif %}>
+  <span class="fu-tile-name">Follow-up {{ n }}</span>
+  <span class="fu-tile-due"><strong>{{ steps[n]|length }}</strong> to send</span>
+  <span class="fu-tile-sub">{{ 'First email' if n == 1 else 'Follow-up ' ~ (n - 1) }} went to {{ counts[none] if n == 1 else counts[n - 1] }}</span>
+  <span class="fu-tile-sub">Follow-up {{ n }} sent to {{ counts[n] }}</span>
+</a>{% endfor %}</nav>
 {% for st in conf.steps %}{% set n = loop.index %}{% set people = steps[n] %}
 <section class="fu-step" id="fu-step-{{ n }}" data-step="{{ n }}" aria-labelledby="fu-step-head-{{ n }}"{{ ' hidden' if n != show }}>
   <div class="fu-step-top"><h2 id="fu-step-head-{{ n }}">Follow-up {{ n }}</h2>
@@ -45,7 +55,7 @@
     <td class="nowrap">{{ u.state|first_upper }}<span class="sub">{{ ('due ' ~ (u.due_at|when)) if u.scheduled else 'no automatic day' }}</span></td>
   </tr>{% endfor %}</tbody></table></div>
   <div class="fu-row"><button formaction="/followups/send-selected" name="step" value="{{ n }}" data-confirm="Send follow-up {{ n }} to the ticked people? The prompt is saved, the AI writes each, then it sends.">{{ icon('send') }} Send to selected</button>
-    <span class="muted">{{ people|length }} {{ 'person' if people|length == 1 else 'people' }} {{ 'has' if people|length == 1 else 'have' }} follow-up {{ n }} next</span></div>
+    <span class="muted">Goes now, whatever the day</span></div>
   {% else %}<div class="fu-row"><button type="button" disabled aria-describedby="fu-none-{{ n }}">{{ icon('send') }} Send to selected</button>
     <span class="muted" id="fu-none-{{ n }}">Nobody has follow-up {{ n }} next yet</span></div>{% endif %}
 </section>{% endfor %}
@@ -59,16 +69,16 @@
 <div class="actions"><button class="secondary">{{ icon('approve') }} Save days and prompts</button>
 <span class="note">{% if conf.active %}Automatic since {{ conf.started_at|when }}{% else %}Automatic follow-ups off{% endif %}</span></div>
 </form>
-{% if rows %}<section class="fu-written" aria-labelledby="written-head"><h2 id="written-head">Written follow-ups</h2>
-<p class="muted">Read or edit a written one before it goes.</p>
+{% if rows %}<section class="fu-written" aria-labelledby="written-head"><h2 id="written-head">Written follow-ups <span class="muted">{{ rows|length }}</span></h2>
+<p class="muted">Open one to read, edit or send it.</p>
 <div class="fu-list">
-{% for r in rows %}<article class="fu-card" aria-labelledby="fu-{{ r.id }}">
-  <div class="fu-head"><h2 id="fu-{{ r.id }}">{{ (r.company or '').split('|')[0] }}</h2>
+{% for r in rows %}<details class="fu-card" aria-labelledby="fu-{{ r.id }}">
+  <summary class="fu-head"><h3 id="fu-{{ r.id }}">{{ (r.company or '').split('|')[0] }}</h3>
     <span class="muted">{{ r.full_name or r.recipient }}{% if r.role %}, {{ r.role }}{% endif %}</span>
     {% if r.status == 'writing' %}{{ stage('working', 'Follow-up ' ~ r.step ~ (': writing, sends when written' if r.send_now else ': writing')) }}
     {% elif r.status == 'failed' %}{{ stage('stopped', 'Follow-up ' ~ r.step ~ ': not written', (r.error or '')|prose) }}
     {% else %}{{ stage('waiting' if r.due_at <= now else 'queued', 'Follow-up ' ~ r.step) }}{% endif %}
-    <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></div>
+    <span class="muted">{{ icon('clock') }}due {{ r.due_at|when }}</span></summary>
   {% if not r.own_subject %}<p class="muted">Re: {{ r.draft_subject }}</p>{% endif %}
   {% if r.status == 'writing' %}<form method="post" action="/followups/send-now" class="fu-row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft" value="{{ r.draft_id }}">
     <button>{{ icon('send') }} Send now</button><span class="muted">{{ 'Going once written. Press again if stuck.' if r.send_now else 'Sends once written.' }}</span></form>{% endif %}
@@ -88,7 +98,7 @@
     <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="regenerate" class="icon-btn" aria-label="Rewrite follow-up {{ r.step }}" title="Rewrite with the AI">{{ icon('regenerate') }}</button></form>
     <form method="post" action="/followups/{{ r.id }}/action"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="skip" class="icon-btn" aria-label="Skip follow-up {{ r.step }}" title="Skip this follow-up">{{ icon('reject') }}</button></form>
     <a href="/engine/opportunities/{{ r.opportunity_id }}" class="muted">First email</a></div>{% endif %}
-</article>{% endfor %}
+</details>{% endfor %}
 </div>
 </section>{% endif %}
 {# D-140: every follow-up that went, with its number and the time it went #}

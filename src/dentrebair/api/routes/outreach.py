@@ -122,14 +122,14 @@ def register(app: FastAPI, w: Web) -> None:
         st = conf["steps"][step - 1]
         if not st["prompt"] and not (st["shared"] and conf["shared"]):
             return back(f"/followups?step={step}&done={quote(f'Write the prompt for follow-up {step} first, then send')}")
-        sender, n = EngineSender(runtime(), engine_cfg()), 0
+        sender, n, touched = EngineSender(runtime(), engine_cfg()), 0, []
         for did in picks:
-            out = fu.send_now(runtime().db, sender, actor=user, draft_id=did, step=step)
+            out = fu.send_now(runtime().db, sender, actor=user, draft_id=did, step=step, touched=touched)
             n += out["writing"] + out["sending"]
+        fu.start_batch(runtime().db, touched, actor=user)           # D-150: the progress bar of this Send
         wake_worker()
         skipped = len(picks) - n
-        note = (f"Going: follow-up {step} to {n} {'person' if n == 1 else 'people'}. The AI writes each from its prompt and "
-                "the app sends it in a minute or two. Each then shows under Sent follow-ups with the time it went"
+        note = (f"Going: follow-up {step} to {n} {'person' if n == 1 else 'people'}. The bar above shows each as it goes"
                 if n else f"Nothing new to send: follow-up {step} is already on its way or sent for the people ticked")
         if n and skipped:
             note += f". {skipped} ticked already had it on its way"
@@ -138,8 +138,8 @@ def register(app: FastAPI, w: Web) -> None:
     @app.get("/followups", response_class=HTMLResponse)
     def followups_page(request: Request, user: str = Depends(operator)):
         """D-112: the follow-ups the AI wrote, waiting for the operator's Send."""
-        from dentrebair.engine.followups import (DAY_CHOICES, STEPS, body_hash, by_step, history, on_calendar, overview, ready,
-                                                 sent_counts, settings as fs)
+        from dentrebair.engine.followups import (DAY_CHOICES, STEPS, batch_progress, body_hash, by_step, history, on_calendar,
+                                                 overview, ready, sent_counts, settings as fs)
         from dentrebair.engine.sending import EngineSender
         db = runtime().db
         sender = EngineSender(runtime(), engine_cfg())
@@ -148,12 +148,12 @@ def register(app: FastAPI, w: Web) -> None:
         later, held = overview(db, sender)
         steps = by_step(db, sender, rows)
         cals = {n: on_calendar(people, runtime().settings.sending_timezone) for n, people in steps.items()}   # D-148
-        # D-142: one follow-up shown at a time, picked from a dropdown; by default the first one somebody is due
+        # D-142, D-149: one follow-up shown at a time, picked from its tile; by default the first one somebody is due
         q = request.query_params.get("step", "")
         show = int(q) if q.isdigit() and 1 <= int(q) <= STEPS else next((k for k in steps if steps[k]), 1)
         return render(request, "followups.html", rows=rows, conf=fs(db), done=request.query_params.get("done"), later=later,
                       held=held, sent_log=history(db, dry), followup_days=DAY_CHOICES, steps=steps, show=show, cals=cals,
-                      counts=sent_counts(db, dry),
+                      counts=sent_counts(db, dry), progress=batch_progress(db),
                       saved=request.query_params.get("saved"),
                       all_now=len(later) + sum(1 for r in rows if r["status"] in ("ready", "writing", "failed") and not r["send_now"]))
 
@@ -184,6 +184,13 @@ def register(app: FastAPI, w: Web) -> None:
             raise HTTPException(409, str(exc))
         raise HTTPException(400, "unknown action")
 
+    @app.post("/followups/progress/dismiss", dependencies=[Depends(csrf)])
+    def followups_progress_dismiss(batch: str = Form(...), user: str = Depends(operator)):
+        """D-150: close a finished progress bar."""
+        from dentrebair.engine import followups as fu
+        fu.dismiss_batch(runtime().db, uid(batch))
+        return back("/followups")
+
     @app.post("/followups/send-now", dependencies=[Depends(csrf)])
     def followups_send_now(draft: str = Form(""), step: str = Form(""), user: str = Depends(operator)):
         """D-124: Send now for one person (`draft`), one follow-up number (`step`, D-128) or Send all now: written at once
@@ -192,9 +199,11 @@ def register(app: FastAPI, w: Web) -> None:
         from dentrebair.engine.sending import EngineSender
         from dentrebair.cli import wake_worker
         k = int(step) if step.isdigit() and 1 <= int(step) <= fu.STEPS else None
+        touched: list = []
         out = fu.send_now(runtime().db, EngineSender(runtime(), engine_cfg()), actor=user, draft_id=uid(draft) if draft else None,
-                          step=k)
+                          step=k, touched=touched)
         n = out["writing"] + out["sending"]
+        fu.start_batch(runtime().db, touched, actor=user)           # D-150: the progress bar of this Send
         wake_worker()
         # D-140: say which follow-up, to whom, and where to see that it went
         what = f"follow-up {k}" if k else "the next follow-up"
@@ -202,12 +211,10 @@ def register(app: FastAPI, w: Web) -> None:
             who = runtime().db.one("SELECT ct.full_name, d.recipient FROM engine_drafts d LEFT JOIN engine_contacts ct "
                                    "ON ct.id=d.contact_id WHERE d.id=%s", (uid(draft),))
             whom = (who or {}).get("full_name") or (who or {}).get("recipient") or "this person"
-            note = (f"Going: {what} to {whom}. The AI writes it and the app sends it in a minute or two. It then shows "
-                    "under Sent follow-ups with the time it went" if n else
+            note = (f"Going: {what} to {whom}. The bar above shows when it goes" if n else
                     f"Nothing new to send to {whom}: their next follow-up is already on its way, or none is due")
         else:
-            note = (f"Going: {what} to {n} {'person' if n == 1 else 'people'}. The AI writes each and the app sends it in a "
-                    "minute or two. Each then shows under Sent follow-ups with the time it went" if n else
+            note = (f"Going: {what} to {n} {'person' if n == 1 else 'people'}. The bar above shows each as it goes" if n else
                     f"Nothing new to send: {what} is already on its way or sent for everyone due it")
         return back(f"/followups?done={quote(note)}")
 

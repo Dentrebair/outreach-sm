@@ -72,7 +72,7 @@ document.addEventListener("change", function (e) {
     var a = document.activeElement;
     if (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
     // D-140: only a field you changed (a tick, a typed edit) holds the section; untouched text boxes don't
-    return Array.prototype.some.call(el.querySelectorAll("input, textarea, select:not([data-step-select])"), function (f) {
+    return Array.prototype.some.call(el.querySelectorAll("input, textarea, select"), function (f) {
       if (f.type === "checkbox" || f.type === "radio") return f.checked !== f.defaultChecked;
       if (f.tagName === "SELECT") return Array.prototype.some.call(f.options, function (o) { return o.selected !== o.defaultSelected; });
       if (f.type === "hidden") return false;
@@ -83,8 +83,17 @@ document.addEventListener("change", function (e) {
     el.setAttribute("data-live", fresh.getAttribute("data-live") || "30");
     if (el.innerHTML === fresh.innerHTML || inUse(el)) return;
     var open = Array.prototype.map.call(el.querySelectorAll("details"), function (d) { return d.open; });
+    var bars = {};          // D-150: a progress bar moves from where it was to where it is now, not back from zero
+    el.querySelectorAll("[data-bar]").forEach(function (b) { bars[b.getAttribute("data-bar")] = b.getAttribute("style"); });
     el.innerHTML = fresh.innerHTML;
     el.querySelectorAll("details").forEach(function (d, i) { if (open[i]) d.open = true; });
+    el.querySelectorAll("[data-bar]").forEach(function (b) {
+      var was = bars[b.getAttribute("data-bar")], now = b.getAttribute("style");
+      if (was == null || was === now) return;
+      b.setAttribute("style", was);
+      void b.offsetWidth;
+      b.setAttribute("style", now);
+    });
     localTimes(el);
   }
   function tick() {
@@ -169,12 +178,16 @@ document.addEventListener("change", function (e) {
 });
 
 
-// D-142: the Follow-ups dropdown shows one follow-up; the choice stays in the address, so a refresh keeps it.
-document.addEventListener("change", function (e) {
-  if (!e.target.matches || !e.target.matches("[data-step-select]")) return;
-  var v = e.target.value;
+// D-149: a follow-up tile opens that follow-up in place (its link reloads the page without scripts).
+document.addEventListener("click", function (e) {
+  var tab = e.target.closest && e.target.closest("[data-step-tab]");
+  if (!tab) return;
+  e.preventDefault();
+  var v = tab.getAttribute("data-step-tab");
   document.querySelectorAll("section[data-step]").forEach(function (s) { s.hidden = s.getAttribute("data-step") !== v; });
-  e.target.querySelectorAll("option").forEach(function (o) { o.defaultSelected = o.value === v; });
+  document.querySelectorAll("[data-step-tab]").forEach(function (t) {
+    if (t.getAttribute("data-step-tab") === v) t.setAttribute("aria-current", "true"); else t.removeAttribute("aria-current");
+  });
   if (window.history && window.URL) {
     var u = new URL(window.location.href);
     u.searchParams.set("step", v); u.searchParams.delete("done"); u.searchParams.delete("saved");
